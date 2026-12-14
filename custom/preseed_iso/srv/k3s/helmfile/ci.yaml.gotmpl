@@ -1,0 +1,240 @@
+# ci 層：basic-ci（接上既有的 ci-daemon）、argo-workflow（接上既有的
+# Dex）、argo-events（hook with forgejo）。
+#
+# 跟 /var/projects/lg-laravel/scripts/tasks/bootstrap-infra.yaml 的參考
+# 做法最大的不同:那個專案的 ci-daemon/dex 是裝在它自己的叢集裡面
+# （namespace ci-daemon / dex）。這個 k3s 叢集不一樣——ci-daemon（rootless
+# buildkitd,caddy_proxy_ci_daemon_port 8444）跟 Dex（dex.<tld>,client_id
+# 固定是 "argo-workflows"）早就以 podman 服務的形式跑在 control-panel VM
+# 上了,而且 Dex 那邊的 redirectURI 現在故意還是 "PLACEHOLDER"、就是在等
+# 這一步（見 CLAUDE.md Dex 那一段的完整說明）。在 k3s 裡面再裝一份
+# buildkitd/Dex 只會變成兩套互相不知道對方存在的重複基礎設施,不是這個
+# 專案的設計——這裡的 basic-ci/argo-workflow 兩個 release 做的事是「接上
+# 既有的」,不是「裝一份新的」。
+
+repositories:
+  - name: argo
+    url: https://argoproj.github.io/argo-helm
+
+releases:
+  # ── basic-ci：讓 Argo Workflows 的 buildctl client 連得到既有的
+  #    ci-daemon，掛在 argo-workflows 這個 release 的 hook 底下，不是
+  #    獨立開一個 chart（這兩件事本來就只是「替同一個 namespace 補幾個
+  #    ConfigMap/ExternalSecret」，沒有獨立成一個 helm release 的理由）。
+  - name: argo-workflows
+    namespace: argo-workflow
+    createNamespace: true
+    chart: argo/argo-workflows
+    version: "2.0.1"
+    wait: true
+    timeout: 120
+    values:
+      # server.sso.clientId/clientSecret 的 secretRef 寫法照 argo-helm
+      # 官方慣例推出來——這個 chart 版本的真正 values.yaml schema沒有
+      # 逐一在這裡核對過，套用前建議先
+      # `helm show values argo/argo-workflows --version 2.0.1` 自己對一次，
+      # 跟本專案一路以來的 Unverified 慣例一致。
+      - server:
+          sso:
+            # 不是 "https://dex.{{ .Values.tld }}"——那是用 tld 拼出一個
+            # *猜測*的 Dex hostname,假設操作者從來沒把 dex_hostname 表單
+            # 改成預設值以外的東西,2026-12-11 使用者指出這個假設本身就是
+            # 問題：DNS/hostname 在這個專案是操作者填的,不能是任何東西
+            # （尤其這種被動抄一份、裝完就不會再更新的 k3s 設定）拿來識別
+            # 「這是 Dex」的唯一依據。這裡改成 dex.svc.internal——跟
+            # playbook/control-panel/debian/var/global/service-aliases.yaml
+            # 的 dex_service_alias 是同一個字面值,Caddy 的
+            # custom/preseed_iso/srv/caddy/sites.d/dex.caddy.j2 也同時比對
+            # 這個別名,不管操作者把 dex_hostname 改成什麼都一樣能解析到
+            # 同一個地方。寫死字面值、不是 "{{ .Values.dexServiceAlias }}"
+            # ——這個值對每一台 VM 永遠一樣,不是 environments/default.yaml
+            # 那種「每台 VM 真的不同、要手填」的資料,沒有理由繞一層
+            # .Values 間接引用。
+            issuer: "https://dex.svc.internal"
+            # argo-workflow-ui 目前還沒有自己的 hostname 表單問題（跟
+            # harbor_hostname/forgejo_hostname 不是同一批）——這裡先用
+            # argo-workflow 這個猜測值佔位,真的要用之前記得先確認
+            # caddy-proxy 後面真的有幫這個 hostname 建 vhost、Dex 的
+            # redirectURI 也要跟著改成同一個值（目前是 PLACEHOLDER）。
+            redirectUrl: "https://argo-workflow.{{ .Values.tld }}/oauth2/callback"
+            clientId:
+              name: dex-argo-workflow-client
+              key: client_id
+            clientSecret:
+              name: dex-argo-workflow-client
+              key: client_secret
+    hooks:
+      - events: ["postsync"]
+        showlogs: true
+        command: "bash"
+        args:
+          - "-c"
+          - |
+            # client_secret 來自 OpenBao 的 secret/dex/argo-workflow
+            # （dex-install.yml 用 encode.sh 寫進去的那組,跟
+            # dex.yaml/config.yaml 裡 Dex 自己讀的是同一份值）,透過 eso
+            # 這個 ClusterSecretStore（見 basic.yaml）同步進來,不是在這裡
+            # 重新產生一份。client_id 是固定字面值,不是密碼——用
+            # target.template 直接塞字面值進同一個 Secret,不是另外建一個
+            # 獨立的 Secret（同一個 Secret 名稱不能同時被 ESO 跟一份手寫
+            # manifest 各自宣告所有權,會互相蓋來蓋去）。
+            kubectl apply -f - <<'EOF'
+            apiVersion: external-secrets.io/v1
+            kind: ExternalSecret
+            metadata:
+              name: dex-argo-workflow-client
+              namespace: argo-workflow
+            spec:
+              refreshInterval: 1h
+              secretStoreRef:
+                name: openbao
+                kind: ClusterSecretStore
+              target:
+                name: dex-argo-workflow-client
+                template:
+                  data:
+                    client_id: "argo-workflows"
+              data:
+                - secretKey: client_secret
+                  remoteRef:
+                    key: dex/argo-workflow
+                    property: client_secret
+            ---
+            apiVersion: external-secrets.io/v1
+            kind: ExternalSecret
+            metadata:
+              name: harbor-local-robot
+              namespace: argo-workflow
+            spec:
+              refreshInterval: 1h
+              secretStoreRef:
+                name: openbao
+                kind: ClusterSecretStore
+              target:
+                name: harbor-local-robot
+              data:
+                - secretKey: account
+                  remoteRef:
+                    key: harbor/local-robot
+                    property: account
+                - secretKey: secret
+                  remoteRef:
+                    key: harbor/local-robot
+                    property: secret
+            EOF
+            # ci-daemon 本身沒有 hostname（build time 直接渲染好
+            # caddy_proxy_ci_daemon_port，見 CLAUDE.md），buildctl client
+            # 直接打 wg-cluster 位址:這個 port。CA 一樣是 caddy-proxy 的
+            # 本地 CA（跟 basic.yaml 的 eso ClusterSecretStore 用同一份
+            # root.crt），要操作者另外手動在 argo-workflow 這個 namespace
+            # 也建一份 caddy-local-ca Secret（跟 external-secrets
+            # namespace 那份是同一個檔案,只是要分別建在各自的 namespace，
+            # k8s Secret 沒有跨 namespace 共用這回事）：
+            #
+            #   kubectl create secret generic caddy-local-ca \
+            #     --from-file=ca.crt=root.crt -n argo-workflow
+            #
+            kubectl apply -f - <<EOF
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: ci-daemon-endpoint
+              namespace: argo-workflow
+            data:
+              BUILDKIT_HOST: "tcp://{{ .Values.wg_cluster_vm_address }}:8444"
+            EOF
+
+  # ── argo-events（hook with forgejo）：EventBus/EventSource/Sensor 只搭
+  #    最小骨架——參考專案的 argo-ci（EventBus/EventSource/Sensor/
+  #    WorkflowTemplate 的實際內容）是它自己 app 專屬的本地 chart
+  #    （./deploy/helm/infra/argo-ci），裡面的 WorkflowTemplate 綁的是
+  #    它自己的建置流程,不是這個全新叢集可以照抄的東西——真正要跑什麼
+  #    CI pipeline,要等這個叢集有實際專案進來後再補 WorkflowTemplate，
+  #    這裡先把「Forgejo push → Argo Events 收到 webhook」這條路接通。
+  - name: argo-events
+    namespace: argo-events
+    createNamespace: true
+    chart: argo/argo-events
+    version: "2.4.24"
+    wait: true
+    timeout: 120
+    hooks:
+      - events: ["postsync"]
+        showlogs: true
+        command: "bash"
+        args:
+          - "-c"
+          - |
+            kubectl apply -f - <<'EOF'
+            apiVersion: argoproj.io/v1alpha1
+            kind: EventBus
+            metadata:
+              name: default
+              namespace: argo-events
+            spec:
+              nats:
+                native: {}
+            ---
+            apiVersion: argoproj.io/v1alpha1
+            kind: EventSource
+            metadata:
+              name: forgejo-webhook
+              namespace: argo-events
+            spec:
+              service:
+                ports:
+                  - port: 12000
+                    targetPort: 12000
+              webhook:
+                forgejo:
+                  endpoint: /forgejo
+                  port: "12000"
+                  method: POST
+            EOF
+            # Sensor（真正拿 webhook 事件去觸發哪個 WorkflowTemplate）故意
+            # 不在這裡建——WorkflowTemplate 還不存在,Sensor 綁一個不存在的
+            # 模板沒有意義,等真的有 pipeline 要跑再一起補上。
+
+            # ── hook with forgejo：在 Forgejo 註冊 push webhook ──
+            # 這個叢集不像參考專案綁死某一個固定的 app repo,
+            # FORGEJO_REPO_PATH（例如 "myorg/myrepo"）要在跑
+            # helmfile apply 之前用環境變數帶進來，沒帶就跳過（純粹裝好
+            # EventBus/EventSource，webhook 等有實際 repo 要接再手動重跑）。
+            # Forgejo 的管理員帳密不是走 OpenBao（跟 harbor/local-robot、
+            # dex/argo-workflow 不同——forgejo_admin_password 目前只存在
+            # VM 建置時的 custom/.env，沒有對應的 encode.sh 路徑），一樣是
+            # 手動建的 Secret：
+            #
+            #   kubectl create secret generic forgejo-admin \
+            #     --from-literal=username=<...> --from-literal=password=<...> \
+            #     -n argo-events
+            #
+            if [ -z "${FORGEJO_REPO_PATH:-}" ]; then
+              echo "ℹ️  FORGEJO_REPO_PATH 未設定，略過 Forgejo webhook 註冊（EventBus/EventSource 已就緒）"
+              exit 0
+            fi
+            FORGEJO_USER=$(kubectl get secret forgejo-admin -n argo-events -o jsonpath='{.data.username}' 2>/dev/null | base64 -d)
+            FORGEJO_PASS=$(kubectl get secret forgejo-admin -n argo-events -o jsonpath='{.data.password}' 2>/dev/null | base64 -d)
+            if [ -z "$FORGEJO_USER" ] || [ -z "$FORGEJO_PASS" ]; then
+              echo "⚠️  讀不到 forgejo-admin 這個 Secret，略過 webhook 註冊（見上面的手動建立說明）"
+              exit 0
+            fi
+            FORGEJO_API="https://forgejo.{{ .Values.tld }}/api/v1"
+            WEBHOOK_URL="http://forgejo-webhook-eventsource-svc.argo-events.svc.cluster.local:12000/forgejo"
+            AUTH_CONFIG=$(printf 'user = "%s:%s"\n' "$FORGEJO_USER" "$FORGEJO_PASS")
+            HOOK_PAYLOAD=$(jq -n --arg url "$WEBHOOK_URL" '{
+              type: "gitea",
+              config: {url: $url, content_type: "json"},
+              events: ["push"],
+              active: true
+            }')
+            HTTP_STATUS=$(printf '%s' "$AUTH_CONFIG" | curl -s -o /tmp/argo-webhook-resp -w '%{http_code}' -K - \
+              -X POST "${FORGEJO_API}/repos/${FORGEJO_REPO_PATH}/hooks" \
+              -H "Content-Type: application/json" -d "$HOOK_PAYLOAD")
+            if [ "$HTTP_STATUS" = "201" ]; then
+              echo "✅ Forgejo webhook 已建立（${FORGEJO_REPO_PATH}）"
+            else
+              echo "⚠️  建立 Forgejo webhook 失敗（HTTP ${HTTP_STATUS}），不影響其他步驟："
+              cat /tmp/argo-webhook-resp
+            fi
+            rm -f /tmp/argo-webhook-resp

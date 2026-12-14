@@ -1,0 +1,532 @@
+---
+
+- name: '在 VM 上裝 k3s（control-panel 自己當 server，單節點，--cluster-init，見 CLAUDE.md debian-vm IS k3s control plane 那段）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  # wireguard_cluster_vm_address 由 config.sh 的 run_navigator() 對每一支
+  # playbook 無條件用 --extra-vars 現場查、蓋進來（查這台 VM 自己的
+  # wg-cluster 介面目前的位址，不是 build time 猜的字面值），不需要掛
+  # var/global/wireguard.yaml，見 config.sh 裡 wg_gateway_ip() 自己的
+  # 完整說明。k3s 的 node-ip/tls-san 都釘死在這個位址上——k3s 的
+  # apiserver（6443）跟這台 VM 其他服務一樣，只透過 wg-cluster 給
+  # cluster 內部（之後加入的 agent 節點、wg-cluster 上的其他 peer）連，
+  # 不綁 LAN/0.0.0.0。
+
+  vars_files:
+    - /srv/ansible/var/k3s.yaml
+    # 2026-12-11 使用者糾正：node-local-dns.yaml.gotmpl 的 customDomains
+    # 原本直接把這 5 個別名的字面值複製貼上，理由寫成「Ansible 的 var
+    # 檔案跟 Helmfile 的 values 檔案之間沒有任何自動橋接機制」——但這支
+    # playbook 本身就是 Ansible、本身就能掛這份 vars_files，跟下面讀
+    # wgClusterVmAddress 之後透過 --state-values-set 帶進 helmfile apply
+    # 完全是同一條既有管道，「沒有橋接機制」這個說法是錯的，只是沒有
+    # 真的去接而已。掛這份檔案，真正在這支 playbook 執行期讀這 5 個值，
+    # 不要讓 node-local-dns.yaml.gotmpl 自己再維護一份重複的字面值。
+    - /srv/ansible/var/global/service-aliases.yaml
+  tasks:
+    # ────────────────────────── cluster_token ──────────────────────────
+    #
+    # 不是 .env/runtime.env 裡的值——跟 harbor/local-robot、
+    # dex/argo-workflow 這些機密同一個模式：底層是通用、冪等的
+    # /srv/scripts/openbao/encode/openbao.sh（第一次呼叫現場生成，之後
+    # 重跑一律原封不動讀回同一個值，見該腳本自己的說明），不過這裡呼叫
+    # 的是 /srv/scripts/openbao/k3s/generate-token.sh——KV 路徑
+    # （k3s/cluster-token）的唯一定義在 openbao/k3s/config.sh，playbook
+    # 跟人工操作（generate/rotate/show 三支）共用同一個入口，這裡不自己
+    # 寫字面值。不需要在建置階段（debian.yml）就先決定好、也不需要操作者
+    # 手動 export 任何環境變數。這個 token 是整顆 k3s cluster 的身份，
+    # 之後加入的 agent 節點全部要用同一個值——冪等這件事因此很重要：
+    # k3s-install.yml 本來就允許重跑，每次重跑都生一個新值會讓已經加入的
+    # agent 全部連不回來，encode 的冪等保證正好解決這個問題。真要換值用
+    # openbao/k3s/rotate-token.sh（換完要重跑這支讓 k3s 設定跟上，見該
+    # 腳本的提醒）。
+    - name: '向 OpenBao 要 k3s/cluster-token（第一次呼叫才會現場生成，之後重跑一律讀回同一個值）'
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/k3s/generate-token.sh
+      delegate_to: ansible_runner_host
+      register: k3s_cluster_token_secret
+      changed_when: false
+      no_log: false  # TODO: 測完改回 true
+
+    - name: '解析 cluster_token'
+      ansible.builtin.set_fact:
+        cluster_token: "{{ (k3s_cluster_token_secret.stdout | from_json).token }}"
+      no_log: false  # TODO: 測完改回 true
+
+    - name: 等待埠口 6443 釋放（避免前一輪失敗留下的 k3s 行程還沒收尾就搶著重裝）
+      ansible.builtin.shell: |
+        set -o pipefail
+        ss -tlnp | grep -q ":6443 "
+      args:
+        executable: /bin/bash
+      delegate_to: ansible_runner_host
+      become: true
+      register: port_check
+      until: port_check.rc != 0
+      retries: 60
+      delay: 1
+      changed_when: false
+      failed_when: false
+
+    - name: '渲染 k3s node token 組態語言（寫進 {{ k3s_config_dir }}/config.yaml.d/，k3s 啟動時會自動合併這個目錄底下所有 *.yaml 跟同層的 config.yaml——這一步要排在真正裝 k3s 二進位檔之前，裝好立刻 enable+start 時這份設定就要已經就位，不然第一次啟動會用錯的 node-ip/tls-san/token）'
+      ansible.builtin.template:
+        src: '{{ k3s_config_dir }}/config.yaml.d/99-node.yaml.j2'
+        dest: '{{ k3s_config_dir }}/config.yaml.d/99-node.yaml'
+        owner: root
+        group: root
+        mode: "0600"
+      vars:
+        wireguard_vm_address: "{{ wireguard_cluster_vm_address }}"
+        cluster_token: "{{ cluster_token }}"
+      delegate_to: ansible_runner_host
+      become: true
+
+    # ────────────────────────── Harbor registry mirror（containerd） ──────────────────────────
+    #
+    # harbor_registry（本機裝的 harbor_hostname:443，或外部既有的
+    # HARBOR_URL）只活在 harbor.sh 的 harbor_install() 那次呼叫鏈自己的
+    # 變數空間裡，裝完就消失——這支 playbook 是操作者另外手動跑
+    # k3s-install.sh 才會執行，跟 apply.sh 那條鏈完全獨立的另一個行程，
+    # 沒有任何管道拿得到那個 bash 變數。DNS/harbor_hostname 的 /etc/hosts
+    # 項目不是這個問題的答案：那只解決「這個字串連不連得到」，答案不了
+    # 「這個字串本身是什麼」。harbor.sh 現在把這個值額外持久化成一份獨立
+    # 檔案（/srv/harbor/registry-location，root:root 0644，不是密碼），
+    # 見 config.sh 裡 HARBOR_REGISTRY_LOCATION_PATH 自己的完整說明——這裡
+    # 直接讀那份檔案，不是猜一個值。
+    - name: '讀 Harbor 的 registry 位置（harbor.sh 裝 Harbor 時寫的，不管本機裝還是外部既有都是同一個值）'
+      ansible.builtin.slurp:
+        src: /srv/harbor/registry-location
+      register: harbor_registry_location_file
+      delegate_to: ansible_runner_host
+
+    - name: '解析 Harbor registry 位置'
+      ansible.builtin.set_fact:
+        harbor_registry: "{{ harbor_registry_location_file.content | b64decode }}"
+
+    # 這裡只示範 docker.io 這一個上游——harbor.sh 寫給 podman 用的
+    # MIRROR_CONF_PATH（/etc/containers/registries.conf.d/harbor-mirror.conf）
+    # 實際上是迴圈整份 proxy_map.json、每個上游 registry 各寫一條
+    # [[registry.mirror]]，k3s/containerd 要不要做到同樣的多上游對應，
+    # 是另一個還沒決定的範圍問題，不是這次要解決的「跨行程拿不到常數」
+    # 這個問題本身——如果要補齊，一樣可以用上面已經讀到的 harbor_registry
+    # 搭配 lookup('file', ...) | from_json 讀同一份 proxy_map.json 展開。
+    #
+    # 帳密（configs.<registry>.auth）：proxy-cache project 是私有的
+    # （public: "false"），不帶認證打 mirror 會 401、containerd 靜默退回
+    # 直連上游——跟當年 podman 那邊踩過的「mirror 憑證沒真的生效、每次
+    # pull 都靜默 fallback」同一類 bug。憑證是 mirror-puller
+    # （harbor-secret-encode.yml 建立、secret 由 OpenBao 生成並持有的
+    # pull 專用 robot——本機裝跟外部既有 Harbor 兩個分支都是這台 VM 專屬
+    # 的真 robot，不是 admin 憑證的副本），這裡跟
+    # ci-daemon-install.yml 讀 harbor/local-robot 同一招：openbao-cli.sh
+    # 純讀取——2026-12-11 使用者要求：k3s 這份設定的憑證必須經過 OpenBao，
+    # 不走任何檔案。
+    - name: '向 OpenBao 要 mirror-puller 拉取憑證（apply.sh 建立 robot 時就交給 OpenBao 持有的那組）'
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh harbor/mirror-puller
+      delegate_to: ansible_runner_host
+      register: k3s_mirror_puller_secret
+      changed_when: false
+      no_log: true
+
+    - name: '解析 mirror-puller 憑證'
+      ansible.builtin.set_fact:
+        harbor_mirror_account: "{{ (k3s_mirror_puller_secret.stdout | from_json).account }}"
+        harbor_mirror_secret: "{{ (k3s_mirror_puller_secret.stdout | from_json).secret }}"
+      no_log: true
+
+    - name: '寫 /etc/rancher/k3s/registries.yaml（k3s 自己的 containerd 用這份設定判斷要不要先試 Harbor 這個 mirror，跟 harbor.sh 寫給 podman 用的是同一個 harbor_registry 值，只是 containerd 吃的設定格式不同，不透過 podman 那份設定；configs 的 auth 讓 containerd 打 mirror 時帶上 mirror-puller 認證，不會因為 proxy-cache project 是私有的而靜默 fallback 直連上游）'
+      ansible.builtin.copy:
+        dest: "{{ k3s_config_dir }}/registries.yaml"
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          mirrors:
+            docker.io:
+              endpoint:
+                - "https://{{ harbor_registry }}"
+          configs:
+            "{{ harbor_registry }}":
+              auth:
+                username: "{{ harbor_mirror_account }}"
+                password: "{{ harbor_mirror_secret }}"
+      delegate_to: ansible_runner_host
+      become: true
+      no_log: true
+
+    # ────────────────────────── 裝 k3s 二進位檔 ──────────────────────────
+    #
+    # 不像 scripts/tasks/install-k3s/install.yaml（/var/projects/lg-laravel
+    # 那份參考）用 systemd override 的 ExecStart 夾帶一長串 --flag，這裡
+    # 完全不傳 INSTALL_K3S_EXEC：node-ip/tls-san/token（上面剛渲染的
+    # 99-node.yaml）、cluster-init/secrets-encryption/flannel-backend=none/
+    # disable-kube-proxy 等（{{ k3s_config_dir }}/config.yaml，day1.deb 的
+    # payload 裡已經是現成的靜態檔案，見 debian.yml「etc/ → etc/」那個
+    # 整棵複製的任務）全部交給 k3s 自己開機時合併
+    # config.yaml + config.yaml.d/*.yaml 讀出來，不需要在安裝指令上重複
+    # 一份。空字串預設就是 server 模式（get.k3s.io 自己的判斷邏輯：
+    # 只有值以 "agent" 開頭才會裝成 agent），這台 VM 本來就是 server，
+    # 不用額外指定。
+
+    - name: '確認 k3s 二進位檔是不是已經裝過（冪等——重跑這支 playbook 不需要每次都重新跑一次 get.k3s.io）'
+      ansible.builtin.command: which k3s
+      delegate_to: ansible_runner_host
+      register: k3s_binary_check
+      failed_when: false
+      changed_when: false
+
+    - name: '安裝 k3s 二進位檔（curl get.k3s.io，只在還沒裝過時才跑）'
+      ansible.builtin.shell: |
+        set -euo pipefail
+        TMPSCRIPT=$(mktemp)
+        trap 'rm -f "$TMPSCRIPT"' EXIT
+        curl --retry 10 --retry-delay 3 --retry-all-errors -sfL https://get.k3s.io -o "$TMPSCRIPT"
+        sh "$TMPSCRIPT"
+      args:
+        executable: /bin/bash
+      environment:
+        INSTALL_K3S_EXEC: ""
+        INSTALL_K3S_VERSION: "{{ k3s_version }}"
+      delegate_to: ansible_runner_host
+      become: true
+      when: k3s_binary_check.rc != 0
+      changed_when: true
+
+    # get.k3s.io 第一次安裝時會自己 enable+start k3s.service，但這支
+    # playbook 本來就是可以重跑的（跟這個專案「apply.sh 本身是 meant to
+    # be rerunnable」同一個慣例）——如果二進位檔早就裝過、只是 service
+    # 這次恰好沒在跑（例如上一輪在這之後的某個步驟失敗），上面那個
+    # when: k3s_binary_check.rc != 0 會整個跳過，沒有人會啟動它。這裡
+    # 無條件確保一次「啟用 + 正在跑」，state: started 不是 restarted，
+    # 已經在跑的話不會做任何事，不會無謂中斷一個正常運作的 apiserver。
+    - name: '確保 k3s.service 已啟用且正在執行'
+      ansible.builtin.systemd:
+        name: k3s
+        enabled: true
+        state: started
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '等待埠口 6443 開始監聽（k3s server 啟動 apiserver 需要一點時間）'
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6443
+        timeout: 120
+      delegate_to: ansible_runner_host
+
+    - name: '等待 kubectl 真的能用這份 kubeconfig 查到節點（憑證要等 apiserver 真正就緒才會同步好，跟 wait_for 量到的「埠口有開」是兩件事——重開一個 TCP 連線不代表 TLS handshake/認證那一層也已經可用）'
+      ansible.builtin.command: kubectl --kubeconfig={{ k3s_config_dir }}/k3s.yaml get nodes
+      delegate_to: ansible_runner_host
+      become: true
+      register: k3s_nodes_check
+      until: k3s_nodes_check.rc == 0
+      retries: 60
+      delay: 2
+      changed_when: false
+
+    # ────────────────────────── namespaces（basic/monitor/ci/workflow 四層會用到的） ──────────────────────────
+    #
+    # 照 /var/projects/lg-laravel 的 bootstrap-infra.yaml 的做法（它的
+    # namespaces task 排在 network/cilium 之前——namespace 是純 apiserver
+    # 物件，不需要任何 CNI/pod 就能建，這裡也放在 network 層之前），把
+    # 之後四層 helmfile（basic/monitor/ci/workflow，操作者手動跑的範圍）
+    # 會用到的 namespace 先全部建好。2026-12-11 使用者提出。
+    #
+    # 四層的每個 release 其實都有 createNamespace: true，單純「建出來」
+    # 這件事不靠這裡也會發生——這裡先建的真正理由是那幾個**手動 Secret**：
+    # basic.yaml.gotmpl（eso 的 ClusterSecretStore）跟 ci.yaml.gotmpl
+    # （argo-workflows/argo-events 的 hook）的註解都要求操作者手動建
+    # openbao-k3s-token/caddy-local-ca（external-secrets）、caddy-local-ca
+    # （argo-workflow）、forgejo-admin（argo-events）這幾個 Secret——
+    # 這些 namespace 如果要等 helmfile 跑到那一層才被 createNamespace
+    # 建出來，操作者就不可能在第一次跑 helmfile *之前*把 Secret 先放好，
+    # 只能先跑一次（ClusterSecretStore 卡 NotReady）、建 Secret、再重跑
+    # hook。這裡先建好，操作者裝完 k3s 就能直接把所有手動 Secret 一次
+    # 建齊，四層第一次跑就能順到底。
+    #
+    # 跟參考專案的 namespaces task 兩個刻意的不同：
+    #   1. 不加 meta.helm.sh/release-name 那組 Helm 所有權 annotation——
+    #      那是它自己「多個 release 共用同一個 namespace、要讓 Helm 認養
+    #      既存 namespace」的模型需要的；這裡每個 namespace 只有一個
+    #      release，而且 helm 的 --create-namespace（helmfile 的
+    #      createNamespace 底層就是它）對「已存在的 namespace」本來就是
+    #      直接沿用、不會因為沒有所有權 annotation 而報錯。
+    #   2. 不加 eso.registry-auth/trust-manager-inject 那組 label——
+    #      消費那些 label 的機制（ESO 的 registry-auth PushSecret、
+    #      trust-manager 的 Bundle）這個專案根本沒有移植，加了也沒有
+    #      任何東西會讀。
+    #
+    # 用 kubernetes.core.k8s（不是 kubectl+shell）——跟下面 BPF 檢查那批
+    # task 同一個 2026-12-11 使用者明確要求。模組實際執行在 delegate_to
+    # 的目標（VM 自己），用的是 VM 系統 python3 的 kubernetes 套件，見
+    # 下面那批 task 開頭的完整說明。
+    - name: '先建好 basic/monitor/ci/workflow 四層會用到的 namespace（讓操作者能在第一次跑 helmfile 之前就把手動 Secret 建齊）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: v1
+        kind: Namespace
+        name: "{{ item }}"
+        state: present
+      delegate_to: ansible_runner_host
+      become: true
+      loop:
+        - kyverno # basic 層
+        - cnpg-system # basic 層（cnpg + plugin-barman-cloud 共用）
+        - cert-manager # basic 層（cert-manager + trust-manager 共用）
+        - reloader # basic 層
+        - external-secrets # basic 層——openbao-k3s-token/caddy-local-ca 這兩個手動 Secret 要放這裡
+        - monitor # monitor 層（kube-prometheus-stack + perses 共用）
+        - argo-workflow # ci 層——caddy-local-ca 這個手動 Secret 要放這裡
+        - argo-events # ci 層——forgejo-admin 這個手動 Secret 要放這裡
+        - dapr-system # workflow 層
+
+    # ────────────────────────── kubeconfig ──────────────────────────
+    #
+    # charlie 是這台 VM 唯一真正互動登入的帳號（見 debian.yml 的
+    # vm_user），這裡直接寫死字面值，跟這個專案其他地方（rustfs-install.yml
+    # 注釋裡點名的「vm_user/harbor_tgz_name 這幾個常數」）同一個理由——
+    # vm_user 只在 debian.yml 自己的建置階段才有定義，這支 VM 端
+    # runtime playbook 從來不知道這個變數存在。
+
+    - name: '建 ~charlie/.kube/（kubectl 預設就會找這個路徑，不需要額外 export KUBECONFIG）'
+      ansible.builtin.file:
+        path: /home/charlie/.kube
+        state: directory
+        owner: charlie
+        group: charlie
+        mode: "0700"
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '把 k3s 自己產生的 kubeconfig 複製一份給 charlie（原始檔案 root:root 0600，charlie 碰不到）'
+      ansible.builtin.copy:
+        src: "{{ k3s_config_dir }}/k3s.yaml"
+        dest: /home/charlie/.kube/config
+        remote_src: true
+        owner: charlie
+        group: charlie
+        mode: "0600"
+      delegate_to: ansible_runner_host
+      become: true
+
+    # ────────────────────────── network 層（Cilium + node-local-dns） ──────────────────────────
+    #
+    # 不是留給操作者之後自己想起來才跑——config.yaml 的 disable-kube-proxy/
+    # flannel-backend=none 讓這顆 cluster 一裝好就是「沒有 kube-proxy、
+    # 沒有 CNI」的狀態，kubectl get nodes 回 Ready 不代表任何 pod 真的能
+    # 起來或互相連線。照 /var/projects/lg-laravel 的 bootstrap-infra.yaml
+    # 把這個 task 放在整條 bootstrap 鏈最前面（cilium 必須最先起來）同一個
+    # 理由，這裡直接當作 k3s 安裝的一部分，不是另一個獨立步驟。
+    #
+    # 用 helmfile（不是直接 helm upgrade --install 配 OCI chart 路徑）—
+    # 這份 network.yaml.gotmpl 本來就是 custom/preseed_iso/srv/k3s/helmfile/ 這整套
+    # helmfile 分層裡的一份，之後要升版本/reconcile 時操作者也是對著同一
+    # 份檔案跑同一個指令，版本號/chart 來源只在那一個地方，不會因為「初次
+    # 安裝」跟「之後維護」用兩套不同機制（一個直接 helm、一個 helmfile）
+    # 而要維護兩份幾乎一樣的設定。真正的 BPF 路由等待/coredns 卡住修復
+    # 邏輯放在這支 playbook 自己（helmfile apply 的下一批 task，見下方），
+    # 不是 network.yaml.gotmpl 的 cilium release 自己的 postsync hook——這樣不管
+    # 是這支 playbook 第一次跑，還是操作者之後自己重跑 helmfile apply 做
+    # reconcile，這段檢查都會跟著一起跑；見下方 task 自己的完整說明。
+    #
+    # helm/helmfile 二進位檔、helm-diff 這個 plugin（helmfile apply 本身
+    # 硬性要求要有這個 plugin 才能跑）都是 day0 的 software-install.sh
+    # 裝好的，這支 playbook 不再檢查/安裝它們——跟 task/gum/yq/rc 一樣
+    # 當作這台 VM 既有的基礎設施直接用，見該腳本開頭的說明。
+    # -e {{ k3s_helmfile_environment }} 選 network.yaml.gotmpl 自己的 stage/
+    # production 環境（值是 debian.yml 建置時依 is_dev 決定好、寫進
+    # var/k3s.yaml 的字面值——見該檔案 k3s_helmfile_environment 自己的
+    # 說明），讓 values/network/cilium-{{ .Environment.Name }}.yaml 這組
+    # 依環境覆寫的檔案能選到正確的那一份，見 network.yaml.gotmpl 開頭的
+    # 說明。
+    #
+    # 檔名是 network.yaml.gotmpl，不是 network.yaml——2026-12-11 發現這個
+    # 專案釕住的 helmfile 版本（v1.8.7，見 software-install.sh）是 v1,
+    # v1 的硬性 breaking change：只有 .gotmpl/.tmpl 副檔名的檔案才會被
+    # Helmfile 當 Go template 渲染,純 .yaml 副檔名一律逐字讀取,裡面的
+    # `{{ .Environment.Name }}`/`--state-values-set` 這類語法完全不會被
+    # 求值。network.yaml（原檔名）、basic.yaml、ci.yaml、
+    # values/network/node-local-dns.yaml 這四個檔案本身真的含有這類語法,
+    # 都已經改成 .gotmpl 副檔名,見 helmfile.yaml 開頭同一個教訓的說明。
+    #
+    # --state-values-set 帶進去的 wgClusterVmAddress 是 node-local-dns
+    # 這個 release 自己要用的（見 values/network/node-local-dns.yaml.gotmpl
+    # 開頭的完整說明：把 customDomains 底下那組固定別名解析到這台 VM
+    # 自己的 wg-cluster 位址）——這個值真的因 VM 而異（現場查這台 VM 的
+    # wg-cluster 介面），不是放進 environments/default.yaml，因為那份
+    # 檔案是給 basic/monitor/ci/workflow 這四層操作者手動跑 helmfile.yaml
+    # 時手填的（這支 playbook 完全不會碰那份檔案），network 這一層反而是
+    # 這支 playbook 自己用 Ansible facts 現場算好直接帶進去，不需要操作者
+    # 手動填任何東西。2026-12-11 之前這裡還有第二個值 dexHostname（讀
+    # /srv/dex/hostname 現場查的），後來發現 Dex 的 hostname 不該是 k3s
+    # 側識別「這是 Dex」的依據，改成靠 5 個固定別名。
+    #
+    # 2026-12-11 使用者再糾正一次：那 5 個別名改成固定值之後，
+    # node-local-dns.yaml.gotmpl 一度直接把字面值複製貼上，理由是「兩個
+    # 檔案格式不同，沒有自動橋接機制」——這個理由是錯的：這支 playbook
+    # 本身就能讀 var/global/service-aliases.yaml（上面 vars_files 已經
+    # 掛了），跟 wgClusterVmAddress 用的是同一條 --state-values-set 管道，
+    # 沒有理由不接。這裡把 5 個值也一起帶進去，node-local-dns.yaml.gotmpl
+    # 改成讀 .Values.xxxServiceAlias，不再有兩份要手動保持同步的字面值。
+    - name: '部署 network 層（helmfile -f /srv/k3s/helmfile/network.yaml.gotmpl -e <stage|production> apply，冪等——沒有變動時 helm-diff 判斷沒有要做的事，直接跳過）'
+      ansible.builtin.command: >-
+        helmfile -f /srv/k3s/helmfile/network.yaml.gotmpl -e {{ k3s_helmfile_environment }}
+        --state-values-set wgClusterVmAddress={{ wireguard_cluster_vm_address }},harborServiceAlias={{ harbor_service_alias }},forgejoServiceAlias={{ forgejo_service_alias }},rustfsServiceAlias={{ rustfs_service_alias }},persesServiceAlias={{ perses_service_alias }},dexServiceAlias={{ dex_service_alias }}
+        apply
+      environment:
+        KUBECONFIG: "{{ k3s_config_dir }}/k3s.yaml"
+        HELM_PLUGINS: /usr/local/share/helm/plugins
+      delegate_to: ansible_runner_host
+      become: true
+      changed_when: true
+
+    # helm 的 --wait（network.yaml.gotmpl 的 wait: true）只保證 cilium agent 自己
+    # 判定健康（readinessProbe 只看 `cilium status --brief`），不保證
+    # kubernetes service（10.43.0.1:443）已經被寫進每個節點自己的 BPF LB
+    # map 並標成 active——這之間仍有 race window，沒有 kube-proxy 的
+    # coredns 這時連不上 kubernetes service，會卡死在 "Plugins not ready:
+    # kubernetes"，且不會自己重試/自癒。逐字搬自
+    # /var/projects/lg-laravel 的 bootstrap-infra.yaml 同一段「實際撞過」
+    # 才補上的邏輯，原本放在 network.yaml.gotmpl 的 cilium release 自己的
+    # postsync hook 裡；改放在這裡（helmfile apply 的下一個 task），因為
+    # 這支 playbook 才是這台 VM 唯一會跑這份 helmfile 的入口。
+    #
+    # 用 kubernetes.core 集合的模組（k8s_info/k8s_exec/k8s_log/
+    # k8s_json_patch），不是 kubectl+shell——2026-12-11 使用者明確要求：
+    # 這個專案既然已經在用 Ansible，k8s 操作應該走「正規」的 Ansible k8s
+    # 模組，不要自己手寫一遍 shell/grep 邏輯。這些模組的程式碼實際執行在
+    # delegate_to 指到的目標（VM 自己），需要 VM 的系統 python3 能
+    # import kubernetes 這個套件，見 var/preseed-packages.yaml 的
+    # python3-kubernetes 說明；集合本身（kubernetes.core 7.0.0）裝在 EE
+    # 容器裡，見 Containerfile 的說明。
+    - name: '取得目前 cilium pod 清單'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: v1
+        kind: Pod
+        namespace: kube-system
+        label_selectors:
+          - k8s-app=cilium
+      delegate_to: ansible_runner_host
+      become: true
+      register: cilium_pods
+
+    - name: '等待每個 cilium pod 的 kubernetes service（10.43.0.1:443）BPF LB 路由 active（kubernetes.core.k8s_exec 等同 kubectl exec，直接打 API，不需要 kubectl 二進位檔）'
+      kubernetes.core.k8s_exec:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        namespace: kube-system
+        pod: "{{ item.metadata.name }}"
+        container: cilium-agent
+        command: cilium service list
+      register: cilium_service_list
+      until: (cilium_service_list.stdout | default('') | regex_search('10\.43\.0\.1:443.*active')) is not none
+      retries: 120
+      delay: 1
+      delegate_to: ansible_runner_host
+      become: true
+      loop: "{{ cilium_pods.resources }}"
+      loop_control:
+        label: "{{ item.metadata.name }}"
+      changed_when: false
+
+    - name: '取得目前 coredns pod 清單'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: v1
+        kind: Pod
+        namespace: kube-system
+        label_selectors:
+          - k8s-app=kube-dns
+      delegate_to: ansible_runner_host
+      become: true
+      register: coredns_pods
+
+    - name: '讀每個 coredns pod 的 log，檢查是否曾卡在上面那個 race window（"Plugins not ready: kubernetes"）'
+      kubernetes.core.k8s_log:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        kind: Pod
+        namespace: kube-system
+        name: "{{ item.metadata.name }}"
+      register: coredns_logs
+      loop: "{{ coredns_pods.resources }}"
+      loop_control:
+        label: "{{ item.metadata.name }}"
+      delegate_to: ansible_runner_host
+      become: true
+      changed_when: false
+
+    - name: '彙整是否有任何 coredns pod 卡住過'
+      ansible.builtin.set_fact:
+        coredns_needs_restart: "{{ coredns_logs.results | selectattr('log', 'defined') | selectattr('log', 'search', 'Plugins not ready: kubernetes') | list | length > 0 }}"
+
+    # k8s_json_patch 自己的 wait/wait_timeout 只保證「patch 這個動作本身
+    # 套用成功」，不是「新 pod 真的 rollout 完成」（等同 kubectl rollout
+    # restart，不是 kubectl rollout status）——patch Deployment 的
+    # spec.template.metadata.annotations 會觸發跟 kubectl rollout restart
+    # 一樣的滾動更新，/ 要編碼成 ~1 是 JSON Patch（RFC 6902）的規定寫法。
+    - name: '偵測到 coredns 卡住過的話，patch annotations 觸發滾動重啟（等同 kubectl rollout restart）'
+      kubernetes.core.k8s_json_patch:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: apps/v1
+        kind: Deployment
+        namespace: kube-system
+        name: coredns
+        patch:
+          - op: add
+            path: /spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt
+            value: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}"
+      when: coredns_needs_restart
+      delegate_to: ansible_runner_host
+      become: true
+
+    # kubernetes.core 沒有直接對應 kubectl rollout status 的模組，k8s_info
+    # 內建的 wait/wait_condition 也只能等「單一 condition」，不是
+    # kubectl rollout status 真正的判斷邏輯——但不需要為此寫 shell：
+    # kubectl rollout status 自己的演算法（confirmed against k8s 官方
+    # Deployment 文件）就是直接比對這四個欄位，不是看任何 condition：
+    # status.observedGeneration >= metadata.generation（controller 已經
+    # 看到最新的 spec）、且 status.updatedReplicas/availableReplicas/
+    # replicas 都追上 spec.replicas。不用 k8s_info 自己的 wait 參數，改用
+    # 一般的 register + until + retries 讀同一包 JSON 直接比對這四個
+    # 欄位——這樣就是跟 kubectl rollout status 完全等價的判斷邏輯，不是
+    # 近似值，而且全程只有 Ansible 的 k8s_info 模組，沒有 kubectl、沒有
+    # shell。
+    - name: '偵測到 coredns 卡住過的話，等待 coredns deployment 的 rollout 完成（比對 updatedReplicas/availableReplicas/replicas/observedGeneration，跟 kubectl rollout status 同一套判斷邏輯）'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: apps/v1
+        kind: Deployment
+        namespace: kube-system
+        name: coredns
+      register: coredns_rollout
+      until: >-
+        (coredns_rollout.resources[0].status.observedGeneration | default(0)) >= coredns_rollout.resources[0].metadata.generation and
+        (coredns_rollout.resources[0].status.replicas | default(0)) == coredns_rollout.resources[0].spec.replicas and
+        (coredns_rollout.resources[0].status.updatedReplicas | default(0)) == coredns_rollout.resources[0].spec.replicas and
+        (coredns_rollout.resources[0].status.availableReplicas | default(0)) == coredns_rollout.resources[0].spec.replicas
+      retries: 24
+      delay: 5
+      when: coredns_needs_restart
+      delegate_to: ansible_runner_host
+      become: true
+      changed_when: false
+
+    # ────────────────────────── 收尾 ──────────────────────────
+    #
+    # 不自刪——跟 rustfs-install.yml/otel-collector-install.yml 等其他
+    # install playbook 不一樣，見 k3s-install.sh 自己開頭的說明：k3s 這種
+    # 「要不要重新 reconcile」的服務，冪等判斷故意是直接問 kubectl（k3s
+    # API 本身是不是已經活著），不是靠這份檔案存不存在當標記，所以這份
+    # 檔案要留著，每次重跑 k3s-install.sh 都還能再執行到這裡。
+
+    - name: '印出結果'
+      ansible.builtin.debug:
+        msg:
+          - "k3s 已就緒：kubectl --kubeconfig=/home/charlie/.kube/config get nodes（以 charlie 身份登入後直接 kubectl 就可以用，不需要額外 export KUBECONFIG）"
+          - "憑證只對 {{ wireguard_cluster_vm_address }} 跟 127.0.0.1 這兩個位址合法（tls-san），但 apiserver 目前沒有設 bind-address，實際還是監聽 0.0.0.0:6443——是否要限制只能從 wg-cluster 連、firewall-day0.sh/firewall-day1.sh 要不要補一條 6443 規則，是還沒處理的 day0 網路問題，不是這支 playbook 這次要解決的範圍"
+          - "containerd 的 docker.io mirror 已指到 {{ harbor_registry }}（Harbor pull-through cache），登入帳密已接上（mirror-puller，向 OpenBao 的 secret/harbor/mirror-puller 現場要的）——containerd 透過 mirror 拉圖會真的帶認證，不會因為 proxy-cache project 是私有的而靜默 fallback 直連上游"
+          - "network 層（Cilium + node-local-dns）已經由這支 playbook 自己裝好，不需要再手動跑任何東西"
+          - "basic/monitor/ci/workflow 四層會用到的 namespace 也已經全部先建好——可以現在就把那幾個手動 Secret 建齊（openbao-k3s-token/caddy-local-ca → external-secrets、caddy-local-ca → argo-workflow、forgejo-admin → argo-events，見 basic.yaml.gotmpl/ci.yaml.gotmpl 各自 hook 的說明），不用等跑過一次 helmfile 才有 namespace 可放"
+          - "下一步：/srv/k3s/helmfile/ 底下 basic/monitor/ci/workflow 這四層還是手動的，用 charlie 身份跑 helmfile -f /srv/k3s/helmfile/helmfile.yaml apply（記得先照 environments/default.yaml 開頭的說明填好 tld/wg_cluster_vm_address）"
+

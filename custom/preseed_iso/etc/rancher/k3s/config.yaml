@@ -1,0 +1,15 @@
+data-dir: "/var/lib/rancher/k3s"
+cluster-init: true
+secrets-encryption: true
+prefer-bundled-bin: true
+flannel-backend: "none"
+disable-network-policy: true
+disable-kube-proxy: true
+
+disable:
+  - servicelb
+
+kubelet-arg:
+  - "pod-max-pids=1000"
+  - "image-gc-high-threshold=60"
+  - "image-gc-low-threshold=40"

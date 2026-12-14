@@ -1,0 +1,6 @@
+token: "{{ cluster_token}}"
+node-ip: "{{ wireguard_vm_address }}"
+
+tls-san:
+  - "{{ wireguard_vm_address }}"
+  - '127.0.0.1'

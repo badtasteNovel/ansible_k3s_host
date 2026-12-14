@@ -1,0 +1,26 @@
+# 這份 helmfile 套件要套用在哪台 debian-vm，就填哪台的值——跟這個 ansible
+# 專案一路以來的「跨邊界值要手動接」慣例一致（Dex 的 redirectURI、
+# show-ci-token.sh 印出來的 token 都是操作者手動貼，不是自動接線）。
+# k3s 叢集本身不是這個 ansible 專案 build 出來的東西（debian-vm 只是
+# control-panel，k3s 是另外用 k3s-install.sh 裝的），所以這裡沒有
+# meta.json 可以讀，只能手動填。
+
+# 跟 bootstrap-services 表單問到的 TLD 要一致（預設 internal，可能已經被
+# 改成 local 等其他值）——dex/harbor/forgejo/rustfs/perses-host 的 hostname
+# 都是「服務名稱.這個 TLD」。
+tld: internal
+
+# 這台 debian-vm 自己的 wg-cluster 位址（不是 wg-basic、不是 LAN IP）。
+# OpenBao（caddy_proxy_openbao_port 8445）、ci-daemon（caddy_proxy_ci_daemon_port
+# 8444）都只收 wireguard_cluster_peer_subnet 的流量，k3s 的 server/agent 節點
+# 本身就是透過 add-peer.yml 加入 wg-cluster 的 peer，所以可以直接打這個位址，
+# 不需要另外處理 LAN 可達性。值是 build 表單選定網段的 .1（例如表單填
+# 10.106.0.0/24 就是 10.106.0.1），實際值要看這台 VM build 時真正填的
+# （見 var/global/wireguard.yaml 的說明）。
+wg_cluster_vm_address: "CHANGE_ME"
+
+# OpenBao／ci-daemon 都是 caddy-proxy 終止 TLS，憑證是 caddy-proxy 自己的本地 CA
+# （/srv/caddy/data/pki/authorities/local/root.crt），不是公開受信任的 CA——
+# 這份 helmfile 不會幫你把它匯入 k3s，操作者要自己 scp 出來、建成
+# external-secrets namespace 底下一個叫 caddy-local-ca 的 Secret（key: ca.crt），
+# 見 basic.yaml.gotmpl 裡 eso 這個 release 的 hook 說明。

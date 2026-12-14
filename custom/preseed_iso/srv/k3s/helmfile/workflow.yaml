@@ -1,0 +1,18 @@
+# workflow 層：Dapr control plane 本身。跟參考專案
+# （/var/projects/lg-laravel/scripts/tasks/bootstrap-infra.yaml 的 dapr
+# task 自己的註解）同一個邊界——只裝 control plane,不含任何
+# workflow-database 之類的 per-project/per-service 元件,那些要等真的有
+# 專案進駐這個叢集時,各自的 app 才去裝。
+
+repositories:
+  - name: dapr
+    url: https://dapr.github.io/helm-charts/
+
+releases:
+  - name: dapr
+    namespace: dapr-system
+    createNamespace: true
+    chart: dapr/dapr
+    version: "1.18.2"
+    wait: true
+    timeout: 180

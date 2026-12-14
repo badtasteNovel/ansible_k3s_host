@@ -1,0 +1,84 @@
+# monitor 層：kube-prometheus-stack + perses——這是 k3s 叢集自己這層的
+# 監控（Pod/Node/Deployment 這些 k8s 物件本身的狀態），跟 control-panel
+# VM 本身已經跑的那套 Prometheus/Perses（podman 服務,CLAUDE.md「Prometheus
+# + Perses 加為第 7/8 個 podman 服務」那段,只看這台 VM 自己的主機資源）
+# 是兩個完全獨立的範圍、兩套獨立的實例,不是同一套、也不是其中一套取代
+# 另一套——k3s 叢集起來之前,VM 自己的那套早就在跑,兩者刻意不互相依賴。
+#
+# Grafana 停用,跟參考專案（bootstrap-infra.yaml 的 monitoring task 自己的
+# 註解「Grafana 停用改用 Perses」）一樣的理由,同一套監控不需要兩個
+# dashboard 前端。
+#
+# 版本號抄自 /var/projects/lg-laravel/deploy/dependencies/Chart.yaml
+# 當下釕住的版本。
+
+repositories:
+  - name: prometheus-community
+    url: https://prometheus-community.github.io/helm-charts
+  - name: perses
+    url: https://perses.github.io/helm-charts
+
+releases:
+  - name: kube-prometheus-stack
+    namespace: monitor
+    createNamespace: true
+    chart: prometheus-community/kube-prometheus-stack
+    version: "88.5.3"
+    wait: true
+    timeout: 300
+    values:
+      - grafana:
+          enabled: false
+
+  - name: perses-operator
+    namespace: monitor
+    chart: perses/perses-operator
+    version: "0.5.0"
+    # operator 的 admission webhook 憑證由 cert-manager 簽發（跟參考專案
+    # perses task 自己的說明一致）；datasource 要連到 kube-prometheus-stack
+    # 裝出來的 Prometheus service,所以也要等它先起來。
+    needs:
+      - cert-manager
+      - kube-prometheus-stack
+    wait: true
+    timeout: 180
+    hooks:
+      # 只建最小的 Perses instance + 一個指到 kube-prometheus-stack 的
+      # datasource——dashboard 本身（參考專案的 node-resources.yaml/
+      # harbor.yaml）是另外兩份完整的 dashboard JSON,這個新叢集還沒有
+      # 任何要監控的 workload,先不照抄,之後真的有東西要看再補 CR。
+      # kube-prometheus-stack-prometheus 這個 service 名稱是這個 chart
+      # release 名稱（kube-prometheus-stack）的慣例命名,沒有在真正叢集上
+      # 驗證過,照官方 chart 的 release-name 慣例推出來的,見本專案一路
+      # 以來的 Unverified 慣例。
+      - events: ["postsync"]
+        showlogs: true
+        command: "bash"
+        args:
+          - "-c"
+          - |
+            kubectl wait --for=condition=Established crd/perses.perses.dev \
+              crd/persesdashboards.perses.dev crd/persesdatasources.perses.dev \
+              --timeout=60s
+            kubectl apply -f - <<'EOF'
+            apiVersion: perses.dev/v1alpha1
+            kind: Perses
+            metadata:
+              name: perses-instance
+              namespace: monitor
+            spec: {}
+            ---
+            apiVersion: perses.dev/v1alpha1
+            kind: PersesDatasource
+            metadata:
+              name: prometheus
+              namespace: monitor
+            spec:
+              config:
+                display:
+                  name: Prometheus
+                plugin:
+                  kind: PrometheusDatasource
+                  spec:
+                    directUrl: "http://kube-prometheus-stack-prometheus.monitor.svc:9090"
+            EOF

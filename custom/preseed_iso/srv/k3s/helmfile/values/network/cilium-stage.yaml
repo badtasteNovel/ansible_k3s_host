@@ -1,0 +1,20 @@
+# cilium release 給 stage（task range:build/range:deploy 開出來的本機
+# range VM）這個環境專屬的覆寫層——目前沒有任何值需要覆寫，跟
+# /var/projects/lg-laravel 的 values-stage.yaml 現況類似（跟
+# values-production.yaml 幾乎一樣，只有少數項目真的不同，見
+# ../cilium.yaml 開頭「刻意沒有照抄的部分」那段說明，共同的部分已經
+# 集中放進基礎層了）。
+#
+# 這份檔案刻意保留、不是等真的有差異才補。唯一已知、還沒填的候選是
+# resources.limits/requests——參考專案的 values-stage.yaml 設了
+# cpu 1000m/memory 1024Mi 的 limits、cpu 100m/memory 512Mi 的 requests，
+# 這裡沒有照抄：這個靶場的 range VM 整台只有 452Mi 記憶體（見
+# software-install.sh 的註解），光是參考專案那組 requests 的記憶體數字
+# 就已經超過這台 VM 的全部記憶體，requests 一旦設了會讓 cilium 永遠
+# Pending 排不進去，比完全不設 requests（讓它用多少就排多少，風險是
+# OOM 而不是排不進去）更糟。range VM 上 k3s + cilium + node-local-dns
+# 整套能不能真的擠進 452Mi，這個專案目前完全沒有在真實硬體驗證過——
+# 這裡先不設任何 resources，等真的跑起來遇到問題再回來處理，不要在
+# 還沒驗證過實際用量之前就猜一組數字。
+
+{}

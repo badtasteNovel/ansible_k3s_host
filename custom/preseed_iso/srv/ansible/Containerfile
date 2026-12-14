@@ -152,3 +152,22 @@ RUN curl -fsSL -o /usr/local/bin/yq \
 RUN python3 -m venv /opt/ansible-venv \
     && /opt/ansible-venv/bin/pip install --no-cache-dir ansible-core
 ENV PATH="/opt/ansible-venv/bin:${PATH}"
+
+# kubernetes.core 集合——k3s-install.yml 的「等待 cilium BPF 路由 active」/
+# 「檢查 coredns race window」兩個 task 用這個集合的 k8s_info/k8s_exec/
+# k8s_log/k8s_json_patch 模組直接打 K8s API，取代原本的 kubectl+shell
+# 寫法（2026-12-11 使用者明確要求）。版本釘死（v7.0.0，目前 galaxy 上的
+# 最新穩定版）——理由跟這個檔案其他每一個外部工具一樣，要可重現。安裝到
+# /usr/share/ansible/collections（ansible-core 內建的系統層級搜尋路徑，
+# 不是 ~/.ansible/collections）是刻意選擇：這個容器用 --user=0 跑（見
+# ansible-navigator.yml），HOME 理論上會是 /root，但沒有在真實環境驗證
+# 過 build 階段跟 run 階段的 HOME 是否真的一致——裝到這個跟 HOME 無關的
+# 系統路徑，徹底避開這個不確定性。這個模組的實際執行對象是
+# delegate_to: ansible_runner_host（VM 自己），不是這個容器本身，所以
+# 真正需要的 Python kubernetes client（kubernetes>=24.2.0，k8s_exec 模組
+# 自己文件列出的最低版本）要裝在 VM 的系統 python3——那是 day0 套件清單
+# 的 python3-kubernetes，不是這裡，見 var/preseed-packages.yaml 自己的
+# 說明。
+RUN /opt/ansible-venv/bin/ansible-galaxy collection install \
+      kubernetes.core:7.0.0 \
+      -p /usr/share/ansible/collections

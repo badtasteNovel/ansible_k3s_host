@@ -63,6 +63,7 @@
     - var/otel-collector.yaml
     - var/dex.yaml
     - var/global/wireguard.yaml
+    - var/global/k3s-ingress.yaml # k3s_traefik_web_node_port——catch-all.caddy.j2/traefik-config.yaml.j2 都要在 debian.yml 自己的 build time 渲染，見這兩個檔案開頭的說明
     - var/images.yaml
     - "var/hardware/debian-{{ hardware_profile | default('dev') }}.yml"
 
@@ -487,7 +488,7 @@
         - { dir: bootstrap-sudo, name: bootstrap-sudo }
         - { dir: bootstrap-services, name: bootstrap-services }
 
-    - name: "把 bootstrap/services/、bootstrap/dns-apply.sh、home/scripts/、etc/ 放進 day1_payload_dir，對齊最終路徑"
+    - name: "把 bootstrap/services/、bootstrap/dns-apply.sh、bootstrap/k3s-install.sh、home/scripts/、etc/ 放進 day1_payload_dir，對齊最終路徑"
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/{{ item.src }}"
         dest: "{{ day1_payload_dir }}/{{ item.dest }}"
@@ -495,6 +496,7 @@
       loop:
         - { src: "bootstrap/services/", dest: "home/{{ vm_user }}/bootstrap/services/" }
         - { src: "bootstrap/dns-apply.sh", dest: "home/{{ vm_user }}/bootstrap/dns-apply.sh" }
+        - { src: "bootstrap/k3s-install.sh", dest: "home/{{ vm_user }}/bootstrap/k3s-install.sh" }
         - { src: "home/scripts/", dest: "home/{{ vm_user }}/scripts/" }
         - { src: "etc/", dest: "etc/" }
 
@@ -519,7 +521,7 @@
         - "{{ day1_payload_dir }}/srv/ansible/var"
         - "{{ day1_payload_dir }}/srv/ansible/var/global"
 
-    - name: '把 var/*.yaml 原封不動複製進 day1_payload_dir/srv/ansible/var/（純資料字面值，沒有 Jinja 運算式要解析，直接複製就好——global/wireguard.yaml 不在這個清單裡，見下面單獨的 template task）'
+    - name: '把 var/*.yaml 原封不動複製進 day1_payload_dir/srv/ansible/var/（純資料字面值，沒有 Jinja 運算式要解析，直接複製就好——global/wireguard.yaml、k3s.yaml 不在這個清單裡，見下面兩個單獨的 template task）'
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/var/{{ item }}"
         dest: "{{ day1_payload_dir }}/srv/ansible/var/{{ item }}"
@@ -543,11 +545,20 @@
         dest: "{{ day1_payload_dir }}/srv/ansible/var/global/wireguard.yaml"
         mode: "0600"
 
-    - name: '複製 var/global/service-aliases.yaml 進 day1_payload_dir/srv/ansible/var/global/（純字面值，沒有 Jinja 運算式要解析，跟 wireguard.yaml 不一樣，直接 copy 就好，不需要 template）'
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/var/global/service-aliases.yaml"
-        dest: "{{ day1_payload_dir }}/srv/ansible/var/global/service-aliases.yaml"
+    - name: 渲染 var/k3s.yaml 進 day1_payload_dir/srv/ansible/var/（跟 wireguard.yaml 同一個理由不能用 ansible.builtin.copy：k3s_helmfile_environment 是依 is_dev 決定的 Jinja 運算式，k3s-install.yml 跑 helmfile -e 要用的是這次建置真正決定好的字面值 "stage"/"production"，不是還沒解析的運算式文字本身）
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/var/k3s.yaml"
+        dest: "{{ day1_payload_dir }}/srv/ansible/var/k3s.yaml"
         mode: "0600"
+
+    - name: '複製 var/global/service-aliases.yaml、var/global/k3s-ingress.yaml 進 day1_payload_dir/srv/ansible/var/global/（純字面值，沒有 Jinja 運算式要解析，跟 wireguard.yaml/k3s.yaml 不一樣，直接 copy 就好，不需要 template）'
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/var/global/{{ item }}"
+        dest: "{{ day1_payload_dir }}/srv/ansible/var/global/{{ item }}"
+        mode: "0600"
+      loop:
+        - service-aliases.yaml
+        - k3s-ingress.yaml # k3s_traefik_web_node_port——caddy-proxy-install.yml 的 Network=pasta:-T,... 要用，見該檔案自己的說明
 
     - name: '寫 runtime.env（docker_account/docker_pat/nas_host/nas_username/nas_password）'
       ansible.builtin.copy:
@@ -568,7 +579,7 @@
           ---
           use_nas: {{ (use_nas | bool) | lower }}
 
-    - name: '渲染 ci-daemon.caddy/openbao.caddy'
+    - name: '渲染 ci-daemon.caddy/openbao.caddy/catch-all.caddy——catch-all.caddy 2026-12-11 新加（原本是純靜態檔案，改成轉給 k3s 的 Traefik 之後需要 k3s_traefik_web_node_port 這個值，見該檔案開頭的說明），跟前兩個同一個待遇：build time 就已經確定的值，不留給 VM runtime 渲染'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/caddy/sites.d/{{ item }}.j2"
         dest: "{{ day1_payload_dir }}/srv/caddy/sites.d/{{ item }}"
@@ -576,6 +587,7 @@
       loop:
         - ci-daemon.caddy
         - openbao.caddy
+        - catch-all.caddy
 
     - name: '清掉 day1_payload_dir/srv/ 底下還留著 .j2 副檔名的原始樣板'
       ansible.builtin.file:
@@ -584,7 +596,28 @@
       loop:
         - caddy/sites.d/ci-daemon.caddy.j2
         - caddy/sites.d/openbao.caddy.j2
+        - caddy/sites.d/catch-all.caddy.j2
         - init/firewall-day1.sh.j2
+
+    # ────────────────────────── k3s 內建 Traefik 的 HelmChartConfig ──────────────────────────
+    #
+    # 這個路徑（/var/lib/rancher/k3s/server/manifests/）不屬於 srv/、etc/、
+    # usr/local/bin/ 任何一個既有的 preseed mirror root，是這棵樹的第 4
+    # 個——跟當年開 usr/local/bin/（給 nas-clone 用）同一個理由。
+    # ansible.builtin.template 不會像整批 copy 目錄那樣自動建好目的地的
+    # 上層目錄，目的地目錄不存在就直接失敗（CLAUDE.md 最上面的檢查清單
+    # 點名過的同一類 bug），先確保目錄存在。
+    - name: '確保 day1_payload_dir/var/lib/rancher/k3s/server/manifests 存在'
+      ansible.builtin.file:
+        path: "{{ day1_payload_dir }}/var/lib/rancher/k3s/server/manifests"
+        state: directory
+        mode: "0755"
+
+    - name: '渲染 traefik-config.yaml（k3s 內建 Traefik 的 HelmChartConfig，把它的 Service 固定成 NodePort+k3s_traefik_web_node_port，見該檔案開頭跟 var/global/k3s-ingress.yaml 的完整說明）'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/preseed_iso/var/lib/rancher/k3s/server/manifests/traefik-config.yaml.j2"
+        dest: "{{ day1_payload_dir }}/var/lib/rancher/k3s/server/manifests/traefik-config.yaml"
+        mode: "0644"
 
     # harbor-installer-cache/forgejo/podman-svc/images/ci-daemon 這幾個
     # 空目錄不需要額外的 task 去 mkdir——跟 prometheus/perses 的 data/

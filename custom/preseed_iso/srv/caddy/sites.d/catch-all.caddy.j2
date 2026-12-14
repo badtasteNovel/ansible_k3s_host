@@ -1,6 +1,19 @@
 # 接住所有沒有吻合任何其他 site hostname 的連線（裸 IP、打錯字的
-# hostname……）。跟 Caddyfile 一樣是純靜態、沒有任何變數，不用 .j2
-# 樣板——這個檔案裝機前就跟著 ISO 整份複製進去，不需要等任何表單值。
+# hostname、k3s 裡面跑的服務……）。
+#
+# **2026-12-11 改成 .j2**：原本是純靜態檔案（跟 Caddyfile 一樣沒有任何
+# 變數，裝機前就跟著 ISO 整份複製進去）——使用者提出新的架構決定：沒有
+# 吻合任何已知 site 的 hostname，不該直接回 400 了事，應該轉給 k3s 裡面
+# 跑的 Traefik，讓 Traefik 自己用它的 Ingress 做 host-based 路由。這樣
+# Argo Workflows UI 這種跑在 k3s 裡面的服務，不需要像 Harbor/Forgejo 那樣
+# 在 bootstrap-services 表單另外問一個 hostname、在這裡額外掛一個 site，
+# 天然就會被這個 catch-all 接住、轉進 k3s。
+#
+# {{ k3s_traefik_web_node_port }} 這個埠號的完整來源跟理由見
+# var/global/k3s-ingress.yaml 開頭的說明——跟 ci-daemon.caddy.j2/
+# openbao.caddy.j2 同一個待遇，build time 就已經確定的值，debian.yml 用
+# ansible.builtin.template 渲染，不是留給 VM runtime 的某支 install
+# playbook 才補。
 #
 # 這不是這個專案第一次決定「不要」：之前 tls internal 沒有預設/
 # catch-all 憑證這件事，被當成已知、可接受的行為（caddy.sh 的
@@ -45,12 +58,19 @@
 # 真正 site/打錯字 hostname 三種情境都是 exit 0，比加 default_sni 的
 # 版本更正確也更簡單。
 #
-# TLS 層完成之後分兩種回應：真的沒帶 SNI 回 200「caddy-proxy is alive」，
+# TLS 層完成之後分兩種情境：真的沒帶 SNI 回 200「caddy-proxy is alive」，
 # 給裸 IP 健康檢查用（caddy.sh 的 caddy_healthcheck()）；帶了 SNI/Host 但
-# 打錯字、吻合不到任何真正 site 的，維持回 400，提示「用錯了」——這兩種
-# 情境原因不同（一個是健康檢查的正常用法，一個是使用者打錯 hostname），
-# 用同一個狀態碼會讓人分不出是不是這台伺服器本身有問題，所以用 @no_sni
-# 這個 matcher 先攔掉前者。
+# 吻合不到任何這裡掛明的 site 的，轉給 k3s 的 Traefik——這兩種情境原因
+# 不同（一個是健康檢查的正常用法，一個是「這個名字不是 caddy-proxy 自己
+# 的」），所以用 @no_sni 這個 matcher 先攔掉前者，不會被一起轉進 Traefik。
+#
+# 轉給 Traefik 之後，如果 Traefik 自己也沒有對應的 Ingress，Traefik 會
+# 回它自己的 404——這是刻意接受的行為，不是沒想到：打錯字的 hostname
+# 現在會從「caddy-proxy 給一個清楚的 400 說明」變成「Traefik 給一個普通
+# 的 404」，對人類操作者的除錯訊息品質是退步的，但這個取捨是使用者明確
+# 要的架構（任何沒掛明確 site 的名字都轉給 Traefik，不是只轉特定清單裡的
+# 名字），而且錯誤本身依然是一個真的 HTTP 回應（不是靜默失敗），只是
+# 來源換成 Traefik 而已。
 #
 # port 直接寫死 8443（= config.sh 的 CADDY_PROXY_INTERNAL_PORT 常數），
 # 跟 harbor.caddy.j2/forgejo.caddy.j2 監聽的是同一個埠——這個專案目前
@@ -64,5 +84,5 @@
 	@no_sni expression `{http.request.tls.server_name} == ""`
 	respond @no_sni "caddy-proxy is alive" 200
 
-	respond "沒有吻合任何已知的服務。請確認連線用的 hostname（HTTP Host header／TLS SNI）是這台伺服器上某個服務真正的 server name。" 400
+	reverse_proxy 127.0.0.1:{{ k3s_traefik_web_node_port }}
 }

@@ -75,3 +75,7 @@ vm_extra_disks:
         bucket_names: "{{ vm_rustfs_bucket_names }}"
       - mount_path: "{{ vm_rustfs_endpoint_mount_path }}" # rclone 本機備份目的地——這一項只在 use_nas=false 時才會真的被切出來（preseed.cfg.j2 的 effective_partitions 動態濾掉，見該段說明），use_nas=true 時這顆碟只有上面 storage 一個分割區、吃滿 100% 容量
         owner: "{{ rustfs_user }}" # trigger-rustfs-backup.sh 現在改成 rustfs 自己的 systemd --user unit 執行（見 rustfs-install.yml 開頭的說明），要寫進這個分割區；原本沒設 owner、預設 root:root，rustfs 寫不進去
+  - name: etcd
+    size_gb: 50 # dev/production 兩份檔案刻意給同一個數字——不是像 Harbor/RustFS 那樣隨流量/用量成長的資料碟，etcd 本身對一個單節點 control-panel VM 來說資料量極小（這顆叢集的 etcd 只存這一台 VM 自己的 K8s 物件狀態），50GB 單純是給夠大的安全邊際，沒有必要跟著 hardware_profile 升降
+    partitions:
+      - mount_path: /var/lib/rancher/k3s/server/db/etcd # k3s 內建 etcd（--cluster-init 的單節點 server，見 CLAUDE.md debian-vm IS k3s control plane 那段）實際寫資料的路徑——etcd 對磁碟 fsync 延遲極度敏感，獨立一顆碟、不跟系統碟共用 I/O，是這類單節點 control-plane 部署的標準做法，不是這個專案自己發明的講究。owner 維持預設 root（k3s 本身是 root 身份跑的系統服務，不是哪個 rootless 服務使用者）。沒有特別早於 k3s 安裝就會被用到的問題：這個分割區在真正的 VM 第一次開機時就會被 format-extra-disks.sh mkfs+掛好，k3s 本身是操作者之後才手動跑 k3s-install.sh 裝的（見該腳本開頭的說明），順序上一定後於這一步。

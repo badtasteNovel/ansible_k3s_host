@@ -1,0 +1,39 @@
+---
+k3s_config_dir: /etc/rancher/k3s
+
+# k3s 不是透過 apt 裝的套件（preseed_packages 完全不會看到這個名字），
+# 是 k3s-install.yml 在 VM 上才跑 curl get.k3s.io 現場裝——版本號釘在這裡，
+# 跟這個專案一路以來「版本號集中放 var/*.yaml，不要散落在 shell 字面值裡」
+# 的慣例一致（比照 var/images.yaml 的做法）。值借用
+# /var/projects/lg-laravel 的 meta.json 當下釕住的版本，純粹是借用一個
+# 已經在別的環境驗證過的版本號，跟那個專案的叢集沒有任何關聯。
+k3s_version: "v1.37.2+k3s1"
+
+# helm/helmfile/helm-diff 不是這個檔案的事——它們是 day0 的
+# software-install.sh 裝好的通用操作者工具（跟 task/gum/yq/rc 同一批），
+# 版本號釘在那支腳本自己裡面，不在這份 var/*.yaml。k3s-install.yml 部署
+# Cilium/node-local-dns（network 層）用的版本號也不在這裡——那組版本號
+# 只活在 custom/preseed_iso/srv/k3s/helmfile/network.yaml.gotmpl 自己的
+# version: 欄位，見該檔案開頭的說明：初次安裝跟之後的 reconcile 用同一份
+# 檔案、同一個版本來源，不需要在這裡另外維護一份要手動保持同步的副本。
+
+# k3s-install.yml 跑 helmfile -f network.yaml.gotmpl -e <這個值> apply 要用的
+# 環境名稱——對應 custom/preseed_iso/srv/k3s/helmfile/values/network/ 底下
+# cilium-stage.yaml/cilium-production.yaml 這組依環境覆寫的檔案（跟
+# /var/projects/lg-laravel 的
+# deploy/helm/infra/cilium/values-stage.yaml、values-production.yaml
+# 同一個慣例，見 bootstrap-infra.yaml 自己怎麼用 go-task 的 ENV 這個變數
+# 選檔案）。叫 stage、不是 dev——2026-12-11 使用者明確要求，跟參考專案
+# 的命名一致（那邊本身也是 stage/production，不是 dev/production）。跟
+# var/global/wireguard.yaml 的 wireguard_cluster_vm_address 同一個理由：
+# is_dev 這個變數只在 debian.yml/day0.yml 自己的建置階段才有定義，VM 端
+# 從頭到尾不知道 is_dev 是什麼，所以這裡只能在建置時就把這個 Jinja 運算式
+# 解析成寫死的字面值——這代表這份檔案不能再跟其他 var/*.yaml 一樣用
+# ansible.builtin.copy 整批複製，debian.yml 改成跟 wireguard.yaml 同一個
+# 模式，單獨用 ansible.builtin.template 渲染這份檔案進 day1_payload_dir。
+# **注意**：既然這份檔案本身是 Jinja template 的輸入（不是輸出），往這個
+# 檔案（或任何同樣會被 template 渲染的 var/*.yaml）的註解裡貼真的雙大括號
+# 語法是不安全的——Ansible 會把整份檔案的原始文字全部當 Jinja2 template
+# 渲染過一次才解析成 YAML，連 "#" 開頭的註解行也不例外，上面這段說明因此
+# 刻意不把任何變數名稱包進雙大括號裡，這段提醒本身也是。
+k3s_helmfile_environment: "{{ 'stage' if is_dev else 'production' }}"

@@ -1,0 +1,108 @@
+# network 層：Cilium 必須最先起來（k3s 這裡用 flannel-backend=none +
+# disable-network-policy + disable-kube-proxy，見
+# custom/preseed_iso/etc/rancher/k3s/config.yaml——這幾個開關就是為了讓
+# Cilium 接手，不是留著給 k3s 預設的 flannel/kube-proxy 用），
+# node-local-dns 排第二（讓 DNS 快取層先穩，後面裝的任何東西才不會
+# 解析失敗）。
+#
+# 這份檔案跟整個 custom/preseed_iso/srv/k3s/helmfile/ 資料夾一樣，是
+# day1.deb 既有的「custom/preseed_iso/srv/ → /srv/」整棵複製任務（見
+# debian.yml 的說明）順手帶過去的，不需要為它額外寫一個複製 task——VM 上
+# 的路徑是 /srv/k3s/helmfile/network.yaml。*初次*安裝直接是
+# k3s-install.yml 自己的一部分（它跑
+# `helmfile -f /srv/k3s/helmfile/network.yaml -e <stage|production> apply`），
+# 不是等操作者之後想起來才手動跑——這顆 cluster disable-kube-proxy +
+# flannel-backend=none，一裝好就沒有任何 CNI，不能留這個缺口。這份檔案
+# 本身沒有刪，留著給之後要升版本/reconcile 用（`helm upgrade --install`
+# 本身冪等，重跑這份檔案不會把已經裝好的東西弄壞）。helm/helmfile 二進位檔
+# 跟 helm-diff 這個 plugin（helmfile apply 本身就需要它才能跑）都是 day0 的
+# software-install.sh 裝好的，不是這份檔案或 k3s-install.yml 自己管的，
+# 見該腳本開頭的說明。
+#
+# 版本號抄自 /var/projects/lg-laravel/deploy/dependencies/Chart.yaml 當下
+# 釕住的版本（cilium 1.20.3、node-local-dns 2.9.4）——那份檔案是那個專案
+# 自己的「單一版本來源」，這裡只是借用同一組已經驗證過的版本號，不是說
+# 這兩個專案的叢集有任何關聯。cilium 原本在那個專案是透過一個 wrapper
+# chart（deploy/helm/infra/cilium）間接拉，純粹是為了繞「helm 的 OCI
+# client 讀不到 registries.yaml、改用 Harbor 的 proxy-cache project」這個
+# 問題——這裡沒有那層 Harbor-chart-mirror 的機制，直接拉上游 OCI chart
+# 就好，image 本身仍然會走 k3s-install.yml 寫好的
+# /etc/rancher/k3s/registries.yaml 的 docker.io mirror（那是 containerd
+# 層級的設定，跟 helm 自己的 OCI client 無關，兩邊各自處理）。
+#
+# values 分層（stage/production）：這份檔案本身不寫任何 inline 的 values
+# 字面值——跟 /var/projects/lg-laravel 的 bootstrap-infra.yaml 同一個慣例
+# （它對每一個 infra chart 都是 values.yaml 基礎層 + values-stage.yaml/
+# values-production.yaml 環境覆寫層，見 deploy/helm/infra/cilium/ 底下
+# 那四個檔案，跑的時候用 go-task 自己的 ENV 變數選檔案——注意：這裡故意
+# 不照抄那個語法的字面寫法，Helmfile 會把整份檔案先當 Go template 渲染
+# 過一次才當 YAML 解析，連 "#" 開頭的註解行都不例外，直接貼一段別的
+# 範本語言語法進註解會被 Helmfile 自己的 template engine 當真的運算式
+# 解析，輕則註解被悄悄置換成別的文字，重則直接噴 "can't evaluate field"
+# 噴掉整份檔案），這裡的對應做法是 Helmfile 原生的 environments 機制：
+# -e stage / -e production 選出 Environment.Name 這個內建欄位，每個
+# release 自己的 values: 清單用 ./values/network/<release>.yaml（基礎層，
+# stage/production 都吃這份）疊加一份依 Environment.Name 選出來的環境覆寫
+# 層（見下面 cilium release 自己的 values: 怎麼寫），實際內容放在
+# values/network/ 底下，不是這個 helmfile 骨架檔案的事。node-local-dns
+# 沒有分環境覆寫層（跟參考專案一致——它的 node-local-dns 也沒有
+# stage/production 之分，見 values/network/node-local-dns.yaml.gotmpl 開頭的
+# 說明），所以只有一份檔案。
+#
+# stage/production 兩個環境名稱要在這裡明確宣告（即使內容是空的）——這份
+# 檔案是 k3s-install.yml 直接用 -f 指到、單獨執行的入口，不是透過根
+# helmfile.yaml 的 helmfiles: 清單間接帶入環境定義，沒有在 Helmfile 官方
+# 文件找到「子 helmfile 單獨執行時，-e 指到一個完全沒宣告過的環境名稱」
+# 這種邊界情況的明確說明，寧可明確宣告、不要賭它會不會報錯。stage 對應
+# 這個專案的本機 range VM（task range:build/range:deploy），不是叫
+# dev——跟使用者 2026-12-11 的要求一致，同時也跟參考專案的命名一致
+# （/var/projects/lg-laravel 本身也是叫 stage，不是 dev）。
+#
+# k3s_helmfile_environment（debian.yml 建置時依 is_dev 決定、寫進
+# var/k3s.yaml 的字面值）就是 k3s-install.yml 傳給這裡 -e 的那個名稱，見
+# var/k3s.yaml 自己的說明。
+environments:
+  stage: {}
+  production: {}
+
+releases:
+  - name: cilium
+    namespace: kube-system
+    chart: oci://quay.io/cilium/charts/cilium
+    version: "1.20.3"
+    wait: true
+    timeout: 900
+    values:
+      - ./values/network/cilium.yaml
+      - ./values/network/cilium-{{ .Environment.Name }}.yaml
+    # helm 的 --wait（上面的 wait: true）只保證 cilium agent 自己判定健康
+    # （readinessProbe 只看 `cilium status --brief`），不保證 kubernetes
+    # service（10.43.0.1:443）已經被寫進每個節點自己的 BPF LB map 並標成
+    # active——這之間仍有 race window，沒有 kube-proxy 的 coredns 這時連
+    # 不上 kubernetes service，會卡死在 "Plugins not ready: kubernetes"，
+    # 且不會自己重試/自癒。這段等待/修復邏輯刻意不寫在這裡（例如
+    # postsync hook）——改放在 k3s-install.yml 自己（helmfile apply 那個
+    # task 後面），因為 k3s-install.yml 本身才是這台 VM 唯一會跑這份
+    # helmfile 的入口，寫在呼叫端比寫在 hook 裡更直接，見該檔案的相應
+    # task 自己的說明。
+
+  - name: node-local-dns
+    namespace: kube-system
+    chart: oci://ghcr.io/deliveryhero/helm-charts/node-local-dns
+    version: "2.9.4"
+    needs:
+      - cilium
+    # 2026-12-11：這個 release 原本只搬了 bindIp/localDns/dnsServer/
+    # noIPv6Lookups 這四個值，缺了參考專案（bootstrap-infra.yaml 第 1200
+    # 行附近）還有的 healthPort/customConfig/customDomains/
+    # traefikService/traefikNamespace 整段——其中 customConfig/
+    # customDomains 不是裝飾，是 argo-workflows pod 要用 dex.<tld> 這個
+    # hostname 跟 Dex 做 OIDC discovery 的必要條件（cluster DNS 沒有這塊
+    # 自訂規則，pod 內根本解析不到這個名字）。補上時 schema 刻意跟參考
+    # 專案不同——這個叢集沒有對應的 in-cluster Traefik Service 可以
+    # rewrite 過去，改成用 CoreDNS 的 hosts plugin 直接解析成這台 VM 自己
+    # 的 wg-cluster 位址，完整理由見 values/network/dns.tpl 開頭的說明、
+    # 下面這份 values 檔案自己的說明。wgClusterVmAddress/dexHostname 兩個
+    # 值由 k3s-install.yml 用 --state-values-set 帶進來，不是這裡猜的。
+    values:
+      - ./values/network/node-local-dns.yaml.gotmpl

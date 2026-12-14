@@ -1,0 +1,81 @@
+# k3s 叢集的 helmfile 套件入口——照使用者指定的五層分檔：
+#   network（cilium、node-local-dns——初次安裝已經不靠這份檔案了，見下面
+#   單獨一段的說明）
+#   basic（kyverno、cnpg、cert-manager、reloader、eso）
+#   monitor（kube-prometheus-stack、perses）
+#   ci（basic-ci、argo-workflow、argo-events——hook with forgejo）
+#   workflow（dapr）
+#
+# **2026-12-11：network/basic/ci 三層改成 .gotmpl 副檔名**——這個專案釕住
+# 的 helmfile 是 v1.8.7（見 software-install.sh），v1 是硬性 breaking
+# change：只有 .gotmpl/.tmpl 副檔名的檔案才會被當 Go template 渲染，純
+# .yaml 副檔名的檔案（不管是這份根檔案、helmfiles: 清單指到的子檔案，還
+# 是任何一個 release 的 values: 清單指到的檔案）一律逐字讀取，裡面的雙
+# 大括號語法完全不會被求值——跟 v0.x「每份 YAML 都先當 Go template 渲染
+# 過」的舊行為不一樣。這份檔案自己沒有字面的雙大括號語法（environments:/
+# helmfiles: 只是結構化的 YAML key,不需要文字層級的模板替換),所以維持
+# 純 .yaml;network.yaml/basic.yaml/ci.yaml 三個子檔案自己的內容裡真的有
+# `{{ .Environment.Name }}`/`{{ .Values.tld }}` 這類語法要被求值,改成
+# .gotmpl 才會生效,見下面 helmfiles: 清單裡的路徑。monitor.yaml/
+# workflow.yaml 沒有這類語法,維持純 .yaml 即可。
+# 這份資料夾本身是 day1.deb 既有的「custom/preseed_iso/srv/ → /srv/」
+# 整棵複製任務順手帶過去的（不是額外寫的 task），VM 上的路徑是
+# /srv/k3s/helmfile/。k3s 本身是用 custom/preseed_iso/bootstrap/
+# k3s-install.sh 另外手動裝的（見該腳本開頭的說明：跟 apply.sh 那條
+# day-1 bootstrap 鏈無關）——network 這一層是例外，k3s-install.yml
+# 自己會直接跑 `helmfile -f /srv/k3s/helmfile/network.yaml.gotmpl apply`
+# （見 network.yaml.gotmpl 開頭的說明），basic/monitor/ci/workflow 這四層
+# 還是操作者裝好 k3s 之後自己手動跑 helmfile apply 的範圍。
+#
+# 內容大多是從 /var/projects/lg-laravel/scripts/tasks/bootstrap-infra.yaml
+# 整理出來的,借用它已經驗證過的 chart 版本組合（見
+# deploy/dependencies/Chart.yaml）——但這是全新的、跟那個專案完全無關的
+# 叢集,三個關鍵的地方特意沒有照抄,因為這台 control-panel VM 自己已經
+# 有對應的 podman 服務,裝第二份只會變成兩套互相不知道對方存在的重複
+# 基礎設施：
+#   - OpenBao：不裝,eso 直接接上 VM 既有的那份（8445 port）
+#   - Dex：不裝,argo-workflows 的 SSO 直接接上 VM 既有的那份（dex.<tld>，
+#     client_id 固定是 "argo-workflows"）
+#   - ci-daemon（buildkitd）：不裝,argo-workflows 的 CI pipeline 直接接
+#     上 VM 既有的那份（8444 port）
+# 見 ci.yaml.gotmpl/basic.yaml.gotmpl 各自 release 開頭的完整說明。
+#
+# 跨檔案共用的值（tld、這台 VM 的 wg-cluster 位址）集中在
+# environments/default.yaml,操作者要照那份檔案開頭的說明手動填好實際值
+# （這套 helmfile 沒有 meta.json 可以自動讀,跟這個 ansible 專案一路以來
+# 「跨邊界的值要手動接」的慣例一致）。
+#
+# 可以整套一次跑（這個檔案），也可以只跑某一層（例如只想重裝 monitor
+# 時 `helmfile -f monitor.yaml apply`——每個子檔案自己都帶著完整的
+# repositories:,不靠這個根檔案才能單獨執行）。
+#
+# network.yaml.gotmpl 是例外：Cilium/node-local-dns 的*初次*安裝現在直接
+# 是 k3s-install.yml 自己的一部分（這顆 cluster disable-kube-proxy +
+# flannel-backend=none,一裝好就沒有任何 CNI,不能等操作者之後想起來才
+# 手動跑這份檔案）。這份檔案本身沒有刪、也還留在下面的 helmfiles:
+# 清單裡，純粹是給之後要升版本/reconcile 設定用的管道——`helm upgrade
+# --install` 本身冪等，重跑這份檔案（連同它自己的 postsync hook）不會把
+# k3s-install.yml 裝好的東西弄壞，版本號就只存在這一個地方
+# （network.yaml.gotmpl 自己的 version: 欄位），沒有第二個地方要手動保持
+# 同步。
+
+environments:
+  default:
+    values:
+      - ./environments/default.yaml
+
+# 子 helmfile（network/basic/monitor/ci/workflow.yaml）不會自動繼承這裡
+# 的 environments.default.values——實測過（helmfile 0.169.1）：少了這裡
+# 每一項各自的 values:，子檔案裡的 .Values.xxx 會直接噴
+# "map has no entry for key"，不是文件臆測,是真的跑過 `helmfile build`
+# 撞到才補上的。
+helmfiles:
+  - path: ./network.yaml.gotmpl
+  - path: ./basic.yaml.gotmpl
+    values:
+      - ./environments/default.yaml
+  - path: ./monitor.yaml
+  - path: ./ci.yaml.gotmpl
+    values:
+      - ./environments/default.yaml
+  - path: ./workflow.yaml

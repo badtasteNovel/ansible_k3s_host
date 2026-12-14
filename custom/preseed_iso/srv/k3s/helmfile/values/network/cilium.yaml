@@ -1,0 +1,121 @@
+# cilium release 的「基礎」values——不管部署到 stage（本機 range VM）
+# 還是 production（真正的 ESXi VM）都相同的那部分，參考自
+# /var/projects/lg-laravel 的
+# deploy/helm/infra/cilium/{values.yaml,values-stage.yaml,
+# values-production.yaml}（2026-12-11 使用者指定對照這三份檔案）。那個
+# 專案的 stage/production 兩份檔案內容幾乎一樣（只有少數項目真的不同），
+# 所以這裡把兩者共同的部分集中放進這份基礎層，真正不同的部分才拆進
+# ../cilium-stage.yaml/../cilium-production.yaml，不是機械式地把那兩份
+# 檔案的全部內容照抄兩份。
+#
+# 刻意沒有照抄的部分（都是那個專案自己環境的特例，不適用這裡）：
+#   - devices/mtu/k8sNodeAgency.bootstrap：那份 base values.yaml 自己註解
+#     點名是「解決 WSL2 IP 認領問題」——WSL2 只是這個 ansible 專案的控制端
+#     （本機操作者的工具鏈），從來不是任何 k3s 節點本身（k3s 跑在 ESXi
+#     VM / QEMU range VM 裡），沒有這個問題，不適用。
+#   - stage/production 的 "ens+,eth+,wgx" devices、encryption.enabled
+#     wireguard：那兩份檔案自己的註解點名是為了繞過 WSL2 mirrored
+#     networking 的 VXLAN 鏡像 bug，另外自建一條 wgx WireGuard tunnel
+#     給 node-to-node 流量走。這個專案目前是單節點（這台 VM 自己就是
+#     k3s server），沒有 node-to-node 流量；之後真的有 agent node 加入
+#     （透過 wg-cluster，見 CLAUDE.md），要不要讓 cilium 的 BPF datapath
+#     認得 wg-cluster 這個介面、要不要額外開 cilium 自己的 WireGuard
+#     加密，都還沒決定——wg-cluster 本身已經是 WireGuard，跟那份參考
+#     檔案「node-to-node 已經走 wgx、不重複加密」的理由類似，但這是還
+#     沒蓋出來的架構，刻意不在這裡預先猜答案。
+#   - stage/production 的 certgen.podTemplateSpec.spec.hostNetwork:
+#     true：沒有找到那份檔案自己對應的事故說明，這個專案沒有實際撞過
+#     同類問題，不照抄，真的遇到 certgen 連線失敗再加回來。
+#   - production 的 ipv4NativeRoutingCIDR：這個設定是給 native routing
+#     模式用的，這裡跟參考專案一樣用 tunnel/vxlan 模式，tunnel 模式不會
+#     用到這個值，照抄了也是死設定。
+#   - hostServices.enabled：新版 kubeProxyReplacement（已經是 true）大多
+#     已經涵蓋這個舊式開關的行為，沒有獨立驗證過在這個 chart 版本
+#     （1.20.3）還需不需要，刻意不照抄没验证过的設定。
+
+image:
+  pullPolicy: IfNotPresent
+certgen:
+  image:
+    pullPolicy: IfNotPresent
+envoy:
+  image:
+    pullPolicy: IfNotPresent
+
+kubeProxyReplacement: true
+socketLB:
+  enabled: true
+bpf:
+  masquerade: true # 讓 Pod 出網的流量用 eBPF 處理
+enableIPv4Masquerade: true
+routingMode: "tunnel"
+tunnelProtocol: "vxlan"
+# tunnel 模式不能跟 autoDirectNodeRoutes: true 同時開，cilium agent 會直接
+# fatal exit（"auto-direct-node-routes cannot be used with tunneling"，
+# 參考專案 values-stage.yaml 自己踩過並寫下這個限制）——chart 本身的
+# 預設值不保證是 false，這裡明確釘住，不留給上游 chart 的預設值決定。
+autoDirectNodeRoutes: false
+
+# 這台 VM 自己就是 k3s server（single control-panel node），
+# apiserver 就在本機，不是另一台要透過 LAN/wg 才連得到的節點。
+k8sServiceHost: "127.0.0.1"
+k8sServicePort: "6443"
+
+ipam:
+  mode: "cluster-pool"
+  operator:
+    clusterPoolIPv4PodCIDRList: ["10.42.0.0/16"]
+    clusterPoolIPv4MaskSize: 24
+
+operator:
+  replicas: 1
+  image:
+    pullPolicy: IfNotPresent
+  # 這個 chart 沒有全域「只跑在 control-plane」開關，每個子元件
+  # （operator/hubble relay/hubble ui）都要各自設 nodeSelector，否則沒有
+  # 明確釘住的話 scheduler 會把它們排到任何一台 untainted 節點（含之後
+  # 加入的 agent node）——參考專案自己的註解點名「cilium-operator/
+  # hubble-relay 都曾經飄到 agent node 上」，直接沿用這個已經驗證過的
+  # 防呆設定，不是這個專案自己的架構還沒決定就先猜。
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: "true"
+
+# Hubble：純觀測工具，不是正確性要求。啟用了 relay/ui，但 hubble-ui 要
+# 不要透過 caddy-proxy 曝露出去（hostname、firewall 規則）是完全獨立、
+# 還沒決定的範圍，這裡沒有連著一起做。
+hubble:
+  enabled: true
+  relay:
+    enabled: true
+    image:
+      pullPolicy: IfNotPresent
+    nodeSelector:
+      node-role.kubernetes.io/control-plane: "true"
+  ui:
+    enabled: true
+    backend:
+      image:
+        pullPolicy: IfNotPresent
+    frontend:
+      image:
+        pullPolicy: IfNotPresent
+    nodeSelector:
+      node-role.kubernetes.io/control-plane: "true"
+  tls:
+    auto:
+      method: cronJob
+      # cilium-ca 的到期日如果是 1095 天（3 年）這類長效期，會讓新簽的
+      # leaf cert 比 CA 晚到期，certgen 直接拒簽，hubble 永遠起不來——
+      # 參考專案的 values-stage.yaml/values-production.yaml 都在 2026
+      # 年踩過這個問題（"hubble-server-certs secret 生不出來，cilium-agent
+      # 的 Hubble 卡在 starting"），改成 700 天留足安全邊界。直接沿用
+      # 這個已經驗證過的值，不是這個專案自己重新推算的數字。
+      certValidityDuration: 700
+  metrics:
+    enabled:
+      - dns
+      - drop
+      - tcp
+      - flow
+      - icmp
+      - http

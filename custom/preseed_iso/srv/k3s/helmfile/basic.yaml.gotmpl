@@ -1,0 +1,191 @@
+# basic 層：kyverno、cnpg、cert(-manager)、reloader、eso——跟
+# /var/projects/lg-laravel/scripts/tasks/bootstrap-infra.yaml 的 `_` 這個
+# 佔位符 task 分組（它自己的註解寫「平行：kyverno、cnpg、cert、
+# openbao-full、reloader」）是同一批，差別是這裡沒有 openbao-full：這台
+# k3s 叢集不會自己再裝一份 OpenBao——control-panel VM 已經有一份跑在
+# podman 裡（caddy_proxy_openbao_port 8445，見 CLAUDE.md 的 OpenBao 段），
+# k3s 這邊只需要透過 eso 連過去讀 secret，裝第二份只會變成「兩套各自
+# 要管的機密來源」，不是這個專案的設計。
+#
+# 版本號全部抄自 /var/projects/lg-laravel/deploy/dependencies/Chart.yaml
+# 當下釕住的版本——借用那份已經在別的環境驗證過的版本組合,不代表兩個
+# 叢集有任何關聯。
+
+repositories:
+  - name: cnpg
+    url: https://cloudnative-pg.github.io/charts
+  - name: stakater
+    url: https://stakater.github.io/stakater-charts
+  - name: external-secrets
+    url: https://charts.external-secrets.io
+
+releases:
+  - name: kyverno
+    namespace: kyverno
+    createNamespace: true
+    chart: oci://ghcr.io/kyverno/charts/kyverno
+    version: "3.8.2"
+    wait: true
+    timeout: 180
+    values:
+      # 參考專案跑 2 個 replica——這裡先降成 1，這台 VM 目前只有單一
+      # control-panel 節點,2 個 replica 不會提升可用性,只會多佔資源。
+      # 之後真的有多節點再調回來。
+      - admissionController:
+          replicas: 1
+          crdWatcher: true
+    # 參考專案另外套用了幾個 ClusterPolicy（防 namespace 撞名、擋
+    # agent 的 ExternalSecret 路徑）——那些策略跟它自己「每個 agent 一個
+    # per-dev namespace」的多租戶模型綁在一起，這個 k3s 叢集目前沒有那個
+    # 模型,不照抄,真的需要類似的 admission policy 再另外寫。
+
+  - name: cnpg
+    namespace: cnpg-system
+    createNamespace: true
+    chart: cnpg/cloudnative-pg
+    version: "0.29.1"
+    wait: true
+    timeout: 180
+
+  - name: plugin-barman-cloud
+    namespace: cnpg-system
+    chart: cnpg/plugin-barman-cloud
+    version: "0.8.1"
+    needs:
+      - cnpg
+    wait: true
+    timeout: 180
+
+  - name: cert-manager
+    namespace: cert-manager
+    createNamespace: true
+    chart: oci://quay.io/jetstack/charts/cert-manager
+    version: "v1.20.1"
+    wait: true
+    timeout: 120
+    values:
+      - crds:
+          enabled: true
+
+  - name: trust-manager
+    namespace: cert-manager
+    chart: oci://quay.io/jetstack/charts/trust-manager
+    version: "v0.19.0"
+    needs:
+      - cert-manager
+    wait: true
+    timeout: 120
+    values:
+      - app:
+          trust:
+            namespace: cert-manager
+        crds:
+          enabled: true
+    hooks:
+      # 參考專案的 cert-issue 是另外一個獨立的本地 wrapper chart
+      # （./deploy/helm/infra/cert-manager），裡面簽的是它自己應用層要用的
+      # 憑證，跟這個全新叢集的需求不對應。這裡只建立叢集自己要用的
+      # self-signed root CA + ClusterIssuer 這個最小基礎（給之後任何
+      # Certificate CR 簽發用），不是照抄那個 chart 的內容。
+      - events: ["postsync"]
+        showlogs: true
+        command: "bash"
+        args:
+          - "-c"
+          - |
+            kubectl apply -f - <<'EOF'
+            apiVersion: cert-manager.io/v1
+            kind: ClusterIssuer
+            metadata:
+              name: selfsigned-bootstrap
+            spec:
+              selfSigned: {}
+            ---
+            apiVersion: cert-manager.io/v1
+            kind: Certificate
+            metadata:
+              name: k3s-local-ca
+              namespace: cert-manager
+            spec:
+              isCA: true
+              commonName: k3s-local-ca
+              secretName: k3s-local-ca-secret
+              duration: 87600h
+              issuerRef:
+                name: selfsigned-bootstrap
+                kind: ClusterIssuer
+            ---
+            apiVersion: cert-manager.io/v1
+            kind: ClusterIssuer
+            metadata:
+              name: k3s-local-ca
+            spec:
+              ca:
+                secretName: k3s-local-ca-secret
+            EOF
+
+  - name: reloader
+    namespace: reloader
+    createNamespace: true
+    chart: stakater/reloader
+    version: "2.2.16"
+    wait: true
+    timeout: 120
+
+  - name: external-secrets
+    namespace: external-secrets
+    createNamespace: true
+    chart: external-secrets/external-secrets
+    version: "2.9.0"
+    wait: true
+    timeout: 120
+    hooks:
+      # ClusterSecretStore 指到 control-panel VM 上既有的 OpenBao（走
+      # caddy-proxy 專用的 8445 port，只收 wg-cluster 子網——見 CLAUDE.md
+      # OpenBao 段的「caddy_proxy_openbao_port」說明），不是裝一份新的
+      # OpenBao。auth 用的 token 跟信任的 CA 都刻意不是這個 hook 自動生成
+      # 的——token 要操作者在 VM 上手動跑
+      # /srv/scripts/openbao/show-ci-token.sh、把印出來的值貼進一個
+      # Secret；CA 是 caddy-proxy 自己的本地 CA（/srv/caddy/data/pki/
+      # authorities/local/root.crt），要操作者手動 scp 出來建成 Secret。
+      # 跟這個專案一路以來「跨邊界的值一律手動接」的慣例一致（Dex
+      # redirectURI、show-ci-token.sh 本身都是同樣的道理），這裡不自動
+      # 生成任何一邊。
+      #
+      #   kubectl create secret generic openbao-k3s-token \
+      #     --from-literal=token=<show-ci-token.sh 印出來的值> \
+      #     -n external-secrets
+      #   kubectl create secret generic caddy-local-ca \
+      #     --from-file=ca.crt=root.crt -n external-secrets
+      #
+      # 這兩個 Secret 不存在時，下面的 ClusterSecretStore 會直接卡在
+      # NotReady，不會擋住其他 release，先手動建好這兩個再重跑這個 hook
+      # （helmfile sync 重跑一樣是 idempotent 的 kubectl apply）。
+      - events: ["postsync"]
+        showlogs: true
+        command: "bash"
+        args:
+          - "-c"
+          - |
+            kubectl apply -f - <<EOF
+            apiVersion: external-secrets.io/v1
+            kind: ClusterSecretStore
+            metadata:
+              name: openbao
+            spec:
+              provider:
+                vault:
+                  server: "https://{{ .Values.wg_cluster_vm_address }}:8445"
+                  path: secret
+                  version: v2
+                  caProvider:
+                    type: Secret
+                    name: caddy-local-ca
+                    key: ca.crt
+                    namespace: external-secrets
+                  auth:
+                    tokenSecretRef:
+                      name: openbao-k3s-token
+                      key: token
+                      namespace: external-secrets
+            EOF

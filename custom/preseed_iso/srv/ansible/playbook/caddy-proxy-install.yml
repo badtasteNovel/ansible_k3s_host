@@ -94,10 +94,10 @@
 # caddy_proxy_loopback_cidr/caddy_proxy_loopback_gateway 兩個常數因此
 # 整個刪掉。
 #
-# 這七個埠號現在要在這支 playbook 自己的 Network= 這一行就全部確定（-T
+# 這八個埠號現在要在這支 playbook 自己的 Network= 這一行就全部確定（-T
 # 是容器啟動時的網路設定，不是執行期才動態加的），所以下面 vars_files
 # 多掛了 harbor.yaml/forgejo.yaml/ci-daemon.yaml/openbao.yaml/
-# perses.yaml/dex.yaml/rustfs.yaml 這七份——跟這支檔案原本的角色（只管
+# perses.yaml/dex.yaml/rustfs.yaml/global/k3s-ingress.yaml 這八份——跟這支檔案原本的角色（只管
 # 「把 Caddy 這個容器本身架起來」，見上面「每個服務要給這個 Caddy 代理的
 # 東西」那段）有一點點耦合進來，但沒有更乾淨的替代做法：-T 這組轉送规则
 # 本質上就是 caddy-proxy 自己的容器屬性，沒有辦法像 site 設定那樣延後到
@@ -113,6 +113,13 @@
 # 那組既有的 hostname 分流，不是像 ci-daemon/openbao 那樣要開一個獨立的
 # 高位埠，所以這裡只需要多一個 -T 轉送、多一份 vars_files，不需要像
 # ci-daemon.caddy/openbao.caddy 那樣在下面多一個 PublishPort=/wait_for。
+#
+# **global/k3s-ingress.yaml 是後來加的第八個（2026-12-11）**——不是某個
+# 服務的 port，是 catch-all.caddy.j2 轉給 k3s 內建 Traefik 要用的
+# k3s_traefik_web_node_port（見該檔案跟 var/global/k3s-ingress.yaml 開頭
+# 的完整說明）。跟 dex 那一個一樣只需要多一個 -T 轉送、多一份 vars_files，
+# 不需要額外的 PublishPort=/wait_for——這個埠不是這支 playbook 自己發布
+# 出去給誰連，純粹是 caddy-proxy 容器要主動連出去的對象。
 #
 # 對外監聽：-p 現在故意不帶 host IP（監聽所有介面），不是只綁 WireGuard
 # 位址——這是使用者明確要求的改動：caddy-proxy 反代的那幾個 web 服務
@@ -170,6 +177,7 @@
     - /srv/ansible/var/perses.yaml
     - /srv/ansible/var/dex.yaml # dex_port
     - /srv/ansible/var/rustfs.yaml # rustfs_console_port——原本是這支檔案自己 vars: 裡複寫的字面值（跟 rustfs-install.yml 自己的字面值靠註解提醒要一起改），使用者要求統一來源後搬進 var/rustfs.yaml，兩邊現在都用 vars_files 讀同一份
+    - /srv/ansible/var/global/k3s-ingress.yaml # k3s_traefik_web_node_port——第 8 個 -T 轉送，給 catch-all.caddy.j2 轉去 k3s 的 Traefik 用，見該檔案跟 var/global/k3s-ingress.yaml 開頭的完整說明
 
   vars:
     # caddy_proxy_https_port/internal_port/internal_http_port/ci_daemon_port/
@@ -296,7 +304,7 @@
           [Container]
           ContainerName=caddy-proxy
           Image={{ caddy_proxy_image }}
-          Network=pasta:-T,{{ harbor_internal_http_port }},-T,{{ forgejo_internal_http_port }},-T,{{ rustfs_console_port }},-T,{{ perses_port }},-T,{{ ci_daemon_buildkit_port }},-T,{{ openbao_api_port }},-T,{{ dex_port }}
+          Network=pasta:-T,{{ harbor_internal_http_port }},-T,{{ forgejo_internal_http_port }},-T,{{ rustfs_console_port }},-T,{{ perses_port }},-T,{{ ci_daemon_buildkit_port }},-T,{{ openbao_api_port }},-T,{{ dex_port }},-T,{{ k3s_traefik_web_node_port }}
           PublishPort={{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }}
           PublishPort={{ caddy_proxy_internal_http_port }}:{{ caddy_proxy_internal_http_port }}
           PublishPort={{ caddy_proxy_ci_daemon_port }}:{{ caddy_proxy_ci_daemon_port }}

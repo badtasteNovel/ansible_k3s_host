@@ -1,0 +1,15 @@
+# cilium release 給 production（真正的 ESXi VM）這個環境專屬的覆寫層
+# ——resources.limits/requests 直接沿用 /var/projects/lg-laravel 的
+# deploy/helm/infra/cilium/values-production.yaml 已經在真實環境驗證過
+# 的數字（2026-12-11 使用者指定對照該檔案），不是這個專案自己重新估算
+# 的值。跟 ../cilium-stage.yaml 不同：stage 那邊因為 range VM 只有
+# 452Mi 記憶體，刻意不設 requests（見該檔案自己的說明），production
+# 的真正 ESXi VM 沒有這個記憶體限制，可以安心套用參考專案的數字。
+
+resources:
+  limits:
+    cpu: 1000m
+    memory: 1024Mi
+  requests:
+    cpu: 100m
+    memory: 512Mi

@@ -1,7 +1,7 @@
-# decode/openbao.sh（互動式 gum choose，給人手動 sudo 執行）跟
-# decode/openbao-cli.sh（非互動式，給 playbook/其他腳本當呼叫用）共用的
-# 連線常數——避免兩邊各自寫一份「init.json 放哪」「OpenBao API 聽哪個
-# 埠」，之後這兩個值真的要改，只要改這裡一個地方。這份檔案本身不是拿來
+# 整個 /srv/scripts/openbao/ 家族（decode 兩支、encode/openbao.sh、
+# show-ci-token.sh、k3s/rotate-token.sh）共用的連線常數——避免每支各自
+# 寫一份「init.json 放哪」「OpenBao API 聽哪個埠」，之後這兩個值真的要
+# 改，只要改這裡一個地方。這份檔案本身不是拿來
 # 執行的（沒有 shebang），純粹給上面兩支 source。
 #
 # root_token 包成函式、不是在這裡直接算成變數——init.json 的內容要等

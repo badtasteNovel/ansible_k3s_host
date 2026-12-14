@@ -1,0 +1,115 @@
+# node-local-dns release 的 values——不依環境分檔（跟
+# /var/projects/lg-laravel 一致：那個專案的 node-local-dns 也沒有
+# values-stage.yaml/values-production.yaml，只有一份 dns.tpl，見
+# deploy/values/node-local-dns/）。這幾個值是 k3s 這個發行版自己的固定
+# 常數（cluster DNS 的慣用位址），不會因為部署到 stage 還是 production
+# 而不同。
+#
+# healthPort/customConfig/customDomains/dnsTargetIp 這四個是後來補上的
+# ——2026-12-11 使用者發現原本這份檔案只抄了 bindIp/localDns/dnsServer/
+# noIPv6Lookups，比對 /var/projects/lg-laravel 的
+# scripts/tasks/bootstrap-infra.yaml 第 1200 行附近的 node-local-dns
+# task 之後，發現參考做法其實還有一整段自訂 Corefile（config.customConfig）
+# 跟 customDomains/traefikService/traefikNamespace 完全沒有搬過來。
+# customDomains 這塊不是可以略過的裝飾——ci.yaml 的 argo-workflows release
+# 把 server.sso.issuer 設成一個 Dex 的網址，argo-server 這個 pod 自己要拿
+# 這個 issuer URL 向 Dex 做 OIDC discovery/驗證 token，這個請求會經過
+# cluster DNS（也就是這個 node-local-dns），但那個網域對這個叢集來說完全
+# 是陌生的（VM 自己的 /etc/hosts 對 pod 不可見，預設 Corefile 也沒有任何
+# 規則認得它），沒有這塊客製化，argo-workflows 的 SSO 在 pod 裡實際上連
+# 不到 Dex。
+#
+# **同一天的後續修正**：customDomains 原本直接放 k3s-install.yml 現場讀
+# 回來的 dex_hostname（操作者表單填的、隨時可能改的值）——使用者指出這個
+# 設計本身就是問題：DNS 在這個專案是操作者填的，不能是 k3s 側拿來識別
+# 「這是 Dex」的唯一依據，而且當時只顧到 Dex 一個，其實 Harbor/Forgejo/
+# RustFS/Perses 四個也是同一類「走 Caddy Host-based 路由、hostname 可以
+# 被操作者改掉」的服務。修法是 5 個服務都在
+# playbook/control-panel/debian/var/global/service-aliases.yaml 定義一個
+# 操作者改不了、永遠是 "<service>.svc.internal" 的固定別名,Caddy 的
+# site block 同時比對這個別名跟 _hostname（見各自 sites.d/*.caddy.j2）。
+# customDomains 不再透過 --state-values-set 從 dex_hostname 讀（那個值
+# 對每一台 VM 永遠一樣的場景已經不適用），k3s-install.yml 也因此不再
+# 需要讀 /srv/dex/hostname 這個檔案——但這 5 個別名本身仍然是透過
+# --state-values-set 帶進來的，只是來源變成 service-aliases.yaml，不是
+# 寫死在這份檔案裡，見下面的說明。
+#
+# **注意**：這份檔案本身跟 network.yaml/var/k3s.yaml 一樣，是 Helmfile
+# 自己的 Go template 的輸入（整份原始文字，連這幾行註解都不例外，會先
+# 被當 Go template 渲染過一次才當 YAML 解析）——上面這段故意不把真正的
+# hostname 運算式寫成雙大括號字面值，原因跟 network.yaml 開頭那段「Real
+# self-inflicted bug」的教訓一致：寫下去會被 Helmfile 自己的 template
+# engine 當真的運算式提前求值，而不是留給 Helm chart 自己的 tpl()。
+#
+# customDomains 跟 dnsTargetIp 的 schema 跟參考專案不一樣，完整理由見
+# dns.tpl 開頭的說明：參考專案是把 hostname rewrite 到叢集內的 Traefik
+# Service（它們有 ingress 這一層），這個叢集沒有對應的 in-cluster
+# Service——Dex/Harbor/Forgejo/RustFS/Perses 全部是 control-panel VM 上
+# caddy-proxy（podman 服務）在處理，所以這裡改成直接用 CoreDNS 的 hosts
+# plugin 把每個網域解析成 dnsTargetIp 這個固定位址（這台 VM 自己的
+# wg-cluster 位址），不透過 rewrite/forward。
+#
+# wgClusterVmAddress 這個值是 k3s-install.yml 自己用 Ansible facts
+# 現場查出來的這台 VM 自己的 wg-cluster 位址，透過
+# `helmfile ... --state-values-set` 帶進來的（見該檔案「部署 network 層」
+# 那個 task 自己的說明）——這個值真的會因為 VM 不同而不同（wg-cluster
+# 介面現場查到的位址），不是這份檔案自己猜的字面值,也不是放進
+# environments/default.yaml 讓操作者手填（那份檔案是給 basic/monitor/
+# ci/workflow 這四層手動跑的,跟這裡的呼叫路徑不同）。customDomains 底下
+# 的 5 個別名也是走同一條 --state-values-set 管道帶進來的（來源是
+# service-aliases.yaml，值本身對每一台 VM 都一樣，但一樣透過這支
+# playbook 讀出來、帶進去，不是這份檔案自己重複一份字面值），見下面的
+# 說明。
+config:
+  # 169.254.20.10/10.43.0.10 是 k3s 內建 CoreDNS 的慣用值（k3s 預設
+  # cluster DNS 就是 10.43.0.10，不是 k8s 常見的 .96——跟
+  # /var/projects/lg-laravel 的 node-local-dns values 一致，兩邊都是
+  # k3s，不是這個數字剛好借用，是 k3s 本身的預設），跟這台 VM 的
+  # ansible 端沒有任何關聯，單純是 k3s 這個發行版的常數。
+  bindIp: "169.254.20.10"
+  localDns: "169.254.20.10"
+  dnsServer: "10.43.0.10"
+  noIPv6Lookups: true
+  # 參考專案用 18080——這個數字本身沒有特殊意義（不像 169.254.20.10/
+  # 10.43.0.10 是 k3s/kube-dns 的慣例值），純粹是借用一個已經驗證過、
+  # 跟叢集裡其他東西沒有衝突的埠號，不是這個數字本身有什麼道理。
+  healthPort: 18080
+  # dns.tpl 整份取代 chart 自動產生的 Corefile（見該檔案開頭的完整
+  # 說明）——readFile 讀進來的是函式回傳值,不是這份檔案的原始模板文字,
+  # 所以 dns.tpl 裡的雙大括號語法不會被 Helmfile 自己的 template engine
+  # 提前解析掉,能安全留給 Helm chart 自己的 tpl() 之後處理。
+  # 路徑是相對 helmfile 這次執行的「base directory」解析（Helmfile 官方
+  # 文件 templating_funcs 自己這麼寫的），不是相對這份檔案自己的目錄——
+  # 這次執行是 k3s-install.yml 用 `helmfile -f /srv/k3s/helmfile/
+  # network.yaml` 當入口，base directory 因此是 /srv/k3s/helmfile/
+  # （跟 network.yaml 自己 values 清單裡 ./values/network/cilium.yaml
+  # 這種寫法的基準目錄是同一個），所以這裡要寫完整的相對路徑，不能只寫
+  # 檔名。沒有實際跑過 helmfile apply 驗證過這個理解完全正確，跟這個
+  # 專案一路以來的 Unverified 慣例一致。
+  customConfig: |
+{{ readFile "values/network/dns.tpl" | indent 4 }}
+
+# 跟 playbook/control-panel/debian/var/global/service-aliases.yaml 的 5
+# 個 _service_alias 是同一組值——2026-12-11 使用者糾正：這裡原本直接把
+# 字面值複製貼上，理由是「兩個檔案格式不同，沒有自動橋接機制」，但這個
+# 理由是錯的：k3s-install.yml 本身就是 Ansible，本身就能掛
+# var/global/service-aliases.yaml 當 vars_files，跟下面 dnsTargetIp 用的
+# wgClusterVmAddress 走的是同一條 --state-values-set 管道（見該檔案「部署
+# network 層」那個 task 自己的說明），沒有理由不接、讓這裡維護一份重複
+# 的字面值。改成讀 .Values.xxxServiceAlias，單一事實來源永遠是
+# service-aliases.yaml，這份檔案只負責接線。只有 Dex 現在真的有消費者
+# （argo-workflows 的 OIDC issuer，見上面的完整說明）；Harbor/Forgejo/
+# RustFS/Perses 四層目前還沒有任何 k3s 側的 release 需要連回去，但既然都
+# 已經確定要有這個別名機制，5 個一次列齊，之後哪個層真的需要時直接拿來
+# 用，不用再回頭補 node-local-dns 這一步。
+customDomains:
+  - "{{ .Values.harborServiceAlias }}"
+  - "{{ .Values.forgejoServiceAlias }}"
+  - "{{ .Values.rustfsServiceAlias }}"
+  - "{{ .Values.persesServiceAlias }}"
+  - "{{ .Values.dexServiceAlias }}"
+
+# dns.tpl 裡每一個 customDomains 項目的 hosts plugin 都解析成同一個位址
+# ——這台 VM 自己的 wg-cluster 位址,是 k3s-install.yml 用
+# --state-values-set 帶進來的,不是這份檔案猜的。
+dnsTargetIp: "{{ .Values.wgClusterVmAddress }}"

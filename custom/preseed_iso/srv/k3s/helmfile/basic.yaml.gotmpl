@@ -100,9 +100,26 @@ releases:
     hooks:
       # 參考專案的 cert-issue 是另外一個獨立的本地 wrapper chart
       # （./deploy/helm/infra/cert-manager），裡面簽的是它自己應用層要用的
-      # 憑證，跟這個全新叢集的需求不對應。這裡只建立叢集自己要用的
-      # self-signed root CA + ClusterIssuer 這個最小基礎（給之後任何
-      # Certificate CR 簽發用），不是照抄那個 chart 的內容。
+      # 憑證，跟這個全新叢集的需求不對應。這裡建立的是叢集自己的 PKI
+      # 簽發樹（2026-12-14 使用者定案：caddy 只管對外 TLS，k3s 內部憑證
+      # 由 cert-manager 自己發，跟 caddy 的 CA 完全脫鉤），三層：
+      #
+      #   root CA（10 年，selfsigned-bootstrap 簽，幾乎不動）
+      #     └─ intermediate CA「k3s-local-ca」（3 年，日常簽發者）
+      #          └─ leaf（之後任何 Certificate CR；不寫 duration 時
+      #             cert-manager 預設就是 2160h = 90 天，落在使用者要的
+      #             60~90 天區間，所以 leaf 效期這裡不需要任何設定）
+      #
+      # 消費者只該引用 k3s-local-ca 這個 ClusterIssuer（名字跟改三層前
+      # 一樣，之前就沒有別的檔案引用過 root）；要「信任這棵樹」的一方
+      # （之後 trust-manager Bundle 之類）則一律錨定 root 的 ca.crt
+      # （k3s-root-ca-secret），不要錨定 intermediate——intermediate 三年
+      # 到期自動換新時，錨定 root 的信任不受影響。
+      #
+      # Unverified（照專案慣例先標注）：用 intermediate 簽 leaf 時，
+      # cert-manager CA issuer 產出的 leaf secret 的 tls.crt 是否自動帶上
+      # intermediate 這一節鏈（client 只信 root 時能不能驗過）——真的掛
+      # 第一個 leaf 消費者時要實際驗一次。
       - events: ["postsync"]
         showlogs: true
         command: "bash"
@@ -120,15 +137,37 @@ releases:
             apiVersion: cert-manager.io/v1
             kind: Certificate
             metadata:
+              name: k3s-root-ca
+              namespace: cert-manager
+            spec:
+              isCA: true
+              commonName: k3s-root-ca
+              secretName: k3s-root-ca-secret
+              duration: 87600h
+              issuerRef:
+                name: selfsigned-bootstrap
+                kind: ClusterIssuer
+            ---
+            apiVersion: cert-manager.io/v1
+            kind: ClusterIssuer
+            metadata:
+              name: k3s-root-ca
+            spec:
+              ca:
+                secretName: k3s-root-ca-secret
+            ---
+            apiVersion: cert-manager.io/v1
+            kind: Certificate
+            metadata:
               name: k3s-local-ca
               namespace: cert-manager
             spec:
               isCA: true
               commonName: k3s-local-ca
               secretName: k3s-local-ca-secret
-              duration: 87600h
+              duration: 26280h
               issuerRef:
-                name: selfsigned-bootstrap
+                name: k3s-root-ca
                 kind: ClusterIssuer
             ---
             apiVersion: cert-manager.io/v1

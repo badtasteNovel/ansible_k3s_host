@@ -12,6 +12,22 @@
 # 專案的設計——這裡的 basic-ci/argo-workflow 兩個 release 做的事是「接上
 # 既有的」,不是「裝一份新的」。
 
+# stage/production 兩個環境名稱都要在這裡宣告——根 helmfile.yaml 的 -e
+# 會原樣傳給每個子 helmfile，子檔案沒宣告那個名稱直接報錯。宣告時順便
+# 把共用值 environments/default.yaml 掛上（這份檔案的 release 真的有吃
+# .Values.tld/.Values.wg_cluster_vm_address），單獨執行（helmfile -f
+# ci.yaml.gotmpl -e stage apply）也拿得到值，不再靠根檔案的
+# helmfiles: values: 轉傳（那段已經移除，見根檔案的說明）。
+# environments 要自成一個 YAML part（下面的 ---），Helmfile v1 的硬
+# 規定，見 network.yaml.gotmpl 同位置的說明。
+environments:
+  stage:
+    values:
+      - ./environments/default.yaml
+  production:
+    values:
+      - ./environments/default.yaml
+---
 repositories:
   - name: argo
     url: https://argoproj.github.io/argo-helm
@@ -36,8 +52,8 @@ releases:
       # 跟本專案一路以來的 Unverified 慣例一致。
       - server:
           sso:
-            # 不是 "https://dex.{{ .Values.tld }}"——那是用 tld 拼出一個
-            # *猜測*的 Dex hostname,假設操作者從來沒把 dex_hostname 表單
+            # 不是用 tld 拼出 Dex 的 hostname（dex 接 tld 那種寫法）——那
+            # 是*猜測*的 Dex hostname,假設操作者從來沒把 dex_hostname 表單
             # 改成預設值以外的東西,2026-12-11 使用者指出這個假設本身就是
             # 問題：DNS/hostname 在這個專案是操作者填的,不能是任何東西
             # （尤其這種被動抄一份、裝完就不會再更新的 k3s 設定）拿來識別
@@ -46,10 +62,15 @@ releases:
             # 的 dex_service_alias 是同一個字面值,Caddy 的
             # custom/preseed_iso/srv/caddy/sites.d/dex.caddy.j2 也同時比對
             # 這個別名,不管操作者把 dex_hostname 改成什麼都一樣能解析到
-            # 同一個地方。寫死字面值、不是 "{{ .Values.dexServiceAlias }}"
-            # ——這個值對每一台 VM 永遠一樣,不是 environments/default.yaml
-            # 那種「每台 VM 真的不同、要手填」的資料,沒有理由繞一層
-            # .Values 間接引用。
+            # 同一個地方。寫死字面值、不是繞 .Values.dexServiceAlias 這種
+            # 間接引用——這個值對每一台 VM 永遠一樣,不是
+            # environments/default.yaml 那種「每台 VM 真的不同、要手填」的
+            # 資料。（這段註解刻意不寫字面的雙大括號語法：Helmfile 把整份
+            # .gotmpl 先當 Go template 跑,註解行也不例外,寫了就是真的
+            # 執行——dexServiceAlias 這個 key 在這份檔案的 .Values 裡根本
+            # 不存在,real bug：environments 補宣告之後第一次 helmfile
+            # build 就在這一行炸 "map has no entry for key"。CLAUDE.md
+            # 的 Template-render comment trap 講的就是這件事。）
             issuer: "https://dex.svc.internal"
             # argo-workflow-ui 目前還沒有自己的 hostname 表單問題（跟
             # harbor_hostname/forgejo_hostname 不是同一批）——這裡先用

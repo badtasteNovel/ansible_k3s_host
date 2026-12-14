@@ -11,6 +11,22 @@
 # 當下釕住的版本——借用那份已經在別的環境驗證過的版本組合,不代表兩個
 # 叢集有任何關聯。
 
+# stage/production 兩個環境名稱都要在這裡宣告——根 helmfile.yaml 的 -e
+# 會原樣傳給每個子 helmfile，子檔案沒宣告那個名稱直接報錯。宣告時順便
+# 把共用值 environments/default.yaml 掛上（這份檔案的 release 真的有吃
+# .Values.wg_cluster_vm_address），單獨執行（helmfile -f
+# basic.yaml.gotmpl -e stage apply）也拿得到值，不再靠根檔案的
+# helmfiles: values: 轉傳（那段已經移除，見根檔案的說明）。
+# environments 要自成一個 YAML part（下面的 ---），Helmfile v1 的硬
+# 規定，見 network.yaml.gotmpl 同位置的說明。
+environments:
+  stage:
+    values:
+      - ./environments/default.yaml
+  production:
+    values:
+      - ./environments/default.yaml
+---
 repositories:
   - name: cnpg
     url: https://cloudnative-pg.github.io/charts

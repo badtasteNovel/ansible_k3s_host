@@ -9,15 +9,18 @@
 # **2026-12-11：network/basic/ci 三層改成 .gotmpl 副檔名**——這個專案釕住
 # 的 helmfile 是 v1.8.7（見 software-install.sh），v1 是硬性 breaking
 # change：只有 .gotmpl/.tmpl 副檔名的檔案才會被當 Go template 渲染，純
-# .yaml 副檔名的檔案（不管是這份根檔案、helmfiles: 清單指到的子檔案，還
-# 是任何一個 release 的 values: 清單指到的檔案）一律逐字讀取，裡面的雙
-# 大括號語法完全不會被求值——跟 v0.x「每份 YAML 都先當 Go template 渲染
-# 過」的舊行為不一樣。這份檔案自己沒有字面的雙大括號語法（environments:/
-# helmfiles: 只是結構化的 YAML key,不需要文字層級的模板替換),所以維持
-# 純 .yaml;network.yaml/basic.yaml/ci.yaml 三個子檔案自己的內容裡真的有
-# `{{ .Environment.Name }}`/`{{ .Values.tld }}` 這類語法要被求值,改成
-# .gotmpl 才會生效,見下面 helmfiles: 清單裡的路徑。monitor.yaml/
-# workflow.yaml 沒有這類語法,維持純 .yaml 即可。
+# .yaml 副檔名的檔案（helmfiles: 清單指到的子檔案、任何一個 release 的
+# values: 清單指到的檔案）一律逐字讀取，裡面的雙大括號語法完全不會被
+# 求值——跟 v0.x「每份 YAML 都先當 Go template 渲染過」的舊行為不一樣。
+# **但這份根檔案本身是例外**：helmfile 對 -f 直接指到的入口檔不管副檔名
+# 都會先跑一次 Go template（實測：這段註解原本寫著字面的雙大括號範例
+# 語法,不帶 -e 跑 helmfile build 直接在這一行炸 "map has no entry for
+# key tld"——連 # 註解都被當真的運算式執行,跟 CLAUDE.md 的
+# Template-render comment trap 同一件事,所以這整段只用散文描述,不寫
+# 字面語法）。network/basic/ci 三個子檔案自己的內容裡真的有引用
+# Environment.Name/Values 這類要被求值的語法,改成 .gotmpl 才會生效,見
+# 下面 helmfiles: 清單裡的路徑。monitor.yaml/workflow.yaml 沒有這類
+# 語法,維持純 .yaml 即可。
 # 這份資料夾本身是 day1.deb 既有的「custom/preseed_iso/srv/ → /srv/」
 # 整棵複製任務順手帶過去的（不是額外寫的 task），VM 上的路徑是
 # /srv/k3s/helmfile/。k3s 本身是用 custom/preseed_iso/bootstrap/
@@ -46,7 +49,9 @@
 # 「跨邊界的值要手動接」的慣例一致）。
 #
 # 可以整套一次跑（這個檔案），也可以只跑某一層（例如只想重裝 monitor
-# 時 `helmfile -f monitor.yaml apply`——每個子檔案自己都帶著完整的
+# 時 `helmfile -f monitor.yaml -e stage apply`——不管哪種跑法都要帶
+# -e stage|production，理由見下面 environments 區塊的說明。每個子檔案
+# 自己都帶著完整的
 # repositories:,不靠這個根檔案才能單獨執行）。
 #
 # network.yaml.gotmpl 是例外：Cilium/node-local-dns 的*初次*安裝現在直接
@@ -59,23 +64,45 @@
 # （network.yaml.gotmpl 自己的 version: 欄位），沒有第二個地方要手動保持
 # 同步。
 
+# 環境是 stage/production 兩個名稱（不是單一 default）——跟
+# network.yaml.gotmpl/k3s-install.yml 的 -e、參考專案 bootstrap-infra.yaml
+# 整條 ENV 驅動的慣例一致。兩個環境掛同一份 environments/default.yaml
+# （目前沒有任何共用值真的分環境；分環境的只有 network 層的 cilium
+# values，那是 network.yaml.gotmpl 自己 per-release 的事）；檔名維持
+# default.yaml 不改——它的語意是「跨檔案共用的手填值」，不是「default
+# 環境專用」。跑這份檔案一律帶 -e stage 或 -e production（跟
+# k3s-install.yml 傳給 network.yaml.gotmpl 的值同一套，見 var/k3s.yaml
+# 的 k3s_helmfile_environment）；不帶 -e 會落到隱含的 default 環境——
+# 這裡刻意不宣告它，讓「.Values 缺值」「找不到 cilium-default.yaml」
+# 這類錯誤在 render 階段就爆出來，不要默默用空值裝完。
+#
+# environments 自成一個 YAML part（下面的 ---）——Helmfile v1 要求
+# environments 不能跟 releases 定義在同一個 part（real bug：
+# network.yaml.gotmpl 單獨執行時撞過 "environments and releases cannot
+# be defined within the same YAML part"）。這份檔案雖然是 helmfiles:
+# 不是 releases:，比照同一個分隔慣例，不去賭 v1 對其他 top-level 區塊
+# 的容忍度。
 environments:
-  default:
+  stage:
     values:
       - ./environments/default.yaml
-
-# 子 helmfile（network/basic/monitor/ci/workflow.yaml）不會自動繼承這裡
-# 的 environments.default.values——實測過（helmfile 0.169.1）：少了這裡
-# 每一項各自的 values:，子檔案裡的 .Values.xxx 會直接噴
-# "map has no entry for key"，不是文件臆測,是真的跑過 `helmfile build`
-# 撞到才補上的。
+  production:
+    values:
+      - ./environments/default.yaml
+---
+# 子 helmfile 不會自動繼承根檔案 environments 裡的 values——實測過
+# （helmfile 0.169.1）：少了的話子檔案裡的 .Values.xxx 直接噴
+# "map has no entry for key"，不是文件臆測。原本的解法是在下面 basic/ci
+# 兩個 entry 各自用 values: 把 environments/default.yaml 再轉傳一次——
+# 現在改成每個子 helmfile 自己宣告 environments（stage/production 掛
+# 同一份 default.yaml），理由有二：(1) -e 選到的環境名稱會原樣傳給每個
+# 子檔案，子檔案沒宣告那個名稱會直接報錯，所以每個檔案本來就得補
+# environments 區塊；(2) 補了之後「單獨執行某一層」（上面說明寫明支援
+# 的用法）也能用 -e 拿到共用值，不再依賴從這裡路過。同一份值只在子檔案
+# 宣告一次，這裡不再重複掛。
 helmfiles:
   - path: ./network.yaml.gotmpl
   - path: ./basic.yaml.gotmpl
-    values:
-      - ./environments/default.yaml
   - path: ./monitor.yaml
   - path: ./ci.yaml.gotmpl
-    values:
-      - ./environments/default.yaml
   - path: ./workflow.yaml

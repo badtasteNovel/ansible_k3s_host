@@ -12,6 +12,15 @@
 # 版本號抄自 /var/projects/lg-laravel/deploy/dependencies/Chart.yaml
 # 當下釕住的版本。
 
+# stage/production 要宣告（即使內容是空的）——根 helmfile.yaml 的 -e 會
+# 原樣傳下來，沒宣告的環境名稱直接報錯。這一層沒有吃任何 .Values 共用值
+# （本檔案是純 .yaml，Helmfile v1 根本不會對它跑模板），所以不掛
+# values。--- 的理由見 network.yaml.gotmpl 同位置的說明（Helmfile v1
+# 要求 environments 自成一個 YAML part）。
+environments:
+  stage: {}
+  production: {}
+---
 repositories:
   - name: prometheus-community
     url: https://prometheus-community.github.io/helm-charts

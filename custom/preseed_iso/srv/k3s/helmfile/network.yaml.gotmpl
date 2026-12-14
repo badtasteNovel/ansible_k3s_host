@@ -64,7 +64,17 @@
 environments:
   stage: {}
   production: {}
-
+---
+# Helmfile v1 要求 environments 跟 releases 不能落在同一個 YAML part——
+# environments 要先整段解析完才能決定 Environment.Name，releases 底下
+# 的 values 卻又要用到這個欄位（見上面 cilium release 的
+# cilium-{{ .Environment.Name }}.yaml），兩者在同一份文件裡會有先後
+# 順序矛盾，Helmfile 直接拒絕解析（real bug：k3s-install.yml 單獨執行
+# 這份檔案時撞到 "environments and releases cannot be defined within
+# the same YAML part"）。用 --- 拆成兩個 YAML document 解決，不影響
+# Go template 渲染——Helmfile 是整份檔案先當 Go template 跑過一次、
+# 渲染完才用多文件 YAML 解析，--- 本身是純 YAML 語法，不會被當成模板
+# 運算式處理。
 releases:
   - name: cilium
     namespace: kube-system

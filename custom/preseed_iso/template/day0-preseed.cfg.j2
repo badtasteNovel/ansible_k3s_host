@@ -326,7 +326,20 @@ d-i preseed/late_command string \
   echo 'usermod --add-subuids "${NEXT}-$((NEXT+65535))" --add-subgids "${NEXT}-$((NEXT+65535))" ansible-runner' >> /target/root/setup-ansible-runner.sh; \
   in-target bash /root/setup-ansible-runner.sh; \
   rm -f /target/root/setup-ansible-runner.sh; \
-  echo 'ansible-runner ALL=(%podman-svc) NOPASSWD: ALL' > /target/etc/sudoers.d/ansible-runner; \
+### (%podman-svc) 升級成 (ALL) 2026-12-14：k3s-install.yml 是第一支需要
+### ansible-runner 真的變成裸 root 的 playbook（裝的是真正的 root systemd
+### 服務，task 無法像其他 podman 服務那樣靠 become_user 切到某個
+### podman-svc 成員），而且這些 task 大多是 Ansible module（template/
+### file/copy/kubernetes.core/systemd），AnsiballZ 包出來的執行路徑
+### 每次都是隨機 temp 檔名，sudoers 沒辦法窄授權到固定指令字串，只能用
+### Runas 身份本身當邊界。改成 (ALL) 之後這條規則本來就蓋過
+### (%podman-svc)（root 本來就能 su/runuser 到任何其他使用者，不需要
+### 另外列一條），所以收斂成一條，不是另外在 day1 postinst 開第二個
+### sudoers 檔——這個決定使用者在 2026-12-14 確認接受（跟 OpenBao 那段
+### 「single-operator homelab，sealed 不提供額外保護」同一種務實判斷：
+### 能走到這條路徑的操作者，前提本來就已經是 host 上的 root，這條規則
+### 給的不是新身分新權力）。
+  echo 'ansible-runner ALL=(ALL) NOPASSWD: ALL' > /target/etc/sudoers.d/ansible-runner; \
   chmod 440 /target/etc/sudoers.d/ansible-runner; \
   mkdir -p /target/home/ansible-runner/.ssh; \
   chmod 700 /target/home/ansible-runner/.ssh; \

@@ -28,4 +28,13 @@ if [ "$(curl -fsS "${BAO_ADDR}/v1/sys/seal-status" | jq -r '.sealed')" = "true" 
   curl -fsS --request POST \
     --data "{\"key\":\"$(jq -r '.unseal_key' "$OPENBAO_INIT_JSON")\"}" \
     "${BAO_ADDR}/v1/sys/unseal" >/dev/null
+  # unseal 成功 ≠ 可以立刻用：storage 是 raft，剛 unseal 完有一小段
+  # leader election 窗口，節點還不是 active，這期間打 KV API 會回 500
+  # （real bug：k3s-install.yml 踩到——unseal POST 回來立刻打 KV，
+  # 吃到一個無脈絡的 curl (22) 500）。/v1/sys/health 只有在
+  # initialized + unsealed + active 三者齊備才回 200，等到它為止。
+  for _ in $(seq 1 30); do
+    curl -fsS "${BAO_ADDR}/v1/sys/health" >/dev/null 2>&1 && break
+    sleep 1
+  done
 fi

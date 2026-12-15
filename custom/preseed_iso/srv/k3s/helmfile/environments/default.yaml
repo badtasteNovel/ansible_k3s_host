@@ -1,23 +1,26 @@
-# 這份 helmfile 套件要套用在哪台 debian-vm，就填哪台的值——跟這個 ansible
-# 專案一路以來的「跨邊界值要手動接」慣例一致（Dex 的 redirectURI、
-# show-ci-token.sh 印出來的 token 都是操作者手動貼，不是自動接線）。
-# k3s 叢集本身不是這個 ansible 專案 build 出來的東西（debian-vm 只是
-# control-panel，k3s 是另外用 k3s-install.sh 裝的），所以這裡沒有
-# meta.json 可以讀，只能手動填。
+# 這份 helmfile 套件要套用在哪台 debian-vm，就填哪台的值——但不是每個值
+# 都該走「手動填這份檔案」：那是給真的沒有任何程式能現場查出答案的值用
+# 的（Dex 的 redirectURI、show-ci-token.sh 的 token）。2026-12-15 使用者
+# 糾正：wg_cluster_vm_address 不是這種值，這台 VM 自己的 wg-cluster 介面
+# 永遠知道正確答案，所以這裡故意不宣告這個 key——由
+# ~/bootstrap/k3s/basic-install.sh 現場查（source config.sh 重用
+# wg_gateway_ip()，跟 k3s-install.yml 部署 network 層時用
+# --state-values-set 帶 wgClusterVmAddress 進去是同一招，見該腳本自己的
+# 說明）、用 `helmfile --state-values-set wg_cluster_vm_address=<現查到的
+# 值>` 蓋進來，不需要、也不應該在這裡寫死任何字面值。
+#
+# 有人略過 basic-install.sh、直接手動下 helmfile 指令的話：少了這個 key
+# 會在 eso release 的 hook 噴 "map has no entry for key"（helmfile v1 對
+# 缺值的既有行為，這個專案其他地方也是靠這個明顯失敗，見 helmfile.yaml
+# 開頭的說明）——這是刻意的，比塞一個看起來合理但其實是假的佔位值安全：
+# 假值只會讓 ClusterSecretStore 悄悄指到錯的位址，噴錯才會讓人回頭用
+# basic-install.sh。
 
-# 跟 bootstrap-services 表單問到的 TLD 要一致（預設 internal，可能已經被
-# 改成 local 等其他值）——dex/harbor/forgejo/rustfs/perses-host 的 hostname
-# 都是「服務名稱.這個 TLD」。
+# 2026-12-15 盤點：這個 key 跟 basic.yaml.gotmpl 完全無關——
+# basic-install.sh 刻意不檢查這個值。唯一的消費者是 ci.yaml.gotmpl
+# （argo-workflow 的 redirectUrl 猜測值、Forgejo webhook 的 API URL），
+# 等真的要做 ci 層時再處理，不是 basic 層這次要管的範圍。
 tld: internal
-
-# 這台 debian-vm 自己的 wg-cluster 位址（不是 wg-basic、不是 LAN IP）。
-# OpenBao（caddy_proxy_openbao_port 8445）、ci-daemon（caddy_proxy_ci_daemon_port
-# 8444）都只收 wireguard_cluster_peer_subnet 的流量，k3s 的 server/agent 節點
-# 本身就是透過 add-peer.yml 加入 wg-cluster 的 peer，所以可以直接打這個位址，
-# 不需要另外處理 LAN 可達性。值是 build 表單選定網段的 .1（例如表單填
-# 10.106.0.0/24 就是 10.106.0.1），實際值要看這台 VM build 時真正填的
-# （見 var/global/wireguard.yaml 的說明）。
-wg_cluster_vm_address: "CHANGE_ME"
 
 # OpenBao／ci-daemon 都是 caddy-proxy 終止 TLS，憑證是 caddy-proxy 自己的本地 CA
 # （/srv/caddy/data/pki/authorities/local/root.crt），不是公開受信任的 CA——

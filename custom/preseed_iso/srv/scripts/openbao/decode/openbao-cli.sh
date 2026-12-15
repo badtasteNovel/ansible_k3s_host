@@ -27,7 +27,7 @@ set -euo pipefail
 # ansible_runner_host + sudo -u {{ openbao_user }}）完全同一套，playbook
 # 要用這支不需要新增任何授權。
 
-source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../config.sh" # 2026-12-15 從同目錄搬到上一層 openbao/config.sh，見該檔案開頭的說明
 
 caller_user=$(id -un)
 if [ "$caller_user" != "openbao" ] && [ "$caller_user" != "root" ]; then

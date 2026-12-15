@@ -1,8 +1,14 @@
 # 整個 /srv/scripts/openbao/ 家族（decode 兩支、encode/openbao.sh、
-# show-ci-token.sh、k3s/rotate-token.sh）共用的連線常數——避免每支各自
-# 寫一份「init.json 放哪」「OpenBao API 聽哪個埠」，之後這兩個值真的要
-# 改，只要改這裡一個地方。這份檔案本身不是拿來
-# 執行的（沒有 shebang），純粹給上面兩支 source。
+# show-ci-token.sh、k3s/rotate-token.sh、k3s/eso/generate-token.sh）共用
+# 的連線常數——避免每支各自寫一份「init.json 放哪」「OpenBao API 聽哪個
+# 埠」，之後這兩個值真的要改，只要改這裡一個地方。這份檔案本身不是拿來
+# 執行的（沒有 shebang），純粹給底下各子資料夾的腳本 source。
+#
+# 2026-12-15 使用者糾正：原本放在 decode/ 底下，但真正的消費者橫跨
+# encode/、k3s/、k3s/eso/、openbao/ 自己的 show-ci-token.sh——放在
+# decode/ 裡讓人誤以為這是 decode 專用的檔案，其實是整個 openbao/ 家族
+# 共用，搬到這一層（跟 decode/、encode/、k3s/ 平級）才符合它真正的
+# 適用範圍。
 #
 # root_token 包成函式、不是在這裡直接算成變數——init.json 的內容要等
 # OpenBao 真的 init 過一次才存在，寫成函式讓呼叫端自己決定什麼時候真的

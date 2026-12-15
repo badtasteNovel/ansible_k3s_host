@@ -331,35 +331,6 @@
         - argo-events # ci 層——forgejo-admin 這個手動 Secret 要放這裡
         - dapr-system # workflow 層
 
-    # ────────────────────────── kubeconfig ──────────────────────────
-    #
-    # charlie 是這台 VM 唯一真正互動登入的帳號（見 debian.yml 的
-    # vm_user），這裡直接寫死字面值，跟這個專案其他地方（rustfs-install.yml
-    # 注釋裡點名的「vm_user/harbor_tgz_name 這幾個常數」）同一個理由——
-    # vm_user 只在 debian.yml 自己的建置階段才有定義，這支 VM 端
-    # runtime playbook 從來不知道這個變數存在。
-
-    - name: '建 ~charlie/.kube/（kubectl 預設就會找這個路徑，不需要額外 export KUBECONFIG）'
-      ansible.builtin.file:
-        path: /home/charlie/.kube
-        state: directory
-        owner: charlie
-        group: charlie
-        mode: "0700"
-      delegate_to: ansible_runner_host
-      become: true
-
-    - name: '把 k3s 自己產生的 kubeconfig 複製一份給 charlie（原始檔案 root:root 0600，charlie 碰不到）'
-      ansible.builtin.copy:
-        src: "{{ k3s_config_dir }}/k3s.yaml"
-        dest: /home/charlie/.kube/config
-        remote_src: true
-        owner: charlie
-        group: charlie
-        mode: "0600"
-      delegate_to: ansible_runner_host
-      become: true
-
     # ────────────────────────── network 層（Cilium + node-local-dns） ──────────────────────────
     #
     # 不是留給操作者之後自己想起來才跑——config.yaml 的 disable-kube-proxy/
@@ -585,7 +556,7 @@
     - name: '印出結果'
       ansible.builtin.debug:
         msg:
-          - "k3s 已就緒：kubectl --kubeconfig=/home/charlie/.kube/config get nodes（以 charlie 身份登入後直接 kubectl 就可以用，不需要額外 export KUBECONFIG）"
+          - "k3s 已就緒：sudo kubectl --kubeconfig={{ k3s_config_dir }}/k3s.yaml get nodes（kubeconfig 維持 k3s 預設的 root:root 0600，charlie 要用一律經過 sudo，跟這台 VM 其他 root 級操作同一個邊界，2026-12-15 使用者定案不再額外複製一份給 charlie 用）"
           - "憑證只對 {{ wireguard_cluster_vm_address }} 跟 127.0.0.1 這兩個位址合法（tls-san），但 apiserver 目前沒有設 bind-address，實際還是監聽 0.0.0.0:6443——pod network（{{ k3s_pod_cidr }}）連 6443 這條路已經在這支 playbook 最前面用 ufw 補好了（real bug，2026-12-14 range VM 撞到：沒這條規則每個 pod 連 apiserver 都會被 INPUT 鏈默默 DROP）；但「要不要把 6443 整個限制成只能從 wg-cluster 連（而不是現在這樣 0.0.0.0 都在聽）」是另一個更大的範圍問題，還沒處理，不是這支 playbook 這次要解決的"
           - "containerd 的 docker.io mirror 已指到 {{ harbor_registry }}（Harbor pull-through cache），登入帳密已接上（mirror-puller，向 OpenBao 的 secret/harbor/mirror-puller 現場要的）——containerd 透過 mirror 拉圖會真的帶認證，不會因為 proxy-cache project 是私有的而靜默 fallback 直連上游"
           - "network 層（Cilium + node-local-dns）已經由這支 playbook 自己裝好，不需要再手動跑任何東西"

@@ -18,14 +18,17 @@ const targetUser = "charlie"
 // sudo group、設好密碼，然後自己刪除自己——避免留著一支「隨便一個碰到這台機器
 // 的人都能直接加密碼、拿 sudo」的程式在機器上。
 //
-// 設完密碼後，會把 /etc/sudoers.d/charlie 那個 NOPASSWD:ALL 規則刪掉：那個
-// 規則原本存在是因為 charlie 一開始沒有密碼，sudo 要密碼的話根本沒東西可以
-// 輸入；現在既然已經有密碼了，NOPASSWD 這個例外就該跟著撤掉，讓 charlie 的
-// sudo 改回走剛剛才加進去的 sudo group 那條標準規則（Debian 預設 %sudo 這個
-// group 本來就是要密碼的）。不這樣做的話，前面加 sudo group 這個動作其實完全
-// 沒有意義——NOPASSWD:ALL 的範圍本來就比 sudo group 的規則更寬，不會被蓋掉，
-// sudo 還是一樣不用密碼，等於白設了這組密碼，認證成功到拿到 root 之間還是
-// 沒有第二層關卡。
+// 設完密碼後，會把 /etc/sudoers.d/charlie 那個 NOPASSWD:ALL 規則刪掉，另外
+// 新建一個獨立的 /etc/sudoers.d/k3s，只放行幾個唯讀的 kubectl 子指令
+// （get/describe/logs/top）繼續不用密碼，其餘全部改回要密碼。NOPASSWD:ALL
+// 原本存在是因為 charlie 一開始沒有密碼，sudo 要密碼的話根本沒東西可以
+// 輸入；現在既然已經有密碼了，這麼寬的例外就不該留著——範圍本來就比前面
+// 剛加的 sudo group 規則更寬，不會被蓋掉，不刪的話等於白設了這組密碼，
+// 認證成功到拿到 root 之間還是沒有第二層關卡。2026-12-15 使用者定案留這
+// 幾條例外：k3s 的 kubeconfig 是 root:root 0600（故意不比照舊設計複製一份
+// 給 charlie，見 k3s-install.yml 自己的說明），day-2 之後每次只是想看一下
+// 叢集狀態也要輸入密碼太麻煩，這幾個固定、唯讀的指令留著不用密碼可以接受
+// ——不是把整個 kubectl 或 /usr/local/bin/kubectl * 都放行。
 func main() {
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "錯誤：請用 sudo 執行這支程式（例如：sudo ~/bootstrap-sudo）")
@@ -77,12 +80,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := removeNopasswdOverride(targetUser); err != nil {
-		fmt.Fprintf(os.Stderr, "警告：刪除 /etc/sudoers.d/%s 失敗，sudo 目前可能還是不用密碼，請自己手動刪掉那個檔案：%v\n", targetUser, err)
+	if err := replaceNopasswdWithKubectlReadonly(targetUser); err != nil {
+		fmt.Fprintf(os.Stderr, "警告：處理 sudoers 失敗，sudo 目前可能還是不用密碼，請自己手動處理：%v\n", err)
 	}
 
-	fmt.Printf("%s 已經加進 sudo group、也設好密碼了，sudo 現在改成要密碼。WireGuard／SSH\n", targetUser)
-	fmt.Println("都連不上的時候，可以直接從 ESXi 的 VM console 登入救援。")
+	fmt.Printf("%s 已經加進 sudo group、也設好密碼了，sudo 現在改成要密碼（kubectl 幾個常用的唯讀\n", targetUser)
+	fmt.Println("指令還留著不用密碼）。WireGuard／SSH 都連不上的時候，可以直接從 ESXi 的 VM console 登入救援。")
 
 	selfDelete()
 }
@@ -110,12 +113,42 @@ func setPassword(user, password string) error {
 // ——那個檔案存在的唯一理由是 charlie 一開始沒有密碼，現在密碼已經設好
 // 了，這個例外就沒有存在的必要。這個檔案是 late_command 自己唯一寫過的
 // 東西，裝機之後預期不會有人手動加過其他規則進去，所以直接整檔刪掉，不
-// 另外做逐行比對、改寫、visudo 驗證那一套。檔案本來就不存在（例如這支
-// 腳本被跑過兩次）也不算錯誤，直接當作已經處理過。
+// 逐行比對/改寫。
+//
+// 另外新建一個獨立的 /etc/sudoers.d/k3s，放幾條唯讀的 kubectl 子指令
+// 不用密碼——day-2 之後 charlie 的 sudo 全部要密碼，但光是看叢集狀態
+// 也要輸入密碼太麻煩，2026-12-15 使用者定案留這幾條例外。kubectl 是
+// /usr/local/bin/kubectl（k3s 自己裝的 symlink，見 k3s-install.yml
+// 「prefer-bundled-bin」的說明）；sudoers 比對的是打出來、經過 PATH
+// 解析後的這個絕對路徑本身，不會追蹤它實際指到哪個檔案。寫完用
+// visudo -cf 驗證一次——這個目錄下任何一個檔案格式錯了會讓系統上所有
+// sudo 呼叫都壞掉，不是只有 charlie 自己受影響。
 func removeNopasswdOverride(user string) error {
 	path := "/etc/sudoers.d/" + user
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	return nil
+}
+
+func replaceNopasswdWithKubectlReadonly(user string) error {
+	if err := removeNopasswdOverride(user); err != nil {
+		return fmt.Errorf("刪除原本的 NOPASSWD:ALL 失敗：%w", err)
+	}
+
+	const k3sSudoersPath = "/etc/sudoers.d/k3s"
+	content := fmt.Sprintf(
+		"%s ALL=(root) NOPASSWD: /usr/local/bin/kubectl get *, /usr/local/bin/kubectl describe *, /usr/local/bin/kubectl logs *, /usr/local/bin/kubectl top *\n",
+		user,
+	)
+	if err := os.WriteFile(k3sSudoersPath, []byte(content), 0o440); err != nil {
+		return fmt.Errorf("寫 %s 失敗：%w", k3sSudoersPath, err)
+	}
+	if err := os.Chmod(k3sSudoersPath, 0o440); err != nil {
+		return fmt.Errorf("設定 %s 權限失敗：%w", k3sSudoersPath, err)
+	}
+	if err := runCommand("visudo", "-cf", k3sSudoersPath); err != nil {
+		return fmt.Errorf("%s 沒通過 visudo 檢查：%w", k3sSudoersPath, err)
 	}
 	return nil
 }

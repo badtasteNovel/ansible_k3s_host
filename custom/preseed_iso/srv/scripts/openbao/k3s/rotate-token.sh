@@ -18,9 +18,9 @@ set -euo pipefail
 #     系統的邊界手動處理（CLAUDE.md「manual boundary for external
 #     systems」），不架常駐的 rotate 機制。
 
-# 身份檢查要在 source decode/config.sh **之前**——那份檔案一被 source 就
-# 會讀 init.json 做 sealed 檢查，身份不對會先炸一個 permission denied，
-# 而不是下面這行友善訊息。
+# 身份檢查要在 source openbao/config.sh **之前**——那份檔案一被 source
+# 就會讀 init.json 做 sealed 檢查，身份不對會先炸一個 permission
+# denied，而不是下面這行友善訊息。
 caller_user=$(id -un)
 if [ "$caller_user" != "openbao" ] && [ "$caller_user" != "root" ]; then
   echo "錯誤：請用 sudo -u openbao 執行這支程式" >&2
@@ -29,9 +29,10 @@ fi
 
 script_dir="$(dirname "${BASH_SOURCE[0]}")"
 source "${script_dir}/config.sh"
-# 連線常數（BAO_ADDR/root_token 讀法/sealed 自動 unseal）統一用
-# decode/config.sh 那份，不自己再寫一份。
-source "${script_dir}/../decode/config.sh"
+# 連線常數（BAO_ADDR/root_token 讀法/sealed 自動 unseal）統一用上一層
+# openbao/config.sh 那份（2026-12-15 從 decode/ 搬上去，見該檔案自己的
+# 說明），不自己再寫一份。
+source "${script_dir}/../config.sh"
 
 root_token=$(openbao_root_token)
 

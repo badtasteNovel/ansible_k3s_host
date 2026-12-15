@@ -41,6 +41,10 @@ releases:
     createNamespace: true
     chart: oci://ghcr.io/kyverno/charts/kyverno
     version: "3.8.2"
+    # wave: rest——跟 cnpg/cert-manager（wave: prereq）沒有任何依賴關係，
+    # 不需要等它們，見 plugin-barman-cloud release 自己的完整說明。
+    labels:
+      wave: rest
     wait: true
     timeout: 180
     values:
@@ -60,6 +64,12 @@ releases:
     createNamespace: true
     chart: cnpg/cloudnative-pg
     version: "0.29.1"
+    # wave: prereq——跟 cert-manager 同一批，k3s-basic-install.yml 的
+    # prereq tag 用 --selector wave=prereq 單獨挑出這兩個先跑（彼此不
+    # 互相依賴，只是跟 rest 那批有先後關係），見 plugin-barman-cloud
+    # release 自己的完整說明。
+    labels:
+      wave: prereq
     wait: true
     timeout: 180
 
@@ -67,8 +77,40 @@ releases:
     namespace: cnpg-system
     chart: cnpg/plugin-barman-cloud
     version: "0.8.1"
+    # 這個 chart 的 templates/ 直接內嵌 cert-manager 的 Certificate/
+    # Issuer CR（見 cert-manager release 自己的說明——CNPG operator ↔
+    # plugin 的 gRPC mTLS），所以它的 render 需要 cert-manager 的 CRD
+    # 已經真的在 apiserver 上掛好。needs 這裡照實宣告 [cnpg,
+    # cert-manager/cert-manager]（真正的依賴關係，自我文件），但**不是
+    # 靠 helmfile 自己排序這兩個依賴**——2026-12-15 real bug：helmfile
+    # apply 一開始對所有選中的 release 跑 helm-diff 預覽，這個 diff 階段
+    # 不等 needs 的依賴圖（needs 只管真的要 sync 時的順序），這個 release
+    # 第一次安裝（沒東西可比較），diff 階段還是會嘗試 render，此時 CRD
+    # 根本還沒進 cluster，直接噴 "no matches for kind Certificate in
+    # version cert-manager.io/v1, ensure CRDs are installed first"——不管
+    # needs 寫得多對都沒用，因為連需要排序的 sync 階段都還沒輪到。
+    #
+    # 真正的排序責任在 k3s-basic-install.yml 這支 playbook：分兩個 tag、
+    # 兩次完全獨立的 helmfile apply invocation——prereq tag 先對這份檔案
+    # 跑一次 `--selector wave=prereq`（cnpg + cert-manager 都標了這個
+    # label，這次 invocation 裡只有這兩個互不相依的 release，不會有任何
+    # 跨 release 的 diff/CRD 問題），cert-manager 的 postsync hook 確認
+    # CRD Established 之後，rest tag 才對其餘 release（這裡、kyverno、
+    # reloader、external-secrets，都標了 wave: rest）跑 `--selector
+    # wave=rest` 這第二次、完全獨立的 invocation——這時 cnpg/cert-manager
+    # 早就活在 cluster 裡了。
+    #
+    # 實測過（這台機器裝的 helmfile 0.169.1，不是專案釘住的 v1.8.7，
+    # Unverified）：needs 引用一個「真的存在、但被 --selector 排除在這次
+    # invocation 之外」的 release，helmfile 不會噴 "undefined release"，
+    # 會默默當這個 need 在範圍外、直接跳過——這就是為什麼這裡可以放心把
+    # needs 寫完整，不會因為 rest tag 那次 invocation 選不到 cnpg/
+    # cert-manager 而報錯。
+    labels:
+      wave: rest
     needs:
       - cnpg
+      - cert-manager/cert-manager
     wait: true
     timeout: 180
 
@@ -99,17 +141,42 @@ releases:
     createNamespace: true
     chart: oci://quay.io/jetstack/charts/cert-manager
     version: "v1.20.1"
+    # wave: prereq——見 cnpg release 自己的說明。
+    labels:
+      wave: prereq
     wait: true
     timeout: 120
     values:
       - crds:
           enabled: true
+    hooks:
+      # helm 的 --wait（上面 wait: true）只保證 cert-manager 自己的
+      # Deployment 健康，不保證它裝的 CRD 已經能被*其他 release*的 render
+      # 階段解析——plugin-barman-cloud 就是真的撞過這個 race 的例子，見
+      # 該 release 自己的說明。明確等 Established，讓
+      # k3s-basic-install.yml 的 prereq tag（這個 release 就是在這個
+      # tag 裡跑的）真正返回時，CRD 已經確定可用，rest tag 的第二次
+      # invocation 才會安全。
+      - events: ["postsync"]
+        showlogs: true
+        command: "bash"
+        args:
+          - "-c"
+          - |
+            kubectl wait --for=condition=Established \
+              crd/certificates.cert-manager.io \
+              crd/issuers.cert-manager.io \
+              crd/clusterissuers.cert-manager.io \
+              --timeout=60s
 
   - name: reloader
     namespace: reloader
     createNamespace: true
     chart: stakater/reloader
     version: "2.2.16"
+    # wave: rest——理由同 kyverno。
+    labels:
+      wave: rest
     wait: true
     timeout: 120
 
@@ -118,30 +185,42 @@ releases:
     createNamespace: true
     chart: external-secrets/external-secrets
     version: "2.9.0"
+    # wave: rest——理由同 kyverno。
+    labels:
+      wave: rest
     wait: true
     timeout: 120
     hooks:
       # ClusterSecretStore 指到 control-panel VM 上既有的 OpenBao（走
       # caddy-proxy 專用的 8445 port，只收 wg-cluster 子網——見 CLAUDE.md
       # OpenBao 段的「caddy_proxy_openbao_port」說明），不是裝一份新的
-      # OpenBao。auth 用的 token 跟信任的 CA 都刻意不是這個 hook 自動生成
-      # 的——token 要操作者在 VM 上手動跑
-      # /srv/scripts/openbao/show-ci-token.sh、把印出來的值貼進一個
-      # Secret；CA 是 caddy-proxy 自己的本地 CA（/srv/caddy/data/pki/
-      # authorities/local/root.crt），要操作者手動 scp 出來建成 Secret。
-      # 跟這個專案一路以來「跨邊界的值一律手動接」的慣例一致（Dex
-      # redirectURI、show-ci-token.sh 本身都是同樣的道理），這裡不自動
-      # 生成任何一邊。
+      # OpenBao。auth 用的 token（openbao-k3s-token）跟信任的 CA
+      # （caddy-local-ca）這兩個 Secret，2026-12-15 改成由
+      # k3s-basic-install.yml 這支 playbook 在 wave: rest 跑這個 hook
+      # *之前*就自動建好（使用者要求盡量不要有手動步驟）：
+      #   - openbao-k3s-token：playbook 呼叫新增的
+      #     /srv/scripts/openbao/k3s/eso/generate-token.sh（核發/讀回
+      #     一把掛 k3s-eso-reader policy 的 Vault token，冪等），不是
+      #     show-ci-token.sh（那支核發的 k3s-ci-reader policy 範圍寫死
+      #     只能讀 harbor/local-robot，是給另一個完全不同的消費者用的，
+      #     範圍不對，不能借用）。
+      #   - caddy-local-ca：playbook delegate_to: ansible_runner_host
+      #     直接讀 VM 上的 /srv/caddy/data/pki/authorities/local/
+      #     root.crt，不需要操作者手動 scp。
       #
-      #   kubectl create secret generic openbao-k3s-token \
-      #     --from-literal=token=<show-ci-token.sh 印出來的值> \
-      #     -n external-secrets
-      #   kubectl create secret generic caddy-local-ca \
-      #     --from-file=ca.crt=root.crt -n external-secrets
+      # 這兩個 Secret 本身**不能**反過來交給 ESO/OpenBao 管理（例如改用
+      # ExternalSecret 從 OpenBao 同步下來）——它們是讓 ESO 能連上
+      # OpenBao 的材料本身（一個是認證用的 token，一個是驗證 OpenBao
+      # 那個 HTTPS 端點是否可信的 CA），邏輯上不可能靠「透過這座橋同步
+      # 下來的方式」建立這座橋，是結構性的雞生蛋問題，不是這裡偷懶。
+      # 之後任何跟這座橋本身無關的密碼（例如某個 day-2 app 的資料庫
+      # 密碼），才是正常用 ExternalSecret 走 ESO 去 OpenBao 拿的範圍。
       #
-      # 這兩個 Secret 不存在時，下面的 ClusterSecretStore 會直接卡在
-      # NotReady，不會擋住其他 release，先手動建好這兩個再重跑這個 hook
-      # （helmfile sync 重跑一樣是 idempotent 的 kubectl apply）。
+      # 如果這兩個 Secret 真的不存在（例如有人繞過 basic-install.sh、
+      # 單獨對這份檔案跑 helmfile），下面的 ClusterSecretStore 會直接卡
+      # NotReady，不會擋住其他 release——跑一次 basic-install.sh 讓這個
+      # hook 重新 apply 即可（helmfile sync 重跑一樣是 idempotent 的
+      # kubectl apply）。
       - events: ["postsync"]
         showlogs: true
         command: "bash"

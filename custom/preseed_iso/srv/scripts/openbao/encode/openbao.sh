@@ -64,14 +64,15 @@ fi
 kv_path="$1"
 shift
 
-# 連線常數（BAO_ADDR/root_token 讀法/sealed 自動 unseal）統一用
-# decode/config.sh——這支原本自己寫死 ROOT_TOKEN/BAO_ADDR，是整個
-# openbao/ 家族裡唯一沒接上自動 unseal 的漏網之魚：OpenBao container
-# 一重啟就回到 sealed，任何 KV API 一律 503，下面的存在性檢查又被
-# || true 吞掉，最後在 POST 那步才爆一個無脈絡的 curl (22)（real bug：
-# k3s-install.yml 單獨重跑時踩到）。source 要放在上面的身份檢查之後，
-# 理由同 k3s/rotate-token.sh 裡的說明——一 source 就會打 API。
-source "$(dirname "${BASH_SOURCE[0]}")/../decode/config.sh"
+# 連線常數（BAO_ADDR/root_token 讀法/sealed 自動 unseal）統一用上一層
+# openbao/config.sh（2026-12-15 從 decode/ 搬上去，見該檔案自己的
+# 說明）——這支原本自己寫死 ROOT_TOKEN/BAO_ADDR，是整個 openbao/ 家族裡
+# 唯一沒接上自動 unseal 的漏網之魚：OpenBao container 一重啟就回到
+# sealed，任何 KV API 一律 503，下面的存在性檢查又被 || true 吞掉，
+# 最後在 POST 那步才爆一個無脈絡的 curl (22)（real bug：k3s-install.yml
+# 單獨重跑時踩到）。source 要放在上面的身份檢查之後，理由同
+# k3s/rotate-token.sh 裡的說明——一 source 就會打 API。
+source "$(dirname "${BASH_SOURCE[0]}")/../config.sh"
 ROOT_TOKEN=$(openbao_root_token)
 
 # 先查這個路徑是不是已經有值——有的話直接印出既有資料、不生成、不覆寫。

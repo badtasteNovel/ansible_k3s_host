@@ -70,10 +70,12 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-# 連線常數（BAO_ADDR/root_token 讀法/sealed 自動 unseal）統一用
-# decode/config.sh 那份，不自己再寫一份——原本這裡自己讀 init.json、
-# 自己寫死 BAO_ADDR，搬進 openbao/ 之後跟其他腳本共用同一個來源。
-source "$(dirname "${BASH_SOURCE[0]}")/decode/config.sh"
+# 連線常數（BAO_ADDR/root_token 讀法/sealed 自動 unseal）統一用同層的
+# config.sh（2026-12-15 從 decode/ 搬上來，見該檔案自己的說明——這支
+# 本來就跟它平級，現在不用再往下繞進 decode/ 子資料夾），不自己再寫
+# 一份——原本這裡自己讀 init.json、自己寫死 BAO_ADDR，搬進 openbao/ 之後
+# 跟其他腳本共用同一個來源。
+source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
 ROOT_TOKEN=$(openbao_root_token)
 POLICY_NAME="k3s-ci-reader"
 

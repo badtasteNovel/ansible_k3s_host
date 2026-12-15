@@ -23,12 +23,15 @@
 # 語法,維持純 .yaml 即可。
 # 這份資料夾本身是 day1.deb 既有的「custom/preseed_iso/srv/ → /srv/」
 # 整棵複製任務順手帶過去的（不是額外寫的 task），VM 上的路徑是
-# /srv/k3s/helmfile/。k3s 本身是用 custom/preseed_iso/bootstrap/
+# /srv/k3s/helmfile/。k3s 本身是用 custom/preseed_iso/bootstrap/k3s/
 # k3s-install.sh 另外手動裝的（見該腳本開頭的說明：跟 apply.sh 那條
 # day-1 bootstrap 鏈無關）——network 這一層是例外，k3s-install.yml
 # 自己會直接跑 `helmfile -f /srv/k3s/helmfile/network.yaml.gotmpl apply`
 # （見 network.yaml.gotmpl 開頭的說明），basic/monitor/ci/workflow 這四層
-# 還是操作者裝好 k3s 之後自己手動跑 helmfile apply 的範圍。
+# 還是操作者裝好 k3s 之後自己手動跑 helmfile apply 的範圍——其中 basic
+# 層有一支包裝腳本 ~/bootstrap/k3s/basic-install.sh（本體還是同一句
+# helmfile apply，只是多了前提檢查跟 -e 環境名稱的自動讀取，見該腳本
+# 開頭的說明），monitor/ci/workflow 目前還是直接下 helmfile 指令。
 #
 # 內容大多是從 /var/projects/lg-laravel/scripts/tasks/bootstrap-infra.yaml
 # 整理出來的,借用它已經驗證過的 chart 版本組合（見

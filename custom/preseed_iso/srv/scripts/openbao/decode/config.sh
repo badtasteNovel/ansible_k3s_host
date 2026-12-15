@@ -24,6 +24,19 @@ openbao_root_token() {
   jq -r '.root_token' "$OPENBAO_INIT_JSON"
 }
 
+# 開機後 linger 的 rootless 服務要一兩分鐘才全部拉起來——操作者一開機就
+# 跑安裝腳本會在這個窗口撞到 connection refused（curl (7)；real bug：
+# k3s-install.yml 在 VM 開機約一分鐘內執行，openbao container 還沒
+# 啟動，下面的 seal-status 探測直接失敗、unseal 判斷落空，接著真正的
+# KV 呼叫再吃一次 (7)）。先等 API 願意回話（sealed 狀態下 seal-status
+# 也會正常回 200，所以這一步只過濾「服務還沒起來」，不跟下面的
+# unseal/active 判斷重疊）；120 秒還不通就放手讓後面的呼叫自己爆，
+# 那已經不是開機時序問題，是服務真的壞了。
+for _ in $(seq 1 120); do
+  curl -fsS "${BAO_ADDR}/v1/sys/seal-status" >/dev/null 2>&1 && break
+  sleep 1
+done
+
 if [ "$(curl -fsS "${BAO_ADDR}/v1/sys/seal-status" | jq -r '.sealed')" = "true" ]; then
   curl -fsS --request POST \
     --data "{\"key\":\"$(jq -r '.unseal_key' "$OPENBAO_INIT_JSON")\"}" \

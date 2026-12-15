@@ -62,3 +62,41 @@
 # k3s 第一次初始化那個目錄時會不會有意外行為——跟這個專案一路以來的
 # Unverified 慣例一致，等真的裝 k3s 之後再確認。
 k3s_traefik_web_node_port: 30080
+
+# Traefik 的 forwardedHeaders 信任清單（trusted proxy）——2026-12-14
+# 使用者提出：caddy-proxy 跟 Traefik 之間要有信任關係，不然 Traefik
+# 不知道 caddy 是安全的上游。這裡的「信任」具體是指 X-Forwarded-* 標頭：
+# caddy 的 reverse_proxy 轉發時會自動帶 X-Forwarded-For/-Proto/-Host
+# （真實 client IP、原始 https scheme），但 Traefik 預設不信任任何
+# 上游——entryPoint 沒設 forwardedHeaders.trustedIPs 時，這些標頭一律
+# 被丟棄重寫成直連對端的資訊，後面的 app 看到的 client IP 會變成叢集內
+# 的 SNAT 位址、scheme 變 http，真實來源整段遺失（Laravel 這類框架生成
+# https URL、記錄來源 IP 都會壞）。
+#
+# 清單內容——為什麼不是只寫 127.0.0.1：caddy 容器經 pasta -T 連到 host
+# 的 127.0.0.1:30080 沒錯，但那是連線的「目的地」；封包進 NodePort 後由
+# Cilium（disable-kube-proxy，kube-proxy replacement 接手）做 DNAT+SNAT
+# ——loopback 來源不改寫的話回程根本出不去（跟 range 網路當年 SLIRP 的
+# martian packet 是同一類問題），所以 Traefik pod 實際看到的對端來源
+# 幾乎不可能還是 127.0.0.1，比較可能是 cilium_host 的 pod CIDR 位址或
+# 節點位址。確切值沒實測過（Unverified，照專案慣例標注：第一次真機裝好
+# 後看 Traefik access log 的對端位址，把這份清單收斂成實際值），所以
+# loopback 跟整個 pod CIDR（10.42.0.0/16——k3s 預設值，跟 vm-form 保留
+# 子網清單、cilium values 的 clusterPoolIPv4PodCIDRList 是同一個常數）
+# 都先放進去。
+#
+# 接受的 tradeoff：信任整段 pod CIDR 代表叢集內任何 pod 直連 Traefik 的
+# Service 時可以偽造 X-Forwarded-For——這是單租戶 homelab 叢集，pod 跟
+# caddy 本來就在同一個信任域（pod 要繞過 caddy 直打叢集內服務本來就
+# 擋不住也不需要擋）；另一個方向（完全不信任）的代價是所有 app 永遠
+# 拿不到真實 client 資訊，是更差的取捨。「caddy 是不是唯一打得進來的
+# 外部入口」這件事不靠這份清單保證，靠的是 ufw：30080 沒有任何 allow
+# 規則，default deny 之下 LAN/WireGuard peer 都碰不到 NodePort，只有
+# host 自己（= caddy 經 pasta）跟叢集內 pod 摸得到。
+#
+# 消費者只有 traefik-config.yaml.j2 一個（同檔案的 nodePort 是三個消費
+# 者所以才放這裡——這個清單放同一份檔案純粹是「Traefik 常數集中一處」，
+# 跟 nodePort 作伴）。
+k3s_traefik_trusted_proxy_cidrs:
+  - "127.0.0.1/32"
+  - "10.42.0.0/16"

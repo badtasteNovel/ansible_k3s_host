@@ -18,9 +18,21 @@
 # HelmChart 上，對不上的話這份檔案會被當成一個全新、找不到對應 HelmChart
 # 的孤兒設定，什麼都不會發生。
 #
-# 只設 ports.web.nodePort（明文 HTTP 入口），沒有 websecure（HTTPS）——
-# 完整理由見 var/global/k3s-ingress.yaml 開頭的說明：caddy-proxy 本來就是
-# TLS 終止在自己這一層，轉給 Traefik 一律是明文 HTTP。
+# 只設 ports.web（明文 HTTP 入口），沒有 websecure（HTTPS）——完整理由
+# 見 var/global/k3s-ingress.yaml 開頭的說明：caddy-proxy 本來就是 TLS
+# 終止在自己這一層，轉給 Traefik 一律是明文 HTTP。
+#
+# forwardedHeaders.trustedIPs：讓 Traefik 信任 caddy-proxy 帶過來的
+# X-Forwarded-*（真實 client IP、原始 https scheme），不設的話 Traefik
+# 一律丟棄重寫，後面的 app 拿不到任何真實來源資訊——清單內容、為什麼
+# 不是只有 127.0.0.1、信任整段 pod CIDR 的 tradeoff，完整說明都在
+# var/global/k3s-ingress.yaml 的 k3s_traefik_trusted_proxy_cidrs 那段，
+# 這裡不重複。
+#
+# Unverified（跟 nodePort 那個 key 同一個既有 caveat）：
+# ports.web.forwardedHeaders.trustedIPs 這個 key 路徑對 k3s
+# v1.37.2+k3s1 綑綁的那個確切 Traefik chart 版本是否成立，沒有實測過，
+# 等真的裝 k3s 之後跟 nodePort 一起確認。
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:
@@ -33,3 +45,5 @@ spec:
     ports:
       web:
         nodePort: {{ k3s_traefik_web_node_port }}
+        forwardedHeaders:
+          trustedIPs: {{ k3s_traefik_trusted_proxy_cidrs | to_json }}

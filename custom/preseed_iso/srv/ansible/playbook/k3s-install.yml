@@ -26,6 +26,56 @@
     # 不要讓 node-local-dns.yaml.gotmpl 自己再維護一份重複的字面值。
     - /srv/ansible/var/global/service-aliases.yaml
   tasks:
+    # ────────────────────────── firewall：裝 k3s 前先放行 pod → apiserver ──────────────────────────
+    #
+    # real bug（2026-12-14 range VM 撞到）：cilium 的 kube-proxy-replacement
+    # 把 kubernetes service（10.43.x.x:443）eBPF DNAT 成這台 VM 自己的
+    # wg-cluster 位址:6443 之後，封包目的地變成「主機自己的一個位址」，
+    # 會走一般核心的 netfilter INPUT 鏈，不是純靠 BPF 就會通——這台 VM
+    # 的 ufw 是 `default deny (incoming)`，白名單從來沒有任何一條規則放行
+    # 過 pod CIDR 連 6443（day0/day1 的防火牆腳本只覆蓋 WireGuard 跟 10 個
+    # podman 服務的 port，k3s 本來就被劃在 day-2/範圍外，見 CLAUDE.md），
+    # 結果是每一個 pod 想連 apiserver 都被 INPUT 鏈的預設 DROP 默默丟掉
+    # （dmesg 看得到逐筆 `[UFW BLOCK] IN=lxc... DPT=6443 ... SYN`，不回
+    # RST，應用層看到的是 connection timed out，不是 refused）——coredns/
+    # metrics-server/local-path-provisioner/hubble-generate-certs 全部卡在
+    # 這裡，不會自己好。
+    #
+    # 2026-12-15 使用者明確要求：這個規則不放進 firewall-day0.sh.j2/
+    # firewall-day1.sh.j2——那兩支是 day0/day1 的營運範圍，k3s 是另一條
+    # 操作者獨立跑的鏈（k3s-install.sh），這個 task 就放在對應的這支
+    # playbook 自己身上；而且要排在整支 playbook最前面、裝 k3s 二進位檔
+    # 之前就先生效（k3s 裝好會立刻 enable+start，孤兒窗口愈短愈好）——
+    # 這個規則不依賴 cluster_token/Harbor mirror 任何一步算出來的值，放最
+    # 前面不會卡任何相依性。兩邊都不寫死字面值：pod CIDR 現場讀 cilium
+    # 自己的 values 檔（clusterPoolIPv4PodCIDRList，單一事實來源，改
+    # CIDR 只會動那一個地方），目的地用上面已經現場查過的
+    # wireguard_cluster_vm_address（wg-cluster 這個介面名稱固定、位址是
+    # config.sh 的 run_navigator() 現場查的，見本檔開頭的說明）——不是
+    # 另外猜一個 10.110.0.1 這種字面值。
+    - name: '讀 cilium 的 pod CIDR（values/network/cilium.yaml 的 ipam.operator.clusterPoolIPv4PodCIDRList，不在這裡另外維護一份重複的字面值）'
+      ansible.builtin.slurp:
+        src: /srv/k3s/helmfile/values/network/cilium.yaml
+      register: cilium_values_file
+      delegate_to: ansible_runner_host
+      become: true
+      # debian.yml 的 /srv wholesale copy 整批用 mode: "0700"（不分是不是
+      # 腳本，見該檔案那個 copy 任務自己的說明：為了不抹掉 /srv/scripts/
+      # 底下大量 shell script 的執行位元，連這種純資料 YAML 檔也一視同仁
+      # 變成 root:root 700）——ansible-runner 不是 root，讀不到，要 become。
+
+    - name: '解析 pod CIDR'
+      ansible.builtin.set_fact:
+        k3s_pod_cidr: "{{ (cilium_values_file.content | b64decode | from_yaml).ipam.operator.clusterPoolIPv4PodCIDRList[0] }}"
+
+    - name: '放行 pod network（{{ k3s_pod_cidr }}）連這台 VM 自己的 apiserver（{{ wireguard_cluster_vm_address }}:6443）——ufw 對同一條規則本身是冪等的，重跑只會印 Skipping，不會疊加規則'
+      ansible.builtin.command: >-
+        ufw allow proto tcp from {{ k3s_pod_cidr }} to {{ wireguard_cluster_vm_address }} port 6443
+      register: k3s_firewall_rule
+      changed_when: "'Skipping' not in k3s_firewall_rule.stdout"
+      delegate_to: ansible_runner_host
+      become: true
+
     # ────────────────────────── cluster_token ──────────────────────────
     #
     # 不是 .env/runtime.env 裡的值——跟 harbor/local-robot、
@@ -273,7 +323,7 @@
       loop:
         - kyverno # basic 層
         - cnpg-system # basic 層（cnpg + plugin-barman-cloud 共用）
-        - cert-manager # basic 層（cert-manager + trust-manager 共用）
+        - cert-manager # basic 層（trust-manager 已在 2026-12-14 盤點後移除，見 basic.yaml.gotmpl cert-manager release 的說明）
         - reloader # basic 層
         - external-secrets # basic 層——openbao-k3s-token/caddy-local-ca 這兩個手動 Secret 要放這裡
         - monitor # monitor 層（kube-prometheus-stack + perses 共用）
@@ -442,6 +492,15 @@
       become: true
       register: coredns_pods
 
+    # 跟上面「BPF LB active」是不同的 race window（real bug，2026-12-14
+    # range VM 撞到）：cilium 的 kubernetes service 進 BPF LB map 標成
+    # active，不代表這個 coredns pod 自己的 container 已經跑起來——CNI
+    # attach + image pull 還要再一段時間，這段期間 container 停在
+    # ContainerCreating，k8s_log 直接噴 "Unable to retrieve log from Pod
+    # due to: container ... is waiting to start: ContainerCreating" 這種
+    # 硬錯誤（不是回傳空字串這種溫和失敗），原本這支任務沒有
+    # until/retries，撞到就讓整個 play 掛掉。補上重試，等 container 真的
+    # 進入可讀 log 的狀態為止。
     - name: '讀每個 coredns pod 的 log，檢查是否曾卡在上面那個 race window（"Plugins not ready: kubernetes"）'
       kubernetes.core.k8s_log:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
@@ -449,6 +508,9 @@
         namespace: kube-system
         name: "{{ item.metadata.name }}"
       register: coredns_logs
+      until: coredns_logs is succeeded
+      retries: 60
+      delay: 2
       loop: "{{ coredns_pods.resources }}"
       loop_control:
         label: "{{ item.metadata.name }}"
@@ -524,9 +586,9 @@
       ansible.builtin.debug:
         msg:
           - "k3s 已就緒：kubectl --kubeconfig=/home/charlie/.kube/config get nodes（以 charlie 身份登入後直接 kubectl 就可以用，不需要額外 export KUBECONFIG）"
-          - "憑證只對 {{ wireguard_cluster_vm_address }} 跟 127.0.0.1 這兩個位址合法（tls-san），但 apiserver 目前沒有設 bind-address，實際還是監聽 0.0.0.0:6443——是否要限制只能從 wg-cluster 連、firewall-day0.sh/firewall-day1.sh 要不要補一條 6443 規則，是還沒處理的 day0 網路問題，不是這支 playbook 這次要解決的範圍"
+          - "憑證只對 {{ wireguard_cluster_vm_address }} 跟 127.0.0.1 這兩個位址合法（tls-san），但 apiserver 目前沒有設 bind-address，實際還是監聽 0.0.0.0:6443——pod network（{{ k3s_pod_cidr }}）連 6443 這條路已經在這支 playbook 最前面用 ufw 補好了（real bug，2026-12-14 range VM 撞到：沒這條規則每個 pod 連 apiserver 都會被 INPUT 鏈默默 DROP）；但「要不要把 6443 整個限制成只能從 wg-cluster 連（而不是現在這樣 0.0.0.0 都在聽）」是另一個更大的範圍問題，還沒處理，不是這支 playbook 這次要解決的"
           - "containerd 的 docker.io mirror 已指到 {{ harbor_registry }}（Harbor pull-through cache），登入帳密已接上（mirror-puller，向 OpenBao 的 secret/harbor/mirror-puller 現場要的）——containerd 透過 mirror 拉圖會真的帶認證，不會因為 proxy-cache project 是私有的而靜默 fallback 直連上游"
           - "network 層（Cilium + node-local-dns）已經由這支 playbook 自己裝好，不需要再手動跑任何東西"
           - "basic/monitor/ci/workflow 四層會用到的 namespace 也已經全部先建好——可以現在就把那幾個手動 Secret 建齊（openbao-k3s-token/caddy-local-ca → external-secrets、caddy-local-ca → argo-workflow、forgejo-admin → argo-events，見 basic.yaml.gotmpl/ci.yaml.gotmpl 各自 hook 的說明），不用等跑過一次 helmfile 才有 namespace 可放"
-          - "下一步：/srv/k3s/helmfile/ 底下 basic/monitor/ci/workflow 這四層還是手動的，用 charlie 身份跑 helmfile -f /srv/k3s/helmfile/helmfile.yaml apply（記得先照 environments/default.yaml 開頭的說明填好 tld/wg_cluster_vm_address）"
+          - "下一步：/srv/k3s/helmfile/ 底下 basic/monitor/ci/workflow 這四層還是手動的——basic 層用 ~/bootstrap/k3s/basic-install.sh（root 執行，會自己做前提檢查、讀 -e 環境名稱），monitor/ci/workflow 直接跑 helmfile -f /srv/k3s/helmfile/<層>.yaml apply（記得先照 environments/default.yaml 開頭的說明填好 tld/wg_cluster_vm_address）"
 

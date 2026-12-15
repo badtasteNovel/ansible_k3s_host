@@ -11,7 +11,7 @@ set -euo pipefail
 # ⚠️ 換完之後：
 #   - k3s server 的設定（{{ k3s_config_dir }}/config.yaml.d/，
 #     k3s-install.yml 渲染的）還抱著舊值——要重跑
-#     ~/bootstrap/k3s-install.sh 重新渲染並重啟 k3s，新值才真的生效。
+#     ~/bootstrap/k3s/k3s-install.sh 重新渲染並重啟 k3s，新值才真的生效。
 #   - 已經加入的 agent 用舊 token 建立的身份不受影響（cluster token 只在
 #     加入那一刻驗證），但**之後**要加入/重新加入的 agent 都要拿新值。
 #   - 跟 show-ci-token.sh 一樣沒有自動撤銷/回滾——這個專案的立場是外部
@@ -51,5 +51,5 @@ jq -cn --arg t "$new_token" '{token: $t}'
 
 echo "" >&2
 echo "=== k3s cluster token 已在 OpenBao 換新（secret/${K3S_CLUSTER_TOKEN_KV}） ===" >&2
-echo "k3s 本體還在用舊值：重跑 ~/bootstrap/k3s-install.sh 重新渲染設定並重啟 k3s。" >&2
+echo "k3s 本體還在用舊值：重跑 ~/bootstrap/k3s/k3s-install.sh 重新渲染設定並重啟 k3s。" >&2
 echo "之後要加入的 agent 一律改用新值（sudo -u openbao $(dirname "${BASH_SOURCE[0]}")/show-token.sh 查）。" >&2

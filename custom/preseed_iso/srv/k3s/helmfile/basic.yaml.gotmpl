@@ -72,6 +72,28 @@ releases:
     wait: true
     timeout: 180
 
+  # cert-manager 的角色（2026-12-14 使用者盤點後定案）：**只**服務「叢集內
+  # 機器對機器、協定上強制要求 TLS」的元件——目前的實際消費者是
+  # plugin-barman-cloud（翻過 chart 0.8.1 的 tgz 確認：templates/ 直接建
+  # cert-manager 的 Issuer + client/server Certificate，給 CNPG operator ↔
+  # plugin 的 gRPC mTLS 用，砍掉 cert-manager 等於砍掉資料庫備份）、
+  # monitor 層的 perses-operator admission webhook、kube-prometheus-stack
+  # 的 admission webhook（見 monitor.yaml）。
+  #
+  # 它**不是**給 app 流量的 PKI：任何 hostname 流量的 TLS 一律由
+  # caddy-proxy 終止（catch-all.caddy.j2 的 tls internal + on_demand 對
+  # 陌生 hostname 現場發證），k3s 裡的 pod 要連 VM 服務（OpenBao 8445、
+  # dex…）信任的是 caddy 的 CA（手動 Secret，見下面 eso hook 跟
+  # ci.yaml.gotmpl 的說明）。所以這裡刻意**不**建任何叢集層級的 root CA/
+  # ClusterIssuer——2026-12-14 稍早曾建過一棵三層 PKI（root → intermediate
+  # → leaf），同一天盤點後發現零消費者（上述 webhook 消費者全部自建
+  # selfSigned Issuer，不吃叢集層級的樹）就拆掉了。trust-manager 也在同
+  # 一次盤點中整個移除：它唯一的用途是把 caddy 的 ca.crt 發布成 ConfigMap，
+  # 現在只有 external-secrets/argo-workflow 兩個消費者，手動建 Secret 就夠
+  # （「跨邊界的值一律手動接」慣例）；day-2 真的有一堆 app pod 要信任
+  # caddy CA 時再把 trust-manager + Bundle 加回來——參考
+  # /var/projects/lg-laravel 的 local-ca-bundle 消費者名單（php-fpm、
+  # argo-ci workflow pods、argocd-image-updater…）就是那個未來的樣子。
   - name: cert-manager
     namespace: cert-manager
     createNamespace: true
@@ -82,102 +104,6 @@ releases:
     values:
       - crds:
           enabled: true
-
-  - name: trust-manager
-    namespace: cert-manager
-    chart: oci://quay.io/jetstack/charts/trust-manager
-    version: "v0.19.0"
-    needs:
-      - cert-manager
-    wait: true
-    timeout: 120
-    values:
-      - app:
-          trust:
-            namespace: cert-manager
-        crds:
-          enabled: true
-    hooks:
-      # 參考專案的 cert-issue 是另外一個獨立的本地 wrapper chart
-      # （./deploy/helm/infra/cert-manager），裡面簽的是它自己應用層要用的
-      # 憑證，跟這個全新叢集的需求不對應。這裡建立的是叢集自己的 PKI
-      # 簽發樹（2026-12-14 使用者定案：caddy 只管對外 TLS，k3s 內部憑證
-      # 由 cert-manager 自己發，跟 caddy 的 CA 完全脫鉤），三層：
-      #
-      #   root CA（10 年，selfsigned-bootstrap 簽，幾乎不動）
-      #     └─ intermediate CA「k3s-local-ca」（3 年，日常簽發者）
-      #          └─ leaf（之後任何 Certificate CR；不寫 duration 時
-      #             cert-manager 預設就是 2160h = 90 天，落在使用者要的
-      #             60~90 天區間，所以 leaf 效期這裡不需要任何設定）
-      #
-      # 消費者只該引用 k3s-local-ca 這個 ClusterIssuer（名字跟改三層前
-      # 一樣，之前就沒有別的檔案引用過 root）；要「信任這棵樹」的一方
-      # （之後 trust-manager Bundle 之類）則一律錨定 root 的 ca.crt
-      # （k3s-root-ca-secret），不要錨定 intermediate——intermediate 三年
-      # 到期自動換新時，錨定 root 的信任不受影響。
-      #
-      # Unverified（照專案慣例先標注）：用 intermediate 簽 leaf 時，
-      # cert-manager CA issuer 產出的 leaf secret 的 tls.crt 是否自動帶上
-      # intermediate 這一節鏈（client 只信 root 時能不能驗過）——真的掛
-      # 第一個 leaf 消費者時要實際驗一次。
-      - events: ["postsync"]
-        showlogs: true
-        command: "bash"
-        args:
-          - "-c"
-          - |
-            kubectl apply -f - <<'EOF'
-            apiVersion: cert-manager.io/v1
-            kind: ClusterIssuer
-            metadata:
-              name: selfsigned-bootstrap
-            spec:
-              selfSigned: {}
-            ---
-            apiVersion: cert-manager.io/v1
-            kind: Certificate
-            metadata:
-              name: k3s-root-ca
-              namespace: cert-manager
-            spec:
-              isCA: true
-              commonName: k3s-root-ca
-              secretName: k3s-root-ca-secret
-              duration: 87600h
-              issuerRef:
-                name: selfsigned-bootstrap
-                kind: ClusterIssuer
-            ---
-            apiVersion: cert-manager.io/v1
-            kind: ClusterIssuer
-            metadata:
-              name: k3s-root-ca
-            spec:
-              ca:
-                secretName: k3s-root-ca-secret
-            ---
-            apiVersion: cert-manager.io/v1
-            kind: Certificate
-            metadata:
-              name: k3s-local-ca
-              namespace: cert-manager
-            spec:
-              isCA: true
-              commonName: k3s-local-ca
-              secretName: k3s-local-ca-secret
-              duration: 26280h
-              issuerRef:
-                name: k3s-root-ca
-                kind: ClusterIssuer
-            ---
-            apiVersion: cert-manager.io/v1
-            kind: ClusterIssuer
-            metadata:
-              name: k3s-local-ca
-            spec:
-              ca:
-                secretName: k3s-local-ca-secret
-            EOF
 
   - name: reloader
     namespace: reloader

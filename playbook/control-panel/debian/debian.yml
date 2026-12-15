@@ -488,7 +488,7 @@
         - { dir: bootstrap-sudo, name: bootstrap-sudo }
         - { dir: bootstrap-services, name: bootstrap-services }
 
-    - name: "把 bootstrap/services/、bootstrap/dns-apply.sh、bootstrap/k3s-install.sh、home/scripts/、etc/ 放進 day1_payload_dir，對齊最終路徑"
+    - name: "把 bootstrap/services/、bootstrap/dns-apply.sh、bootstrap/k3s/、home/scripts/、etc/ 放進 day1_payload_dir，對齊最終路徑"
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/{{ item.src }}"
         dest: "{{ day1_payload_dir }}/{{ item.dest }}"
@@ -496,9 +496,26 @@
       loop:
         - { src: "bootstrap/services/", dest: "home/{{ vm_user }}/bootstrap/services/" }
         - { src: "bootstrap/dns-apply.sh", dest: "home/{{ vm_user }}/bootstrap/dns-apply.sh" }
-        - { src: "bootstrap/k3s-install.sh", dest: "home/{{ vm_user }}/bootstrap/k3s-install.sh" }
+        - { src: "bootstrap/k3s/", dest: "home/{{ vm_user }}/bootstrap/k3s/" } # k3s-install.sh + basic-install.sh——2026-12-14 從單一檔案收進自己的資料夾，跟 services/ 同一個目錄整包複製待遇
+
         - { src: "home/scripts/", dest: "home/{{ vm_user }}/scripts/" }
         - { src: "etc/", dest: "etc/" }
+
+    # real bug（2026-12-15 撞到）：上面那個迴圈任務統一用 mode: "0700"
+    # （理由見該任務自己的說明，是為了 bootstrap/ 底下的 shell script 保留
+    # 執行位元），etc/ 底下的檔案也跟著一起變成 root:root 700——大部分沒差
+    # （registries.yaml/config.yaml.d/99-node.yaml 後來都被 k3s-install.yml
+    # 用各自明確的 mode 覆寫過），但 vimrc.local 從鋪上去那天起就沒人再碰
+    # 過，卡在 700：/etc/vim/vimrc（Debian 套件自帶，644）裡
+    # `if filereadable("/etc/vim/vimrc.local")` 這個檢查對非 root 使用者
+    # 永遠判否，這份檔案裡「把 vim 的 encoding/fileencodings 寫死 utf-8」
+    # 的設定因此從來沒真的生效過——難怪中文註解在 vim 裡一直亂碼。只精準
+    # 放寬這一個檔案，etc/ 底下其他檔案（含 config.yaml，目前也是 700，
+    # 但沒有任何使用者需要直接讀它）維持原狀，不順便一起改。
+    - name: '把 vimrc.local 改回世人可讀（上面那個迴圈任務統一用 0700，這份檔案卻必須讓任何使用者開 vim 時都讀得到）'
+      ansible.builtin.file:
+        path: "{{ day1_payload_dir }}/etc/vim/vimrc.local"
+        mode: "0644"
 
     - name: "確保 day1_payload_dir/usr/local/bin 存在"
       ansible.builtin.file:

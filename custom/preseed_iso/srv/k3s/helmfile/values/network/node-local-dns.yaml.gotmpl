@@ -78,16 +78,14 @@ config:
   # 說明）——readFile 讀進來的是函式回傳值,不是這份檔案的原始模板文字,
   # 所以 dns.tpl 裡的雙大括號語法不會被 Helmfile 自己的 template engine
   # 提前解析掉,能安全留給 Helm chart 自己的 tpl() 之後處理。
-  # 路徑是相對 helmfile 這次執行的「base directory」解析（Helmfile 官方
-  # 文件 templating_funcs 自己這麼寫的），不是相對這份檔案自己的目錄——
-  # 這次執行是 k3s-install.yml 用 `helmfile -f /srv/k3s/helmfile/
-  # network.yaml` 當入口，base directory 因此是 /srv/k3s/helmfile/
-  # （跟 network.yaml 自己 values 清單裡 ./values/network/cilium.yaml
-  # 這種寫法的基準目錄是同一個），所以這裡要寫完整的相對路徑，不能只寫
-  # 檔名。沒有實際跑過 helmfile apply 驗證過這個理解完全正確，跟這個
-  # 專案一路以來的 Unverified 慣例一致。
+  # 路徑解析（2026-12-14 用 range VM 實測驗證,推翻先前「相對 -f 入口檔
+  # base directory」的猜測）：是相對**這份 values 檔案自己的目錄**
+  # （values/network/），不是相對 network.yaml.gotmpl 的目錄——寫
+  # "values/network/dns.tpl" 會被解析成
+  # values/network/values/network/dns.tpl 而噴「no such file or
+  # directory」，實測後拿掉重複的目錄前綴，只留檔名。
   customConfig: |
-{{ readFile "values/network/dns.tpl" | indent 4 }}
+{{ readFile "dns.tpl" | indent 4 }}
 
 # 跟 playbook/control-panel/debian/var/global/service-aliases.yaml 的 5
 # 個 _service_alias 是同一組值——2026-12-11 使用者糾正：這裡原本直接把

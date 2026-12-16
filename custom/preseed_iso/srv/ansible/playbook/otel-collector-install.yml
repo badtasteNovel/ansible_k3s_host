@@ -20,11 +20,24 @@
 #
 # **rustfs-bucket-exporter 的 image 不是從任何 registry 拉現成的，是本機
 # build 出來的**——這是這個專案唯一一個這樣取得 image 的服務。原始碼
-# （main.go/go.mod/go.sum/Dockerfile）逐位元組複製自
+# （main.go/go.mod/go.sum/Dockerfile）原本逐位元組複製自
 # /var/projects/lg-laravel/services/rustfs-bucket-exporter（k3s 時代的
-# 同一支程式，沒有改一行邏輯），放在
-# custom/preseed_iso/srv/otel-collector/bucket-exporter/ 底下，跟著整棵
-# srv/ 樹 ship 進 day1.deb。**build 不在這支 playbook 裡做**（2026-12-11
+# 同一支程式），放在 custom/preseed_iso/srv/otel-collector/bucket-exporter/
+# 底下，跟著整棵 srv/ 樹 ship 進 day1.deb。**2026-12-16 main.go 偏離了
+# 這個「逐位元組照抄」的約定（使用者確認同意）**：原本靠 madmin-go（MinIO
+# 官方 admin SDK）呼叫 DataUsageInfo，在 range VM 上實測確認 RustFS
+# 1.0.7 這個版本的 admin API 不管走 /minio/admin/v3 還是 /rustfs/admin/v3
+# 這兩條路徑，回傳的 JSON 都是 snake_case（buckets_count/buckets_usage
+# 這些欄位），不是 lg-laravel 當初假設的「/minio/admin/v3 這條路徑維持
+# camelCase」——madmin-go 的 struct 用不分大小寫比對也救不回底線命名，
+# BucketsCount 這個欄位永遠停在 Go 的零值，不報錯、看起來一切正常，只有
+# 數字一直是 0。改成直接用 minio-go/v7/pkg/signer（madmin-go 本來就是
+# 靠它簽名，同一個既有依賴，不是新拉一個套件）自己簽一個打
+# /rustfs/admin/v3/datausageinfo 的 GET 請求，解析成跟實機真實回應逐欄位
+# 對上的 snake_case struct——見 main.go 自己開頭的完整說明（包含另一個
+# 一起抓到的坑：RustFS 要求簽章請求一定要帶 X-Amz-Content-Sha256，
+# signer.SignV4 不會自動補，要呼叫端自己先設好）。**build 不在這支
+# playbook 裡做**（2026-12-11
 # 改的）：otel-collector.sh（root）先用 config.sh 的
 # build_and_save_via_harbor() 建好——FROM 的兩個 base image（digest 釘住
 # 的 golang:alpine、gcr.io 的 distroless/static）經 mirror 改寫 +
@@ -62,13 +75,23 @@
 # deploy/helm/app/rustfs-bucket-exporter/templates/deployment.yaml）就是
 # 這麼做的：access key 固定寫死 "metrics-reader"（不是密碼，不用藏），
 # secret key 交給 OpenBao 生成管理（secret/rustfs/metrics-reader，跟
-# Forgejo/RustFS 既有帳密同一個模式）。**這裡用 `rc`（RustFS 自己的 CLI
+# Forgejo/RustFS 既有帳密同一個模式）。這裡用 `rc`（RustFS 自己的 CLI
 # client，day-0 software-install.sh 已經裝好，見 CLAUDE.md）建立這個
-# admin 使用者+附加 readonly policy，指令語法沒有實機驗證過**——`rc` 的
-# admin API 在 wire 格式上跟 MinIO 相容（見 main.go 自己開頭的說明），
-# 這裡假設 CLI 的動詞命名也沿用 mc（MinIO Client）的慣例（alias set /
-# admin user add / admin policy attach），如果實機撞到指令名稱不對，
-# `rc --help`/`rc admin --help` 應該能直接看到正確語法。
+# admin 使用者——`alias set`/`admin user add`/`admin policy
+# create`/`attach`/`detach` 這幾個指令的語法 2026-12-16 已經在 range VM
+# 上實機驗證過，確實沿用 mc（MinIO Client）的慣例，不是假設。
+#
+# **這個使用者要附加什麼 policy，2026-12-16 從 readonly 換成自訂的
+# metrics-reader-datausage（使用者確認同意）**：原本附加 readonly
+# canned policy——這是 S3 資料層級的唯讀權限，bucket-exporter 呼叫的卻是
+# admin 層級的 `admin:DataUsageInfo`，兩層權限在 RustFS 的 IAM 模型裡是
+# 分開的，readonly 完全不含這個 action，實機 log 直接是
+# `Access Denied`。查過 RustFS 現有的全部 canned policy
+# （readonly/readwrite/writeonly/consoleAdmin/diagnostics/KMS 相關幾
+# 個，`rc admin policy info` 把 diagnostics 的實際 JSON 印出來確認過），
+# 沒有任何一個內建 policy 含這個 action，所以改成自訂一個只含
+# `admin:DataUsageInfo` 的最小權限 policy，見下面建立 policy 那幾個
+# task 的完整說明。
 
 - name: '在 VM 上把 otel-collector + rustfs-bucket-exporter 架起來（podman，rootless，接 RustFS 的 OTLP metrics，重新曝露成 Prometheus 格式）'
   hosts: localhost
@@ -130,15 +153,64 @@
       changed_when: false
       no_log: true
 
-    - name: '建立 metrics-reader 這個 RustFS admin 使用者 + 附加 readonly policy（只在還不存在時才建）'
+    - name: '建立 metrics-reader 這個 RustFS admin 使用者（只在還不存在時才建，不在這裡附加 policy——見下面的完整說明）'
       ansible.builtin.shell: >
         rc alias set rustfs-local http://127.0.0.1:{{ rustfs_s3_port }} {{ rustfs_access_key }} {{ rustfs_secret_key }} >/dev/null &&
-        rc admin user add rustfs-local metrics-reader {{ rustfs_metrics_reader_secret_key }} &&
-        rc admin policy attach rustfs-local readonly --user=metrics-reader
+        rc admin user add rustfs-local metrics-reader {{ rustfs_metrics_reader_secret_key }}
       delegate_to: ansible_runner_host
       when: rustfs_metrics_reader_check.rc != 0
       changed_when: true
       no_log: true
+
+    # ────────────────────────── metrics-reader 的 policy（2026-12-16 從 readonly 換成自訂 policy） ──────────────────────────
+    #
+    # 實機撞過：原本附加的 readonly canned policy 是 S3 資料層級的唯讀權限
+    # （s3:GetObject 這類），bucket-exporter 呼叫的卻是 admin 層級的
+    # DataUsageInfo——這兩層權限在 RustFS/MinIO 的 IAM 模型裡是分開的，
+    # readonly 完全不包含 admin:DataUsageInfo 這個 action，RustFS 直接
+    # Access Denied 擋下來。查過 RustFS 現有的全部 canned policy
+    # （readonly/readwrite/writeonly/consoleAdmin/diagnostics/KMS 相關
+    # 幾個），用 `rc admin policy info` 把 diagnostics 的實際 JSON 印出來
+    # 確認——沒有任何一個內建 policy 含這個 action，只能自己建一個最小權限
+    # 的自訂 policy。
+    #
+    # 這兩個 task 刻意寫成**無條件每次都跑**（不像上面建使用者那個 task
+    # 只在使用者不存在時才動作）——這樣已經跑過舊版（附加 readonly）的
+    # VM，重新 apply 這支 playbook 時也會被修正過來，不需要手動介入；
+    # `rc admin policy create`/`rc admin policy attach` 本身對同樣的
+    # 內容/對應關係重跑就是 no-op，天生冪等。
+    - name: '建立 metrics-reader-datausage 這個自訂 policy（只含 admin:DataUsageInfo，給 bucket-exporter 讀 bucket 數/物件數用）'
+      ansible.builtin.copy:
+        dest: /tmp/rustfs-metrics-reader-policy.json
+        mode: "0600"
+        content: |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": ["admin:DataUsageInfo"],
+                "Resource": ["arn:aws:s3:::*"]
+              }
+            ]
+          }
+      delegate_to: ansible_runner_host
+
+    - name: '建立並附加 metrics-reader-datausage policy 給 metrics-reader（同時把舊的 readonly 拿掉，確保舊版裝過的 VM 重新 apply 也會修正）'
+      ansible.builtin.shell: >
+        rc alias set rustfs-local http://127.0.0.1:{{ rustfs_s3_port }} {{ rustfs_access_key }} {{ rustfs_secret_key }} >/dev/null &&
+        rc admin policy create rustfs-local metrics-reader-datausage /tmp/rustfs-metrics-reader-policy.json &&
+        rc admin policy attach rustfs-local metrics-reader-datausage --user=metrics-reader &&
+        (rc admin policy detach rustfs-local readonly --user=metrics-reader || true)
+      delegate_to: ansible_runner_host
+      changed_when: true
+      no_log: true
+
+    - name: '刪掉暫存的 policy JSON（寫進 RustFS 之後就沒用了）'
+      ansible.builtin.file:
+        path: /tmp/rustfs-metrics-reader-policy.json
+        state: absent
+      delegate_to: ansible_runner_host
 
     # ────────────────────────── otel-collector 本體 ──────────────────────────
 

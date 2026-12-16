@@ -335,6 +335,101 @@
       become: true
       tags: [rest]
 
+    # ────────────── kyverno 的多租戶 ValidatingPolicy：提前備好，暫無消費者 ──────────────
+    #
+    # 2026-12-16 使用者定案：/var/projects/lg-laravel 的
+    # deploy/k8s/policies/ 底下還有三個 Kyverno policy 沒有照抄過來
+    # （prevent-namespace-collision、deny-agent-external-secrets、
+    # agent-node-pinning——都是它自己「一個 agent 一個身份、一個
+    # per-dev namespace」多租戶模型的一部分，見 basic.yaml.gotmpl
+    # kyverno release 自己原本的說明）。使用者這次決定先搬兩個過來
+    # （prevent-namespace-collision、agent-node-pinning），
+    # deny-agent-external-secrets 維持不搬——這個叢集**目前**沒有任何
+    # namespace 真的帶 project/dev-name label、也沒有任何
+    # `agent-{devName}` 這種 ServiceAccount，這兩個 policy 現在裝上去
+    # 不會擋到任何東西，是提前備好的控制層基礎設施：真正會用到這兩個
+    # label/ServiceAccount 命名慣例的多租戶 agent 工作負載，會在另外的
+    # work directory（不是這個 repo）實作，到時候只要照這裡定好的
+    # label/命名慣例建資源，這兩個 policy 就會自動生效，不需要回頭改
+    # 這個專案。
+    #
+    # 兩個都原封不動照抄參考專案的 CEL 運算式/label 名稱/ServiceAccount
+    # 命名慣例（agent-{devName}，命名空間假設是 default）——沒有為了
+    #「這個專案目前還沒有這些東西」而調整過語意，維持跟參考專案完全
+    # 一致，方便以後真的要接上多租戶 agent 時可以直接對照。CEL
+    # 運算式本身不含雙大括號語法，不會踩 Template-render comment trap，
+    # 不需要任何跳脫處理。
+    - name: '建立 Kyverno ValidatingPolicy：prevent-namespace-collision（防止 namespace 的 project/dev-name label 事後被改成別的值——原封不動照抄參考專案）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: policies.kyverno.io/v1
+          kind: ValidatingPolicy
+          metadata:
+            name: prevent-namespace-collision
+          spec:
+            validationActions: [Deny]
+            evaluation:
+              background:
+                enabled: false
+            matchConstraints:
+              resourceRules:
+                - apiGroups: [""]
+                  apiVersions: ["v1"]
+                  operations: ["UPDATE"]
+                  resources: ["namespaces"]
+            validations:
+              - expression: >-
+                  oldObject.metadata.?labels['project'].orValue('') == '' ||
+                  object.metadata.?labels['project'].orValue('') == oldObject.metadata.?labels['project'].orValue('')
+                message: "這個 namespace 已經屬於另一個 PROJECT（project label 不一致），不能覆蓋"
+              - expression: >-
+                  oldObject.metadata.?labels['dev-name'].orValue('') == '' ||
+                  object.metadata.?labels['dev-name'].orValue('') == oldObject.metadata.?labels['dev-name'].orValue('')
+                message: "這個 namespace 已經被另一個 agent 建立（dev-name label 不一致），不能覆蓋"
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
+    - name: '建立 Kyverno ValidatingPolicy：enforce-agent-node-pinning（強制 agent 建的 Deployment/StatefulSet 要 nodeSelector 釘自己的 node，值要等於 ServiceAccount 名稱推出來的 agent 名稱——原封不動照抄參考專案；這個叢集目前只有單一 control-plane 節點，agent node 加入後才會真的有東西被這條規則擋下）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: policies.kyverno.io/v1
+          kind: ValidatingPolicy
+          metadata:
+            name: enforce-agent-node-pinning
+          spec:
+            validationActions: [Deny]
+            evaluation:
+              background:
+                enabled: false
+            matchConstraints:
+              resourceRules:
+                - apiGroups: ["apps"]
+                  apiVersions: ["v1"]
+                  operations: ["CREATE", "UPDATE"]
+                  resources: ["deployments", "statefulsets"]
+            matchConditions:
+              - name: is-agent-service-account
+                expression: >-
+                  request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
+            variables:
+              - name: sa
+                expression: parseServiceAccount(request.userInfo.username)
+              - name: nodeAgent
+                expression: >-
+                  object.spec.template.spec.?nodeSelector['cluster-agent'].orValue('')
+            validations:
+              - expression: >-
+                  variables.nodeAgent != '' && variables.sa.Name == 'agent-' + variables.nodeAgent
+                message: "這個 Deployment/StatefulSet 必須帶 nodeSelector.cluster-agent，值要等於自己的 agent 名稱，不能排程到別人的 node"
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
     - name: '建立 ESO 的 ClusterSecretStore（指到 control-panel VM 上既有的 OpenBao——走 caddy-proxy 專用的 8445 port，只收 wg-cluster 子網，見 CLAUDE.md OpenBao 段的「caddy_proxy_openbao_port」說明，不是裝一份新的 OpenBao；server 用 openbao_service_alias 這個固定別名而不是裸 IP，理由見 service-aliases.yaml 開頭的說明：IP literal 依 RFC 6066 不能放進 SNI 欄位。auth 用的 token/caddy-local-ca 這兩個 Secret 已經在上面建好，這個 CR 一 apply 就能直接變成 Ready）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
@@ -374,4 +469,5 @@
         msg:
           - "basic 層已部署完成（kyverno、cnpg、plugin-barman-cloud、cert-manager、reloader、external-secrets）。"
           - "ESO 的 ClusterSecretStore 應該已經是 Ready——openbao-k3s-token/caddy-local-ca 這兩個 Secret 由這支 playbook 自動建立，不需要任何手動步驟。"
+          - "prevent-namespace-collision/enforce-agent-node-pinning 這兩個 Kyverno ValidatingPolicy 也已經建好——照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount），這個叢集目前沒有對應的工作負載，暫時不會擋到任何東西，等其他 work directory 真的接上多租戶 agent 時才會生效。"
           - "下一步：day1 層（含 2026-12-16 併入的 monitor：kube-prometheus-stack + perses-operator）用 ~/bootstrap/k3s/day1/apply.sh（root 執行，會先問 Perses/argo-workflows 要用的 hostname，再自己做前提檢查、讀 -e 環境名稱）。"

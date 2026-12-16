@@ -294,7 +294,50 @@
     # 慣例一致。Unverified：`POST /admin/hooks`/`GET /admin/hooks` 這兩個
     # 端點的確切回應格式沒有在真正的 Forgejo 上測過，是比對官方 API
     # 文件推出來的。
-    - name: '讀 forgejo-admin 這個 Secret（Forgejo 的管理員帳密——不是走 OpenBao，跟 harbor/local-robot、dex/argo-workflow 不同：forgejo_admin_password 目前只存在 VM 建置時的 custom/.env，沒有對應的 encode.sh 路徑，一樣是手動建的 Secret：kubectl create secret generic forgejo-admin --from-literal=username=<...> --from-literal=password=<...> -n argo-events）'
+    # 2026-12-16 使用者發現：原本這裡以為 forgejo_admin_password 只存在
+    # custom/.env、沒有 encode.sh 路徑,所以要操作者手動 kubectl create
+    # secret——實際查 forgejo/forgejo-install.yml 才發現這個假設錯了:
+    # Forgejo 的 admin 帳密（username 固定 "administrator"，password
+    # OpenBao 現場生成）早就透過
+    # /srv/scripts/openbao/encode/openbao.sh forgejo/admin
+    # username=administrator password=generate 存在 OpenBao 的
+    # secret/forgejo/admin，跟 harbor/local-robot、dex/argo-workflow
+    # 同一個模式,只是這支 playbook 當初沒有跟著接上,一直停留在手動
+    # 建 Secret 這個過渡做法。改成跟其他 ExternalSecret 一樣接 ESO，
+    # 不用再依賴操作者手動建、也不用那個「讀不到就跳過」的 soft-fail
+    # 分支——這個 Secret 現在保證存在（除非 OpenBao/ESO 本身壞了，那種
+    # 情況下面的 k8s_info until/retries 就會真的等到逾時失敗，不是默默
+    # 跳過）。
+    - name: '建立 forgejo-admin ExternalSecret（Forgejo 的管理員帳密，來自 OpenBao 的 secret/forgejo/admin，透過 eso 這個 ClusterSecretStore 同步，見 basic.yaml.gotmpl 的 eso release 說明）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: external-secrets.io/v1
+          kind: ExternalSecret
+          metadata:
+            name: forgejo-admin
+            namespace: argo-events
+          spec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: openbao
+              kind: ClusterSecretStore
+            target:
+              name: forgejo-admin
+            data:
+              - secretKey: username
+                remoteRef:
+                  key: forgejo/admin
+                  property: username
+              - secretKey: password
+                remoteRef:
+                  key: forgejo/admin
+                  property: password
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '等 forgejo-admin 這個 Secret 真的同步出資料（ESO 從 ExternalSecret 建出 Secret 不是即時的，跟 cert-manager CRD Established 那個 until/retries 同一個等待模式，不是靠 sleep 賭時間）'
       kubernetes.core.k8s_info:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         api_version: v1
@@ -302,13 +345,12 @@
         name: forgejo-admin
         namespace: argo-events
       register: k3s_day1_forgejo_admin_secret
+      until: k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
+      retries: 12
+      delay: 5
       delegate_to: ansible_runner_host
       become: true
-
-    - name: '讀不到 forgejo-admin 這個 Secret 就提示略過'
-      ansible.builtin.debug:
-        msg: '讀不到 forgejo-admin 這個 Secret，略過 instance-wide webhook 註冊（見上面一個 task 的手動建立說明）'
-      when: k3s_day1_forgejo_admin_secret.resources | default([]) | length == 0
+      changed_when: false
 
     - name: '讀 tld（environments/default.yaml，Forgejo API URL 要用，不在這裡另外維護一份重複的字面值）'
       ansible.builtin.slurp:
@@ -316,7 +358,6 @@
       register: k3s_day1_default_env_file
       delegate_to: ansible_runner_host
       become: true
-      when: k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
 
     - name: '解析 Forgejo admin API 的基底 URL/帳密'
       ansible.builtin.set_fact:
@@ -324,7 +365,6 @@
         k3s_day1_forgejo_admin_user: "{{ k3s_day1_forgejo_admin_secret.resources[0].data.username | b64decode }}"
         k3s_day1_forgejo_admin_pass: "{{ k3s_day1_forgejo_admin_secret.resources[0].data.password | b64decode }}"
       no_log: true
-      when: k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
 
     - name: '查既有的 instance-wide webhook 清單（冪等判斷用，避免重跑時疊加重複的 hook）'
       ansible.builtin.uri:
@@ -337,7 +377,6 @@
       register: k3s_day1_forgejo_existing_hooks
       delegate_to: ansible_runner_host
       no_log: true
-      when: k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
 
     - name: '建立 instance-wide webhook（type: gitea，接 argo-events 的 forgejo-webhook EventSource；config.url 已存在就跳過，不重複建立）'
       ansible.builtin.uri:
@@ -359,9 +398,7 @@
       register: k3s_day1_forgejo_webhook_result
       failed_when: false
       no_log: true
-      when:
-        - k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
-        - "'http://forgejo-webhook-eventsource-svc.argo-events.svc.cluster.local:12000/forgejo' not in (k3s_day1_forgejo_existing_hooks.json | default([]) | map(attribute='config') | map(attribute='url', default='') | list)"
+      when: "'http://forgejo-webhook-eventsource-svc.argo-events.svc.cluster.local:12000/forgejo' not in (k3s_day1_forgejo_existing_hooks.json | default([]) | map(attribute='config') | map(attribute='url', default='') | list)"
 
     - name: '印出 Forgejo instance-wide webhook 註冊結果'
       ansible.builtin.debug:
@@ -371,7 +408,6 @@
              else ('ℹ️  instance-wide webhook 已經存在，跳過'
                    if k3s_day1_forgejo_webhook_result.skipped | default(false)
                    else '⚠️  建立 instance-wide webhook 失敗（HTTP ' ~ (k3s_day1_forgejo_webhook_result.status | default('unknown')) ~ '），不影響其他步驟') }}
-      when: k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
 
     # ────────────────── argocd-image-updater 的 hook 內容：自動建立 ──────────────────
     #

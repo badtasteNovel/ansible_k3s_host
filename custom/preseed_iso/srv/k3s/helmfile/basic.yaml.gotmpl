@@ -108,8 +108,20 @@ releases:
     # 參考專案另外套用了幾個 ValidatingPolicy（防 namespace 撞名、擋
     # agent 的 ExternalSecret 路徑、agent node pinning）——那些策略跟它
     # 自己「每個 agent 一個 per-dev namespace」的多租戶模型綁在一起，
-    # 這個 k3s 叢集目前沒有那個模型,不照抄,真的需要類似的 admission
-    # policy 再另外寫。
+    # 這個 k3s 叢集目前沒有那個模型。2026-12-16 使用者定案：其中兩個
+    # （prevent-namespace-collision、enforce-agent-node-pinning）還是
+    # 原封不動搬過來，當作提前備好、暫時沒有消費者的控制層基礎設施——
+    # 真正會用到 project/dev-name label、agent-{devName} ServiceAccount
+    # 命名慣例的多租戶 agent 工作負載會在另外的 work directory 實作，
+    # 不是這個 repo；只有 deny-agent-external-secrets 維持不搬。這兩個
+    # policy 不是這個 release 的 Helm values，是用新的
+    # policies.kyverno.io/v1 ValidatingPolicy CEL 格式（kyverno 3.8.2
+    # 這個版本——跟參考專案釘的是同一個版本——的 kubectl apply 寫法，
+    # 不是舊的 kyverno.io/v1 ClusterPolicy；兩者差異、為什麼舊格式在
+    # 這個版本被棄用，見參考專案 deploy/k8s/policies/ 底下三個檔案自己
+    # 的說明），跟 sync-caddy-local-ca 一樣由 day0/1.yml 的
+    # kubernetes.core.k8s task 建立，不在這份 Helmfile 檔案裡，見該
+    # playbook 自己的任務。
     #
     # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
     # hook（用 kubectl apply 建 sync-caddy-local-ca 這個 ClusterPolicy，

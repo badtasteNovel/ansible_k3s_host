@@ -22,14 +22,22 @@
 #     dex-install.yml 自己用 htpasswd -nbBC 10 計算（跟 lg-laravel 的
 #     openbao.yaml seed task 算 ARGO_WORKFLOW_DEX_HASH 完全同一招，cost
 #     同樣是 10），不是從 OpenBao 的欄位直接讀出來。
-#   - config.staticClients[0].redirectURIs[0] 在 k3s 版是真實存在的
-#     argo-workflow-ui 這個 host——這裡還沒有真的部署 Argo Workflows，
-#     這個值不問表單、不讓使用者現在編一個網址出來，直接用字面值
-#     "PLACEHOLDER" 占著（跟 k3s 版 values.yaml 原本自己的做法一致：那份
-#     檔案的 redirectURIs[0]/issuer 本來就是先填 "PLACEHOLDER"，部署時
-#     才用 --set-string 蓋掉）。之後真的部署 Argo Workflows 時，回來手動
-#     改 {{ dex_home }}/config.yaml 這一個欄位、systemctl --user restart
-#     dex.service 即可生效，不需要重跑 dex-install.yml（它跑完已經自刪）。
+#   - config.staticClients 這個區塊（含 redirectURIs）在 k3s 版是真實
+#     存在的 argo-workflows/ArgoCD 這兩個 host——這裡還沒有真的部署
+#     它們，dex-install.yml **完全不寫**這個區塊（2026-12-16 定案，演進
+#     過程見該檔案開頭的完整說明：一開始寫過字面值
+#     "PLACEHOLDER-ARGO-WORKFLOWS"/"PLACEHOLDER-ARGOCD" 占著，但這個區塊
+#     從頭到尾不會被這支 playbook 自己的健康檢查用到，day1.yml 又是整份
+#     覆蓋，寫了等於白寫；考慮過讓 Dex 讀多個 config 檔案合併，但查過
+#     dexidp/dex 原始碼確認 `dex serve` 只接受一個檔案參數，不支援合併，
+#     這條路排除）。真正建立這個區塊的地方是 day1.yml：等
+#     argo_workflow_hostname/argocd_hostname 這兩個真正的 hostname、
+#     對應的 Ingress 都建好之後，讀回這支 playbook 寫的既有
+#     config.yaml，用 combine() 把 staticClients 這個欄位併進去再寫
+#     回去（issuer/storage/web/staticPasswords 這些既有欄位不會被動到），
+#     restart dex.service——不需要操作者手動編輯，也不需要重跑
+#     dex-install.yml（它跑完已經自刪）——見 day1.yml 裡「幫 Dex 的
+#     config.yaml 加上 staticClients 區塊」那幾個 task 的完整說明。
 #   - config.staticClients[0].id 維持跟 k3s 版一樣寫死 "argo-workflows"
 #     （不是機密，不需要生成，跟 harbor_local_account 待遇一樣），之後
 #     Argo Workflows server 的 sso.clientID 要設成一樣的值才能對上。

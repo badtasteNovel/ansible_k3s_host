@@ -52,15 +52,43 @@
 #     這個計算不需要讀任何受保護的檔案，delegate_to: ansible_runner_host
 #     直接執行即可，不需要 become/become_user。
 #
-# **config.staticClients[0].redirectURIs[0] 是字面值 "PLACEHOLDER"**——
-# 跟 /var/projects/lg-laravel 的 argo-workflow-dex values.yaml 原本的
-# 做法一致（那份 values.yaml 的 redirectURIs[0]/issuer 也是先填
-# "PLACEHOLDER"，部署時才用 --set-string 蓋掉）。這裡沒有另外問表單：
-# 這個值對應的 Argo Workflows UI 根本還沒有部署，不該為了一個不存在的
-# 消費者讓使用者現在編一個網址出來。之後真的部署 Argo Workflows 時，
-# 回來手動改 {{ dex_home }}/config.yaml 這一個欄位、systemctl --user
-# restart dex.service 即可生效，不需要重跑這支 playbook（它跑完已經
-# 自刪，見結尾的說明）——見 var/dex.yaml 開頭的完整說明。
+# **這支 playbook 寫的 config.yaml 完全不含 staticClients 這個區塊
+# （2026-12-16 定案，三輪討論後的最終設計）**——演進過程：
+#   1. 一開始這裡寫 config.staticClients[0].redirectURIs 兩個字面值
+#      "PLACEHOLDER-ARGO-WORKFLOWS"/"PLACEHOLDER-ARGOCD"（理由：這個值
+#      對應的 Argo Workflows UI/ArgoCD UI 根本還沒有部署，不該為了不存在
+#      的消費者讓使用者現在編一個網址出來，跟 /var/projects/lg-laravel 的
+#      argo-workflow-dex values.yaml 原本的做法一致）；day1.yml 等真正的
+#      hostname 出現後，整份 config.yaml 重新產生覆蓋掉。
+#   2. 使用者指出：這個區塊從頭到尾沒有被這支 playbook 自己的健康檢查
+#      （純 TCP wait_for，沒有走到任何 OIDC 流程）用過，day1.yml 又是
+#      整份覆蓋，寫了等於白寫，質疑「當初根本不該寫這個區塊」。有考慮過
+#      改成「Dex 支援多個 config 檔案、day1.yml 另外補一份」，但查過
+#      dexidp/dex 原始碼（cmd/dex/serve.go 的 cobra.Args: ExactArgs(1)，
+#      RunE 只讀 args[0]）確認 Dex 不支援多檔案合併，這條路走不通。
+#   3. 最終定案：這支 playbook 完全不寫 staticClients——第一次真正建立
+#      這個區塊的地方是 day1.yml，而且不是整份覆蓋，是讀回這支 playbook
+#      寫的既有 config.yaml、用 Ansible 的 combine()/to_nice_yaml 把
+#      staticClients 這個欄位併進去再寫回去，issuer/storage/web/
+#      staticPasswords 這些欄位完全不用在 day1.yml 裡重新打一次，見該
+#      playbook「幫 Dex 的 config.yaml 加上 staticClients 區塊」那幾個
+#      task 的完整說明。
+#
+# email/password/client_secret 三個欄位還是在這支 playbook 裡一次生成
+# （下面「帳密來源」那段的原因不變：encode.sh 的冪等判斷是整個 KV 路徑
+# 一起比對，三個欄位必須同一次呼叫一起帶齊，不能先生 email/password、
+# 以後 day1.yml 再回頭補 client_secret），但 client_secret 這個值在這支
+# playbook 執行期間完全不使用——它只是先存進 OpenBao，等 day1.yml
+# 真正要組 staticClients 時才讀回來用，不是浪費，只是用的時間點延後。
+#
+# 2026-12-16 使用者定案：ArgoCD 的 SSO（給之後要看 ArgoCD UI 用）直接
+# 共用這同一組 argo-workflows 的 Dex client（同一個 client_id/
+# client_secret），不是各自申請一組——照抄 /var/projects/lg-laravel 的
+# argo-workflow-dex 設計（它自己的註解明講「讓 Dex 跟 argo-workflows
+# server 用同一組 OIDC client 憑證互相驗證」，連 ArgoCD 的 SSO 都共用
+# 同一份）。這是一個刻意的簡化（單一 client secret 同時餵兩個不同的
+# OIDC Relying Party），不是標準 OIDC 做法（每個 RP 通常各自一組
+# client），跟著參考專案走、不是這裡自己發明的。
 #
 # Dex 容器網路：不需要 Network=pasta:-T,...——Dex 不像 Perses 那樣要主動
 # 連另一個 rootless 使用者的 loopback 埠，它只是被動被 caddy-proxy 的
@@ -116,11 +144,10 @@
       changed_when: false
       no_log: true
 
-    - name: '解析 dex_email/password/client_secret'
+    - name: '解析 dex_email/password（client_secret 這支 playbook 自己不用，留在 OpenBao 裡，day1.yml 真正組 staticClients 時才讀回來，見本檔案開頭的完整說明）'
       ansible.builtin.set_fact:
         dex_email: "{{ (dex_secret.stdout | from_json).email }}"
         dex_password: "{{ (dex_secret.stdout | from_json).password }}"
-        dex_client_secret: "{{ (dex_secret.stdout | from_json).client_secret }}"
       no_log: true
 
     - name: '用 htpasswd 把 dex_password 算成 bcrypt 雜湊（-C 10 跟 /var/projects/lg-laravel 的 openbao.yaml seed task 用的 cost 一致，見本檔案開頭的完整說明；不需要 become/become_user，純計算不碰任何受保護的檔案）'
@@ -152,15 +179,20 @@
     # authorization_endpoint 也會跟著用這個別名組出來，而那個 URL是給
     # 人類瀏覽器導向用的——dex.svc.internal 只在 k3s 叢集內（透過
     # node-local-dns）能解析，瀏覽器解析不到。這個問題只有在真的部署
-    # Argo Workflows（目前 redirectURIs 還是 PLACEHOLDER）才會真正浮現，
-    # 留到那時候一起處理，跟這個專案一路以來「還不存在的消費者不先猜答案」
-    # 的慣例一致。
-    - name: '寫 config.yaml（issuer/storage/web/staticPasswords/staticClients）'
+    # Argo Workflows 才會真正浮現，留到那時候一起處理，跟這個專案一路
+    # 以來「還不存在的消費者不先猜答案」的慣例一致。
+    #
+    # 故意不寫 staticClients——見本檔案開頭「這支 playbook 寫的
+    # config.yaml 完全不含 staticClients 這個區塊」那段的完整說明，這裡
+    # 只負責 issuer/storage/web/staticPasswords 這四個欄位，讓 Dex 能先
+    # 獨立開機、static password 登入頁能先用，staticClients 留給
+    # day1.yml 第一次建立。
+    - name: '寫 config.yaml（issuer/storage/web/staticPasswords，不含 staticClients）'
       ansible.builtin.copy:
         dest: "{{ dex_home }}/config.yaml"
         owner: "{{ dex_user }}"
         group: "{{ dex_user }}"
-        mode: "0600" # 跟 openbao-install.yml 的 config.hcl 同一個待遇——這份檔案內容直接含 password hash/client secret，不是像 perses 的 config.yaml 那樣純公開設定，不能 world-readable
+        mode: "0600" # 跟 openbao-install.yml 的 config.hcl 同一個待遇——這份檔案內容直接含 password hash，不是像 perses 的 config.yaml 那樣純公開設定，不能 world-readable
         content: |
           issuer: "https://{{ dex_service_alias }}"
           storage:
@@ -174,12 +206,6 @@
             - email: "{{ dex_email }}"
               hash: "{{ dex_password_hash }}"
               userID: "{{ dex_static_password_user_id }}"
-          staticClients:
-            - id: {{ dex_client_id }}
-              name: "Argo Workflows"
-              secret: "{{ dex_client_secret }}"
-              redirectURIs:
-                - "PLACEHOLDER"
 
     # ────────────────────────── 渲染 dex.caddy ──────────────────────────
     # 跟 harbor.caddy.j2/forgejo.caddy.j2/rustfs.caddy.j2/perses.caddy.j2
@@ -281,7 +307,7 @@
       ansible.builtin.debug:
         msg:
           - "Dex 已就緒：https://{{ dex_hostname }}（dex.caddy 要等 caddy-reload.yml 的 caddy-proxy 重啟才生效；WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2）"
-          - "OIDC client id：{{ dex_client_id }}，redirect URI 現在還是 PLACEHOLDER——之後真的部署 Argo Workflows 時，回來改 {{ dex_home }}/config.yaml 補上真正的值、restart dex.service，讓它的 sso.clientID/issuer/redirectUrl 跟這裡對上即可直接使用這支 Dex"
+          - "config.yaml 目前還沒有 staticClients 這個區塊（故意的，見本檔案開頭的完整說明）——之後真的部署 Argo Workflows/ArgoCD 時，k3s day1 層的 day1.yml 會自己把這個區塊加進去、restart dex.service，不需要操作者手動編輯"
           - "static password 的帳密已交給 OpenBao 管理（secret/dex/argo-workflow），sudo /srv/scripts/openbao/decode/openbao.sh 查"
 
     - name: '刪掉 dex-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml 同一個理由）'

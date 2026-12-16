@@ -280,7 +280,16 @@ releases:
     # 無條件執行、不再需要 FORGEJO_REPO_PATH——整台 Forgejo 上任何 repo
     # 的 push 都會打進同一個 EventSource，不分 organization，完整內容
     # （含「為什麼 Sensor 故意不在這裡建」「為什麼是 instance-wide 不是
-    # org-level」那幾段說明）見該 playbook 自己的任務。
+    # org-level」那幾段說明）見該 playbook 自己的任務。EventSource 同一
+    # 天還有第三次修正：從 generic 的 webhook.forgejo 型別改成
+    # github.forgejo 型別，補上 HMAC 簽章驗證（原本完全沒有）——照抄
+    # /var/projects/lg-laravel 的 argo-ci/templates/eventsource.yaml 的
+    # 架構理由（Forgejo 固定帶 GitHub 相容簽章 header，generic 型別自己
+    # 驗簽章會撞到 JSON 重新序列化壓縮縮排、簽章永遠對不上的問題），
+    # repositories/organizations 這個 github 型別強制要求的欄位查過
+    # argo-events 原始碼確認只是 reconciler 驗證門檻，不影響實際接收
+    # 哪些 repo 的事件，填一個佔位字串不會把 instance-wide 設計縮小回
+    # 單一 repo/org，完整內容見該 playbook 自己的任務。
 
   # ────────────────── monitor：kube-prometheus-stack + perses-operator ──────────────────
   # （2026-12-16 從獨立的 monitor.yaml 併進來，理由見本檔開頭的說明。）
@@ -295,13 +304,19 @@ releases:
   #
   # Grafana 停用，跟參考專案（bootstrap-infra.yaml 的 monitoring task
   # 自己的註解「Grafana 停用改用 Perses」）一樣的理由，同一套監控不需要
-  # 兩個 dashboard 前端。版本號抄自 /var/projects/lg-laravel/deploy/
-  # dependencies/Chart.yaml 當下釘住的版本。
+  # 兩個 dashboard 前端。版本號原本（88.5.3）是照抄
+  # /var/projects/lg-laravel/deploy/dependencies/Chart.yaml 當下釘住的
+  # 版本，2026-12-16 使用者決定直接升級到 96.2.2——查過 Artifact Hub
+  # 確認這是上游目前（2026-12-16）最新的穩定版，同時也查過
+  # lg-laravel 自己的 git log，確認那邊從引入這個 chart 之後就沒再升級
+  # 過，這次是這個專案主動領先參考專案升級，不是跟著抄。88→96 跨了不少
+  # 版號，中間可能有 CRD schema 或 values 結構的破壞性變動，沒有在真實
+  # 叢集上跑過，風險比原本沿用參考專案已驗證版本號更高，見 Unverified。
   - name: kube-prometheus-stack
     namespace: monitor
     createNamespace: true
     chart: prometheus-community/kube-prometheus-stack
-    version: "88.5.3"
+    version: "96.2.2"
     wait: true
     timeout: 300
     values:
@@ -563,6 +578,45 @@ releases:
     # 都先裝，見本檔開頭的完整說明。
     wait: true
     timeout: 300
+    values:
+      # server.insecure: true——跟 Harbor/Forgejo/RustFS/Perses 這些既有
+      # 後端同一個慣例：TLS 一律在 caddy-proxy 那一層終止，backend 走
+      # 明文，不要讓 argo-cd-server 自己再做一層它預設會做的
+      # HTTP→HTTPS（自簽憑證）redirect，不然 Ingress 轉進來的明文請求
+      # 會被導向它自己那個外面連不到的自簽 HTTPS，見 argocdHostname 這個
+      # Ingress 自己的說明。
+      #
+      # configs.cm."oidc.config"——直接用 ArgoCD 原生支援的通用 OIDC
+      # 設定去接外部 Dex（不是啟用 argo-cd chart 自己內建的 dex-server
+      # 元件——那是 ArgoCD 官方 chart 自帶的另一個 Dex 代理層，給「沒有
+      # 現成 OIDC IdP」的情境用；這裡的 Dex 本來就已經是外部現成的，不
+      # 需要再疊一層）。clientSecret 用 ArgoCD 自己的
+      # `$<secret-name>:<key>` 語法指到下面 day1.yml 建的
+      # argo-server-sso 這個 Secret，不是把密文直接寫進這份 ConfigMap。
+      # clientID 用字面值 "argo-workflows"，不是走 Secret——這個值對每台
+      # VM 永遠一樣、不是機密（跟 var/dex.yaml 的 dex_client_id 同一個
+      # 字面值），見 dex-install.yml 開頭那段「ArgoCD 共用 argo-workflows
+      # 這組 Dex client」的完整說明。issuer 用 dex_service_alias 同一個
+      # 固定別名（dex.svc.internal），跟 argo-workflows 的 SSO issuer
+      # 同一招。
+      #
+      # Unverified：configs.cm/configs.params 這兩個 key 路徑、
+      # oidc.config 的 YAML 結構（name/issuer/clientID/clientSecret/
+      # requestedScopes）都是照 ArgoCD 官方文件推出來的，沒有在這個
+      # 全新叢集上實際測過；`$<secret-name>:<key>` 這個引用語法會不會
+      # 要求那個 Secret 的 key 名稱完全比對（這裡用 client-secret，連字
+      # 號不是底線）也沒驗證過。
+      - configs:
+          params:
+            server.insecure: true
+          cm:
+            url: "https://{{ .Values.argocdHostname }}"
+            "oidc.config": |
+              name: Dex
+              issuer: https://dex.svc.internal
+              clientID: argo-workflows
+              clientSecret: $argo-server-sso:client-secret
+              requestedScopes: ["openid", "profile", "email", "groups"]
 
   - name: argocd-image-updater
     namespace: argocd
@@ -636,9 +690,10 @@ releases:
 #     等級（2026-12-16 起這些資源已經不是 Helmfile hook，是
 #     day1.yml 緊接在 helmfile apply 之後的 task，排序只會
 #     更早、不會更晚）。
-#   - kube-prometheus-stack 88.5.3 / perses-operator 0.5.0 這兩個版本號
-#     沿用原本 monitor.yaml 釘住的版本，跟 argo-cd 等其他版本號一樣沒有
-#     在這個全新叢集上實際裝過。
+#   - perses-operator 0.5.0 沿用原本 monitor.yaml 釘住的版本；
+#     kube-prometheus-stack 2026-12-16 從原本沿用的 88.5.3 升級到
+#     96.2.2（上游目前最新穩定版，見上面 release 自己的完整說明）——
+#     跟 argo-cd 等其他版本號一樣，都沒有在這個全新叢集上實際裝過。
 #   - local-path-pvc-usage 這個 DaemonSet（du + awk 組出
 #     node_local_path_pvc_used_bytes）完全照抄參考專案，沒有在這個叢集
 #     真正的 /var/lib/rancher/k3s/storage/ 目錄結構上跑過一次——pvc-*

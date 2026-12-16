@@ -28,10 +28,10 @@ set -euo pipefail
 #
 # 這支改成從 stdin 讀 k3s-form 組好的答案 JSON（`answers=$(cat)`），跟
 # apply.sh 開頭讀 bootstrap-services 答案 JSON 同一招，不是自己另外發明
-# 一套——perses_hostname/argo_workflow_hostname 這兩個 key 由 k3s-form
-# 問的那兩個服務名稱（perses、argo-workflow）自動決定（服務名稱裡的連字
-# 號換底線+_hostname 尾綴，見 k3s-form 自己的說明），不是這支腳本自己
-# 另外定義的字串。
+# 一套——perses_hostname/argo_workflow_hostname/argocd_hostname 這三個
+# key 由 k3s-form 問的那三個服務名稱（perses、argo-workflow、argocd）
+# 自動決定（服務名稱裡的連字號換底線+_hostname 尾綴，見 k3s-form 自己
+# 的說明），不是這支腳本自己另外定義的字串。
 #
 # 跟 day0/1.sh 一樣走 ansible-navigator/run_navigator（不是直接在這支
 # 腳本裡下 helmfile 指令）——這一層本身雖然沒有 basic 層那種要拆兩波
@@ -67,7 +67,8 @@ fi
 answers=$(cat)
 PERSES_HOSTNAME=$(jq -r '.perses_hostname // empty' <<<"$answers")
 ARGO_WORKFLOW_HOSTNAME=$(jq -r '.argo_workflow_hostname // empty' <<<"$answers")
-if [ -z "$PERSES_HOSTNAME" ] || [ -z "$ARGO_WORKFLOW_HOSTNAME" ]; then
+ARGOCD_HOSTNAME=$(jq -r '.argocd_hostname // empty' <<<"$answers")
+if [ -z "$PERSES_HOSTNAME" ] || [ -z "$ARGO_WORKFLOW_HOSTNAME" ] || [ -z "$ARGOCD_HOSTNAME" ]; then
   echo "錯誤：沒有從 stdin 讀到完整的 hostname 答案——這支腳本是 day1/apply.sh 的內部呼叫，不要直接執行，請改跑 ~/bootstrap/k3s/day1/apply.sh" >&2
   exit 1
 fi
@@ -90,9 +91,11 @@ echo "==> 開始部署 k3s day1 層（ansible-navigator run day1.yml）..." >&2
 # wireguard_cluster_vm_address 不用在這裡額外傳——run_navigator() 對每一
 # 支 playbook 都會自動帶，見 config.sh 裡 wg_gateway_ip() 自己的完整
 # 說明；day1.yml 的 helmfile apply 會用這個值組 ufw 規則。
-# perses_hostname/argo_workflow_hostname 額外帶兩個 --extra-vars——
-# 這兩個是這支腳本自己問出來的值，不是 run_navigator() 統一帶給所有
-# playbook 的那幾個固定值，放在這裡而不是改 run_navigator() 本身。
+# perses_hostname/argo_workflow_hostname/argocd_hostname 額外帶三個
+# --extra-vars——這三個是這支腳本自己問出來的值，不是 run_navigator()
+# 統一帶給所有 playbook 的那幾個固定值，放在這裡而不是改
+# run_navigator() 本身。
 run_navigator "$K3S_DAY1_PLAYBOOK" \
   --extra-vars "perses_hostname=${PERSES_HOSTNAME}" \
-  --extra-vars "argo_workflow_hostname=${ARGO_WORKFLOW_HOSTNAME}"
+  --extra-vars "argo_workflow_hostname=${ARGO_WORKFLOW_HOSTNAME}" \
+  --extra-vars "argocd_hostname=${ARGOCD_HOSTNAME}"

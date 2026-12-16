@@ -9,16 +9,25 @@
   # playbook 無條件用 --extra-vars 現場查、蓋進來，見 day0/install.yml
   # 開頭同一段說明、wg_gateway_ip() 自己的完整說明——這裡不用再現場查一次。
   #
-  # perses_hostname/argo_workflow_hostname 這兩個 --extra-vars 由
-  # day1/day1.sh 帶進來（它自己從 day1/apply.sh → k3s-form 表單問到的
-  # 答案 JSON 解析出來，見三支腳本自己的說明）——這支 playbook 不會自己
-  # 現場問表單，也不會給預設值：沒帶這兩個值就直接用在下面的 Ingress/
-  # helmfile --state-values-set 裡，缺值會讓 Jinja2 的 undefined
-  # variable 或 Kubernetes 的欄位驗證直接報錯，不會默默裝出一個指到
-  # 空字串 hostname 的 Ingress。
+  # perses_hostname/argo_workflow_hostname/argocd_hostname 這三個
+  # --extra-vars 由 day1/day1.sh 帶進來（它自己從 day1/apply.sh →
+  # k3s-form 表單問到的答案 JSON 解析出來，見三支腳本自己的說明）——這支
+  # playbook 不會自己現場問表單，也不會給預設值：沒帶這幾個值就直接用
+  # 在下面的 Ingress/helmfile --state-values-set 裡，缺值會讓 Jinja2 的
+  # undefined variable 或 Kubernetes 的欄位驗證直接報錯，不會默默裝出
+  # 一個指到空字串 hostname 的 Ingress。
 
   vars_files:
     - /srv/ansible/var/k3s.yaml
+    # dex_home/dex_user/dex_client_id——下面幫 Dex 的 config.yaml 加上
+    # staticClients 區塊那幾個 task 要用，不在這裡另外維護一份重複的
+    # 字面值。var/dex.yaml 裡
+    # dex_static_password_email 這個 key 的運算式依賴 dex_hostname（這支
+    # playbook沒有、也不需要這個值）——Ansible 的 vars_files 只在真的被
+    # 某個 task 參照到時才會求值那個 key，這支 playbook 從頭到尾不會讀
+    # dex_static_password_email，不會因為 dex_hostname undefined 而炸掉，
+    # 見該檔案自己的說明。
+    - /srv/ansible/var/dex.yaml
 
   tasks:
     # ────────────────────────── 前提：k3s 已經活著 ──────────────────────────
@@ -113,9 +122,10 @@
     # ServiceMonitor/Perses…），平行安裝會重演 basic 層那次 CRD 洪峰壓垮
     # apiserver 的事故，循序裝。
     #
-    # --state-values-set argoWorkflowHostname=...——argo-workflows
-    # release 自己的 server.sso.redirectUrl 要用（2026-12-16 起不再用
-    # .Values.tld 猜一個值，見該 release 自己的說明），這個值是上一層
+    # --state-values-set argoWorkflowHostname=.../argocdHostname=...——
+    # argo-workflows release 自己的 server.sso.redirectUrl、argocd
+    # release 自己的 configs.cm.url 要用（2026-12-16 起不再用
+    # .Values.tld 猜一個值，見兩個 release 自己的說明），這兩個值是上一層
     # （day1.sh）從 k3s-form 表單問到的真正答案，不是這支 playbook 自己
     # 決定的，跟 basic 層帶 openbao_service_alias 進去同一招、同一個
     # 「每次重跑可能不一樣的值，不放進 environments/default.yaml」的
@@ -126,6 +136,7 @@
       ansible.builtin.command: >-
         helmfile -f /srv/k3s/helmfile/day1.yaml.gotmpl -e {{ k3s_helmfile_environment }}
         --state-values-set argoWorkflowHostname={{ argo_workflow_hostname }}
+        --state-values-set argocdHostname={{ argocd_hostname }}
         --concurrency 1
         apply
       environment:
@@ -239,7 +250,78 @@
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '建立 EventSource（forgejo-webhook，argo-events namespace）'
+    # 2026-12-16 使用者定案：Forgejo webhook 要有簽章驗證（HMAC），原本
+    # 完全沒有——向 OpenBao 要一把密鑰,第一次呼叫才會現場生成,之後重跑
+    # 直接拿回同一個值,跟這個專案其他機密同一個模式。這個值兩個地方都
+    # 要用：這裡建的 ExternalSecret（給下面 EventSource 的
+    # webhookSecret 掛）、下面向 Forgejo 註冊 webhook 時的
+    # config.secret（讓 Forgejo 真的用這把密鑰簽章送出的 payload）——
+    # 所以要在這裡用 Ansible fact 讀出明文值,不能只靠 ExternalSecret
+    # 同步進 k8s 就結束,下面註冊 webhook 的 task 還要再讀一次。
+    - name: '向 OpenBao 要 Forgejo webhook 的 HMAC 簽章密鑰（第一次呼叫才會現場生成，之後重跑直接拿回同一個值）'
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/encode/openbao.sh forgejo/webhook secret=generate
+      delegate_to: ansible_runner_host
+      register: k3s_day1_forgejo_webhook_secret_result
+      changed_when: false
+      no_log: true
+
+    - name: '解析 Forgejo webhook 密鑰'
+      ansible.builtin.set_fact:
+        k3s_day1_forgejo_webhook_secret: "{{ (k3s_day1_forgejo_webhook_secret_result.stdout | from_json).secret }}"
+      no_log: true
+
+    - name: '建立 argo-webhook-secret ExternalSecret（Forgejo webhook 的 HMAC 簽章密鑰，來自 OpenBao 的 secret/forgejo/webhook，給下面 EventSource 的 webhookSecret 掛）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: external-secrets.io/v1
+          kind: ExternalSecret
+          metadata:
+            name: argo-webhook-secret
+            namespace: argo-events
+          spec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: openbao
+              kind: ClusterSecretStore
+            target:
+              name: argo-webhook-secret
+            data:
+              - secretKey: secret
+                remoteRef:
+                  key: forgejo/webhook
+                  property: secret
+      delegate_to: ansible_runner_host
+      become: true
+
+    # 2026-12-16 使用者定案：EventSource 從 generic 的 webhook.forgejo
+    # 型別改成 github.forgejo 型別——查過參考專案
+    # deploy/helm/infra/argo-ci/templates/eventsource.yaml 自己的完整
+    # 說明才知道原因：Forgejo 不管設定哪種 webhook type，送出請求時都
+    # 固定帶一組 GitHub 相容的簽章 header（X-Hub-Signature-256），
+    # argo-events 的 github 型別背後用 google/go-github 的
+    # ValidatePayload，在 HandleRoute 收到 request 當下直接對原始
+    # bytes 算 HMAC 比對，發生在任何 JSON 重新序列化之前；generic
+    # webhook 型別想自己驗簽章的話，payload 進了 argo-events 之後一定
+    # 會被 Go 標準庫的 json.Marshal 重新壓縮，跟 Forgejo 簽章時用的
+    # 縮排 JSON 對不上，這個驗證方式在架構上就不可能成功——參考專案已經
+    # 實測驗證過這個結論，不是理論推測。
+    #
+    # organizations 填一個佔位字串，不是真的 Forgejo organization——
+    # 查過 argo-events 原始碼（pkg/eventsources/sources/github/
+    # validate.go 的 ValidateEventSource、start.go 的 HandleRoute）才
+    # 確定：repositories/organizations 這兩個欄位，在沒有設定
+    # apiToken/githubApp（代表 argo-events 不會自己呼叫 Forgejo API
+    # 建立/刪除 webhook，webhook 是下面這支 playbook 自己註冊的）的情境
+    # 下，HandleRoute 處理進來的 webhook 完全不會檢查 payload 的
+    # repo/org 是不是在這個清單裡,唯一驗證的是 HMAC 簽章；
+    # ValidateEventSource 也只檢查「恰好填一個，不檢查內容、不呼叫任何
+    # API 確認存不存在」。換句話說這兩個欄位在這個情境下純粹是滿足
+    # reconciler 驗證門檻的擺設，填任何格式合法的字串都不會影響「接受
+    # 任何 repo 事件」這個 instance-wide 設計——這是直接讀原始碼確認過
+    # 的結論，不是猜測。
+    - name: '建立 EventSource（forgejo-webhook，argo-events namespace，github 型別——拿 HMAC 簽章驗證，見上面的完整說明）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -254,11 +336,20 @@
               ports:
                 - port: 12000
                   targetPort: 12000
-            webhook:
+            github:
               forgejo:
-                endpoint: /forgejo
-                port: "12000"
-                method: POST
+                webhook:
+                  endpoint: /forgejo
+                  port: "12000"
+                  method: POST
+                events:
+                  - push
+                webhookSecret:
+                  name: argo-webhook-secret
+                  key: secret
+                active: true
+                organizations:
+                  - instance-wide-no-specific-org
       delegate_to: ansible_runner_host
       become: true
 
@@ -366,6 +457,14 @@
         k3s_day1_forgejo_admin_pass: "{{ k3s_day1_forgejo_admin_secret.resources[0].data.password | b64decode }}"
       no_log: true
 
+    # 冪等判斷只比對 config.url，不比對 secret 有沒有變——如果曾經在
+    # 補簽章驗證「之前」就註冊過一次（那時候沒有 secret），config.url
+    # 一樣會比對到已存在、直接跳過，不會補上新加的 secret，那個舊 hook
+    # 會繼續用沒有簽章的方式送 payload，之後 EventSource 全部會驗證
+    # 失敗。這個全新叢集目前還沒有真的裝過一次（沒有這個舊 hook 存在），
+    # 不是會真的發生的情境，先不處理這個遷移路徑——真的要處理的話要
+    # 改成連 config.secret 是否存在一起判斷，或乾脆每次都 PATCH 而不是
+    # 只在不存在時 POST。
     - name: '查既有的 instance-wide webhook 清單（冪等判斷用，避免重跑時疊加重複的 hook）'
       ansible.builtin.uri:
         url: "{{ k3s_day1_forgejo_api }}/admin/hooks"
@@ -378,6 +477,14 @@
       delegate_to: ansible_runner_host
       no_log: true
 
+    # config.secret——2026-12-16 補上，跟上面建 EventSource 的
+    # webhookSecret 是同一把密鑰（讀自同一個 OpenBao 路徑
+    # secret/forgejo/webhook，上面那個 task 已經解析成
+    # k3s_day1_forgejo_webhook_secret 這個 fact）：Forgejo 收到這個值
+    # 之後，之後每次送出 webhook payload 都會用它算 HMAC 簽章（見
+    # X-Hub-Signature-256 header），EventSource 那邊才驗得過；這裡跟
+    # 那邊沒有用同一把密鑰的話，所有 webhook 都會被當成簽章驗證失敗
+    # 擋下，不是單純「沒驗證」而已。
     - name: '建立 instance-wide webhook（type: gitea，接 argo-events 的 forgejo-webhook EventSource；config.url 已存在就跳過，不重複建立）'
       ansible.builtin.uri:
         url: "{{ k3s_day1_forgejo_api }}/admin/hooks"
@@ -391,6 +498,7 @@
           config:
             url: "http://forgejo-webhook-eventsource-svc.argo-events.svc.cluster.local:12000/forgejo"
             content_type: json
+            secret: "{{ k3s_day1_forgejo_webhook_secret }}"
           events: [push]
           active: true
         status_code: [201]
@@ -408,6 +516,43 @@
              else ('ℹ️  instance-wide webhook 已經存在，跳過'
                    if k3s_day1_forgejo_webhook_result.skipped | default(false)
                    else '⚠️  建立 instance-wide webhook 失敗（HTTP ' ~ (k3s_day1_forgejo_webhook_result.status | default('unknown')) ~ '），不影響其他步驟') }}
+
+    # ────────────────────── ArgoCD 的 SSO：自動建立 ──────────────────────
+    #
+    # 2026-12-16 使用者定案：ArgoCD server 的 SSO 直接共用 argo-workflows
+    # 那組既有的 Dex client（同一個 client_id/client_secret），不是各自
+    # 申請一組——照抄 /var/projects/lg-laravel 的 argo-workflow-dex 設計
+    # （它自己的 argo-server-sso ExternalSecret 跟 argo-workflow-dex-config
+    # 用的是同一個 OpenBao 來源 secret/server/argo-workflow-dex），見
+    # dex-install.yml staticClients 那段、本檔開頭 argocd release 自己的
+    # 完整說明。client-id 不用從 Secret 拉——它是固定字面值
+    # "argo-workflows"（跟 var/dex.yaml 的 dex_client_id 同一個值），
+    # 直接寫在 argocd release 的 oidc.config 裡，不是機密，不需要繞
+    # ExternalSecret；這裡只需要 client-secret 這一個欄位。
+    - name: '建立 argo-server-sso ExternalSecret（ArgoCD server 的 SSO client secret，跟 dex-argo-workflow-client 同一個 OpenBao 來源 secret/dex/argo-workflow，key 名稱 client-secret 要跟 argocd release 的 $argo-server-sso:client-secret 引用語法完全比對,見該 release 自己的說明）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: external-secrets.io/v1
+          kind: ExternalSecret
+          metadata:
+            name: argo-server-sso
+            namespace: argocd
+          spec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: openbao
+              kind: ClusterSecretStore
+            target:
+              name: argo-server-sso
+            data:
+              - secretKey: client-secret
+                remoteRef:
+                  key: dex/argo-workflow
+                  property: client_secret
+      delegate_to: ansible_runner_host
+      become: true
 
     # ────────────────── argocd-image-updater 的 hook 內容：自動建立 ──────────────────
     #
@@ -573,15 +718,17 @@
       delegate_to: ansible_runner_host
       become: true
 
-    # ────────────────────── Perses / argo-workflows 的對外 Ingress ──────────────────────
+    # ────────────────── Perses / argo-workflows / ArgoCD 的對外 Ingress ──────────────────
     #
-    # 2026-12-16 使用者定案：這兩個服務要透過 caddy-proxy 的
+    # 2026-12-16 使用者定案：這三個服務要透過 caddy-proxy 的
     # catch-all→k3s 內建 Traefik 這條既有的路對外曝露（見
     # catch-all.caddy.j2/k3s-ingress.yaml 開頭的完整說明——這條路
     # 2026-12-11/14 就建好了，但這是第一次真的有 Ingress 資源去接住它）。
     # hostname 是 day1/apply.sh 透過 k3s-form 表單問到的真正答案，不是
     # 固定別名（那是給 k3s 內部服務互相連線用的，見
-    # service-aliases.yaml 開頭的說明；這兩個是給外部真人瀏覽器連的）。
+    # service-aliases.yaml 開頭的說明；這三個是給外部真人瀏覽器連的）。
+    # ArgoCD 比前兩個晚一點加入（同一天，使用者說之後要看 ArgoCD UI），
+    # 見本檔開頭 argocd release 自己的說明。
     #
     # backend Service 名稱不是用猜的：
     #   - perses-instance:8080——Perses CR 的 metadata.name 本身就是
@@ -656,6 +803,132 @@
       delegate_to: ansible_runner_host
       become: true
 
+    # ArgoCD 的 Service 名稱同一招——argo-cd 官方 chart release name 是
+    # "argocd"（這個 chart name 是 "argo-cd"，release name 不含 chart
+    # name，fullname helper 不會省略，組出來是 "argocd-server"，跟
+    # argo-workflows 那組「release name == chart name 時不疊字」的情況
+    # 不同，這裡沒有實際驗證過，是照 helper 邏輯推的，見 Unverified）。
+    - name: '建立 ArgoCD Web UI 的 Ingress（{{ argocd_hostname }} → argocd-server:80，server.insecure=true 讓 backend 收明文,見 argocd release 自己的說明）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: networking.k8s.io/v1
+          kind: Ingress
+          metadata:
+            name: argocd-server
+            namespace: argocd
+          spec:
+            ingressClassName: traefik
+            rules:
+              - host: "{{ argocd_hostname }}"
+                http:
+                  paths:
+                    - path: /
+                      pathType: Prefix
+                      backend:
+                        service:
+                          name: argocd-server
+                          port:
+                            number: 80
+      delegate_to: ansible_runner_host
+      become: true
+
+    # ────────────────────── 幫 Dex 的 config.yaml 加上 staticClients 區塊 ──────────────────────
+    #
+    # 背景（完整演進過程見 dex-install.yml 開頭的說明）：dex-install.yml
+    # 寫的 config.yaml 故意不含 staticClients——那時 argo-workflows/
+    # ArgoCD 的 hostname 根本不存在，寫個 PLACEHOLDER 進去也只是等這裡
+    # 整個覆蓋掉，沒有實質意義。這裡才是第一次真正建立這個區塊的地方，
+    # 而且不是整份覆蓋：讀回 dex-install.yml 寫的既有 config.yaml，只把
+    # staticClients 這個欄位併進去再寫回去——issuer/storage/web/
+    # staticPasswords 這幾個既有欄位完全不用在這裡重新打一次，也不需要
+    # 重新向 OpenBao 要 email/password、重算 bcrypt hash（那些欄位從頭到
+    # 尾沒被動過）。
+    #
+    # rootless_podman_env 這裡自己重算一份最小夠用的版本（只要
+    # XDG_RUNTIME_DIR/DBUS_SESSION_BUS_ADDRESS/HOME，systemctl --user
+    # 需要的那幾個），不是呼叫 rootless_podman_user_setup.yml 整支——
+    # 那支還會做 useradd/chown/podman ps 驗證，dex 這個使用者早就存在、
+    # 早就驗證過，這裡不需要重跑一次，只需要這支 task 本身要用的環境
+    # 變數。
+    - name: '查 dex 使用者的 uid（組 systemctl --user 需要的環境變數）'
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ dex_user }}"
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '組 dex 的 rootless 執行環境變數（只給下面 systemctl --user restart 用）'
+      ansible.builtin.set_fact:
+        k3s_day1_dex_env:
+          XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[dex_user][1] }}"
+          DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ ansible_facts.getent_passwd[dex_user][1] }}/bus"
+          HOME: "/home/{{ dex_user }}"
+
+    # 只要 client_secret——這個值的歸屬是 argo-workflows/ArgoCD 這個 SSO
+    # client 的身分，不是 Dex 自己，所以 fact 命名用 argo_workflow 而不是
+    # dex（跟上面「重啟 dex.service 用的 rootless 環境變數」那個
+    # k3s_day1_dex_env 分開——那個才是真正屬於 Dex 服務本身運作的東西）。
+    # email/password 不用再讀一次：staticPasswords 這個區塊不會被這裡的
+    # 合併動到，不需要重算 bcrypt hash。encode.sh 的呼叫參數照舊三個欄位
+    # 都帶（email=unused password=generate client_secret=generate）——
+    # dex/argo-workflow 這個路徑早就存在（dex-install.yml 當初一次生成
+    # 三個欄位的，理由見該檔案開頭的完整說明），這裡只是把已存在的值
+    # 讀回來，encode.sh 的冪等語意本來就是「路徑存在就直接回傳既有值，
+    # 忽略這次傳的參數」。
+    - name: '向 OpenBao 要既有的 dex/argo-workflow client_secret（這個路徑早就存在，直接讀回既有值，不重新生成，見上面的完整說明）'
+      ansible.builtin.command: >-
+        sudo -u openbao /srv/scripts/openbao/encode/openbao.sh dex/argo-workflow
+        email=unused password=generate client_secret=generate
+      delegate_to: ansible_runner_host
+      register: k3s_day1_argo_workflow_sso_secret
+      changed_when: false
+      no_log: true
+
+    - name: '解析 argo-workflows/ArgoCD 的 OIDC client secret'
+      ansible.builtin.set_fact:
+        k3s_day1_argo_workflow_sso_client_secret: "{{ (k3s_day1_argo_workflow_sso_secret.stdout | from_json).client_secret }}"
+      no_log: true
+
+    - name: '讀回 dex-install.yml 寫的既有 config.yaml（準備把 staticClients 併進去，issuer/storage/web/staticPasswords 這些欄位原封不動帶過去）'
+      ansible.builtin.slurp:
+        src: "{{ dex_home }}/config.yaml"
+      delegate_to: ansible_runner_host
+      become: true
+      register: k3s_day1_dex_config_raw
+
+    # redirectURIs 這次填真正的值：argo-workflows 的 callback 是
+    # argo-workflows chart 自己固定的 /oauth2/callback（跟上面
+    # argo-workflows release 的 redirectUrl 同一個值）；ArgoCD 的
+    # callback 是官方固定的 /auth/callback——照官方文件推的，沒有在這個
+    # 全新叢集上實際測過，見 Unverified。combine() 只會新增/覆蓋
+    # staticClients 這一個 key，不會動到其他既有欄位；就算這個 task 重跑
+    # 第二次，結果也只是同一個 staticClients 被同樣的內容覆蓋一次，不會
+    # 累積重複項目，冪等。
+    - name: '把 staticClients 併入既有設定（只在記憶體裡合併，還沒寫回檔案）'
+      ansible.builtin.set_fact:
+        k3s_day1_dex_config_merged: "{{ (k3s_day1_dex_config_raw.content | b64decode | from_yaml) | combine({'staticClients': [{'id': dex_client_id, 'name': 'Argo Workflows', 'secret': k3s_day1_argo_workflow_sso_client_secret, 'redirectURIs': ['https://' + argo_workflow_hostname + '/oauth2/callback', 'https://' + argocd_hostname + '/auth/callback']}]}) }}"
+      no_log: true
+
+    - name: '把合併後的設定寫回 config.yaml（第一次真正建立 staticClients 這個區塊）'
+      ansible.builtin.copy:
+        dest: "{{ dex_home }}/config.yaml"
+        owner: "{{ dex_user }}"
+        group: "{{ dex_user }}"
+        mode: "0600"
+        content: "{{ k3s_day1_dex_config_merged | to_nice_yaml(indent=2) }}"
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '重啟 dex.service（讓新的 config.yaml 生效）'
+      ansible.builtin.command: systemctl --user restart dex.service
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ dex_user }}"
+      environment: "{{ k3s_day1_dex_env }}"
+      changed_when: true
+
     # ────────────────────────── 收尾 ──────────────────────────
     #
     # 不自刪——跟 day0/install.yml/day0/1.yml 同一個理由：這種
@@ -666,6 +939,6 @@
         msg:
           - "day1 層已部署完成（CI：argo-workflows 的 SSO 已接上既有的 Dex、argo-events 的 EventBus/EventSource 骨架已就緒；CD：argo-cd + argocd-image-updater，目前兩個環境都裝，production-only 的 installed: 條件等環境旗標設計定案後再接回，見 day1.yaml.gotmpl；monitor：kube-prometheus-stack + perses-operator，2026-12-16 起從獨立的 monitor 層併進這裡；dapr control plane）。"
           - "ExternalSecret/ConfigMap/EventBus/EventSource/Ingress 這些原本掛在 Helmfile hook 裡或完全沒有的資源，2026-12-16 起改由這支 playbook 自己的 task 建立（kubernetes.core.k8s，不再是 kubectl+shell），helmfile apply 回傳時應該已經全部 Ready/Established。"
-          - "Perses（{{ perses_hostname }}）、argo-workflows 的 Web UI（{{ argo_workflow_hostname }}）已經各自建好 Ingress，走 caddy-proxy 的 catch-all→k3s 內建 Traefik 這條路對外曝露——操作者這台 VM 的 /etc/hosts 已經由 k3s-form 寫好這兩筆，其他用戶端要自己加 hosts 項目才能連到。argo-workflows 的 SSO 這次之後仍然跑不通：Dex 的 redirectURI 還是 PLACEHOLDER，要等那邊手動改成同一個值才會通。"
-          - "Sensor/WorkflowTemplate（真正的 CI pipeline）、ArgoCD Application CR 不在這支 playbook 的範圍——那些是專案專屬設定，由 /var/projects/lg-laravel 自己的 chart 提供，接上這裡已經建好的 EventBus(default)/EventSource(forgejo-webhook) 固定名稱即可。Forgejo 的 webhook 註冊這支 playbook 已經做了（2026-12-16 起改成 instance-wide：POST /admin/hooks 建一個系統層級的 webhook，整台 Forgejo 上任何 repo 的 push 都會打進同一個 EventSource，不用每個 repo 各自註冊；只訂 push，跟參考專案既有行為一致，不含 pull_request），不是過渡期逃生口了。"
+          - "Perses（{{ perses_hostname }}）、argo-workflows 的 Web UI（{{ argo_workflow_hostname }}）、ArgoCD 的 Web UI（{{ argocd_hostname }}）已經各自建好 Ingress，走 caddy-proxy 的 catch-all→k3s 內建 Traefik 這條路對外曝露——操作者這台 VM 的 /etc/hosts 已經由 k3s-form 寫好這三筆，其他用戶端要自己加 hosts 項目才能連到。argo-workflows/ArgoCD 的 SSO 這次之後應該已經打通：兩者共用同一組 Dex client，這支 playbook 已經把 staticClients 這個區塊第一次併進 Dex 的 config.yaml（真正的 callback 網址，不是覆蓋整份檔案）、重啟了 dex.service，不需要操作者再手動編輯（見上面「幫 Dex 的 config.yaml 加上 staticClients 區塊」那幾個 task）——端到端未在真實叢集驗證過。"
+          - "Sensor/WorkflowTemplate（真正的 CI pipeline）、ArgoCD Application CR 不在這支 playbook 的範圍——那些是專案專屬設定，由 /var/projects/lg-laravel 自己的 chart 提供，接上這裡已經建好的 EventBus(default)/EventSource(forgejo-webhook) 固定名稱即可。Forgejo 的 webhook 註冊這支 playbook 已經做了（2026-12-16 起改成 instance-wide：POST /admin/hooks 建一個系統層級的 webhook，整台 Forgejo 上任何 repo 的 push 都會打進同一個 EventSource，不用每個 repo 各自註冊；只訂 push，跟參考專案既有行為一致，不含 pull_request），不是過渡期逃生口了。EventSource 同一天也從 generic webhook 型別改成 github 型別、補上 HMAC 簽章驗證（organizations 欄位填的是不影響篩選的佔位字串，不是真的限制範圍，見該 task 自己的說明）。"
           - "下一步：/srv/k3s/helmfile/ 底下的三層（network/basic/day1）都已經有包裝腳本/playbook，沒有任何一層還是裸的 helmfile 指令。"

@@ -19,7 +19,7 @@
 # stage/production 兩份檔案的 size_gb 不一樣（stage/production 給大
 # 一點），跟 data 碟同一個理由。
 
-vm_cpus: 4
+vm_cpus: 16
 vm_memory_mb: 32768
 vm_disk_system_gb: 30 # 系統碟：/、swap、/home 用 partman 的 home 配方切，不用動
 

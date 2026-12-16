@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: '3'
+
+# task rustfs:append/rustfs:backup——跟 wireguard.yaml 同一個慣例，裝在
+# VM 上給 charlie 互動操作用。
+#
+# append：動態新增一個 RustFS bucket，呼叫 day2/rustfs/append-bucket.sh
+# 互動問一個 bucket 名稱——不需要回頭改 var/rustfs.yaml、不需要重跑整個
+# VM 建置，見該腳本開頭的完整說明。
+#
+# backup：手動立刻觸發一次完整備份（不用等 rclone-backup.timer 排程
+# 時間到），直接依序跑跟 forgejo-volume-sync.service/rclone-backup.service
+# 這兩個 systemd --user unit 的 ExecStart 完全一樣的兩行指令——
+# forgejo-volume-sync.sh 用 forgejo 身份（跟 ExecStart 裡的
+# sudo -u forgejo 一致）、trigger-rustfs-backup.sh 用 root 身份執行
+# （它自己的說明明講這兩種身份都支援）。不是另外發明一套邏輯，也不是
+# 透過 systemctl --user 跨使用者觸發（跨 session 的 systemctl --user -M
+# 語法比直接呼叫這兩支腳本複雜，沒有必要）。
+
+tasks:
+  append:
+    desc: "➕ 新增一個 RustFS bucket（互動輸入名稱，不用改 var/rustfs.yaml、不用重 build）"
+    silent: true
+    interactive: true
+    deps: [":require-sudo"]
+    cmds:
+      - sudo bash /srv/scripts/day2/rustfs/append-bucket.sh
+
+  backup:
+    desc: "💾 立刻手動觸發一次 RustFS 完整備份（不用等排程時間到）"
+    silent: true
+    deps: [":require-sudo"]
+    cmds:
+      - sudo -u forgejo /srv/scripts/jobs/backups/forgejo-volume-sync.sh
+      - sudo /srv/scripts/jobs/backups/trigger-rustfs-backup.sh

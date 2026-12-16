@@ -11,6 +11,10 @@ version: '3'
 # （cluster 的 peer 是從控制端用 playbook/windows/add-peer.yml 加的，不是
 # VM 自己跑腳本加入自己），直接呼叫 join.sh 就好。
 #
+# 2026-12-16 從 wireguard/wireguard.yaml 搬平到這裡——這份檔案是這個
+# namespace 底下唯一的一份內容，不需要像 rustfs 那樣額外用資料夾包一層
+# （rustfs 也是單一檔案，同一個理由，見 Taskfile.yaml 的 includes:）。
+#
 # 這份檔案跟它要用到的 task/gum 兩個工具，都沒有實機跑過。
 
 tasks:

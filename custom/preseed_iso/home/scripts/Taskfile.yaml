@@ -2,13 +2,20 @@
 version: '3'
 
 # 這份 Taskfile 裝在 VM 上的 ~/scripts/Taskfile.yaml，是這台 VM 自己的
-# 日常操作工具（目前只有 wireguard namespace），跟這個 repo 自己根目錄
-# 的 Taskfile.yaml 是兩個完全獨立的東西，只是借用同一個慣例（namespace
-# include）——不要搞混，這份是給裝好的 VM 上的 charlie 用的，不是給
-# 控制端用的。
+# 日常操作工具（目前有 wireguard/rustfs 兩個 namespace），跟這個 repo
+# 自己根目錄的 Taskfile.yaml 是兩個完全獨立的東西，只是借用同一個慣例
+# （namespace include）——不要搞混，這份是給裝好的 VM 上的 charlie 用
+# 的，不是給控制端用的。
+#
+# 每個 namespace 都是單一檔案（不像根目錄 Taskfile.yaml 底下那些 go-task
+# 命名空間，各自還有自己的資料夾）——2026-12-16 把原本多一層資料夾包著
+# 的 wireguard/wireguard.yaml 搬平成 wireguard.yaml：這一層資料夾本來就
+# 只有一個檔案，沒有其他內容要一起收，不需要特別用資料夾包住；新加的
+# rustfs.yaml 比照辦理，不另外開 rustfs/ 資料夾。
 
 includes:
-  wireguard: ./wireguard/wireguard.yaml
+  wireguard: ./wireguard.yaml
+  rustfs: ./rustfs.yaml
 
 tasks:
   require-sudo:

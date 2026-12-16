@@ -267,13 +267,18 @@ releases:
     # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
     # hook（kubectl apply 建 EventBus(default)/EventSource(forgejo-webhook)，
     # 再加一段 bash + curl + jq，FORGEJO_REPO_PATH 有帶時向 Forgejo 註冊
-    # 一個 push webhook）——同一批搬遷、同一個理由，見上面 argo-workflows
-    # release 自己的說明。EventBus/EventSource 現在改由
-    # day1.yml 的 kubernetes.core.k8s task 建立；Forgejo
-    # webhook 註冊改用 kubernetes.core.k8s_info 讀 forgejo-admin 這個
-    # Secret + ansible.builtin.uri 發 POST，FORGEJO_REPO_PATH 沒帶一樣
-    # 跳過，完整內容（含「為什麼 Sensor 故意不在這裡建」「Forgejo 管理員
-    # 帳密為什麼不是走 OpenBao」那兩段說明）見該 playbook 自己的任務。
+    # 一個 per-repo 的 push webhook）——同一批搬遷、同一個理由，見上面
+    # argo-workflows release 自己的說明。EventBus/EventSource 現在改由
+    # day1.yml 的 kubernetes.core.k8s task 建立；Forgejo webhook 註冊
+    # 同一天稍後再定案一次（使用者原本問 org-level，後來改採
+    # instance-wide）：改用 kubernetes.core.k8s_info 讀 forgejo-admin 這個
+    # Secret + ansible.builtin.uri 呼叫 Forgejo 的 admin API
+    # （POST /admin/hooks），無條件執行、不再需要 FORGEJO_REPO_PATH——
+    # 整台 Forgejo 上任何 repo 的 push/pull_request 都會打進同一個
+    # EventSource，不分 organization，完整內容（含「為什麼 Sensor 故意
+    # 不在這裡建」「Forgejo 管理員帳密為什麼不是走 OpenBao」「為什麼是
+    # instance-wide 不是 org-level」那幾段說明）見該 playbook 自己的
+    # 任務。
 
   # ────────────────── monitor：kube-prometheus-stack + perses-operator ──────────────────
   # （2026-12-16 從獨立的 monitor.yaml 併進來，理由見本檔開頭的說明。）

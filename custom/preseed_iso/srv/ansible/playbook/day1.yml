@@ -262,28 +262,31 @@
       delegate_to: ansible_runner_host
       become: true
 
-    # ────────────── Forgejo webhook 註冊（FORGEJO_REPO_PATH 有帶才做） ──────────────
+    # ────────────── Forgejo webhook 註冊（instance-wide，無條件做） ──────────────
     #
-    # 跟原本 hook 裡的 bash 邏輯同一個條件：這個叢集不綁死某一個固定的
-    # app repo，FORGEJO_REPO_PATH（例如 "myorg/myrepo"）沒帶就跳過
-    # （純粹裝好 EventBus/EventSource，webhook 等有實際 repo 要接再手動
-    # 重跑）——這支 playbook 正常的操作者呼叫鏈
-    # （bootstrap/k3s/day1/apply.sh）刻意不傳這個變數，repo path 是專案
-    # 專屬資訊，照 control-plane/app 邊界跟著專案走，見本檔開頭說明。
-    # 這是給操作者需要手動接通某一個已存在 repo 時的逃生口，之後系統級
-    # 的 /admin/hooks 單一 webhook 設計（見 CLAUDE.md day1 段）定案前的
-    # 過渡做法。Unverified：lookup('env', ...) 讀的是這支 playbook 執行
-    # 當下 ansible-navigator 進程自己的環境變數，EE 容器是否真的會從
-    # 呼叫端的 shell 繼承這個變數沒有實測過。
-    - name: '讀 FORGEJO_REPO_PATH（沒帶就跳過整個 webhook 註冊）'
-      ansible.builtin.set_fact:
-        k3s_day1_forgejo_repo_path: "{{ lookup('env', 'FORGEJO_REPO_PATH') }}"
-
-    - name: '沒帶 FORGEJO_REPO_PATH 就提示略過'
-      ansible.builtin.debug:
-        msg: 'FORGEJO_REPO_PATH 未設定，略過 Forgejo webhook 註冊（EventBus/EventSource 已就緒）'
-      when: k3s_day1_forgejo_repo_path == ''
-
+    # 2026-12-16 使用者定案：原本這裡是「FORGEJO_REPO_PATH 有帶才做」的
+    # per-repo 逃生口——使用者後來決定改採 CLAUDE.md day1 段早先記錄的
+    # instance-wide 設計：用 Forgejo 的管理員 API `POST /admin/hooks`
+    # 註冊**一個**系統層級的 webhook，之後整台 Forgejo 上任何 repo（不分
+    # organization、不分使用者）發生 push/pull_request 都會打進同一個
+    # argo-events EventSource——不用每個 repo 各自註冊一次，也不用先建
+    # 任何 organization。真正要篩「這個事件跟我的 pipeline 有沒有關係」
+    # 是下游 Sensor 的事（看 payload 的 repository.full_name 比對，見
+    # CLAUDE.md day1 段的說明），這一層只負責「轉發」，不負責「篩選」，
+    # 跟 control-plane/app 的既有邊界一致——所以不再需要 FORGEJO_REPO_PATH
+    # 這種專案專屬資訊，整段改成無條件執行。
+    #
+    # events 訂 [push, pull_request]——pull_request 這個事件本身在
+    # Forgejo/Gitea 包含 opened/synchronize/merged/closed 等多種
+    # action，一樣是下游 Sensor 自己看 payload 的 action 欄位判斷是不是
+    # 「真的合併了」，這裡不篩。
+    #
+    # 冪等靠先 GET 既有的 admin hooks 列表、比對 config.url 是否已經
+    # 存在，存在就跳過 POST——不是靠這支 playbook 自己的檔案存不存在
+    # 當標記，跟這個專案一路以來「服務本身的狀態才是 ground truth」的
+    # 慣例一致。Unverified：`POST /admin/hooks`/`GET /admin/hooks` 這兩個
+    # 端點的確切回應格式沒有在真正的 Forgejo 上測過，是比對官方 API
+    # 文件推出來的。
     - name: '讀 forgejo-admin 這個 Secret（Forgejo 的管理員帳密——不是走 OpenBao，跟 harbor/local-robot、dex/argo-workflow 不同：forgejo_admin_password 目前只存在 VM 建置時的 custom/.env，沒有對應的 encode.sh 路徑，一樣是手動建的 Secret：kubectl create secret generic forgejo-admin --from-literal=username=<...> --from-literal=password=<...> -n argo-events）'
       kubernetes.core.k8s_info:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
@@ -294,14 +297,11 @@
       register: k3s_day1_forgejo_admin_secret
       delegate_to: ansible_runner_host
       become: true
-      when: k3s_day1_forgejo_repo_path != ''
 
     - name: '讀不到 forgejo-admin 這個 Secret 就提示略過'
       ansible.builtin.debug:
-        msg: '讀不到 forgejo-admin 這個 Secret，略過 webhook 註冊（見上面一個 task 的手動建立說明）'
-      when:
-        - k3s_day1_forgejo_repo_path != ''
-        - k3s_day1_forgejo_admin_secret.resources | default([]) | length == 0
+        msg: '讀不到 forgejo-admin 這個 Secret，略過 instance-wide webhook 註冊（見上面一個 task 的手動建立說明）'
+      when: k3s_day1_forgejo_admin_secret.resources | default([]) | length == 0
 
     - name: '讀 tld（environments/default.yaml，Forgejo API URL 要用，不在這裡另外維護一份重複的字面值）'
       ansible.builtin.slurp:
@@ -309,16 +309,35 @@
       register: k3s_day1_default_env_file
       delegate_to: ansible_runner_host
       become: true
-      when:
-        - k3s_day1_forgejo_repo_path != ''
-        - k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
+      when: k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
 
-    - name: '向 Forgejo 註冊 push webhook（type: gitea，接 argo-events 的 forgejo-webhook EventSource；失敗不影響其他步驟，跟原本 hook 裡的非致命處理一致）'
+    - name: '解析 Forgejo admin API 的基底 URL/帳密'
+      ansible.builtin.set_fact:
+        k3s_day1_forgejo_api: "https://forgejo.{{ (k3s_day1_default_env_file.content | b64decode | from_yaml).tld }}/api/v1"
+        k3s_day1_forgejo_admin_user: "{{ k3s_day1_forgejo_admin_secret.resources[0].data.username | b64decode }}"
+        k3s_day1_forgejo_admin_pass: "{{ k3s_day1_forgejo_admin_secret.resources[0].data.password | b64decode }}"
+      no_log: true
+      when: k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
+
+    - name: '查既有的 instance-wide webhook 清單（冪等判斷用，避免重跑時疊加重複的 hook）'
       ansible.builtin.uri:
-        url: "https://forgejo.{{ (k3s_day1_default_env_file.content | b64decode | from_yaml).tld }}/api/v1/repos/{{ k3s_day1_forgejo_repo_path }}/hooks"
+        url: "{{ k3s_day1_forgejo_api }}/admin/hooks"
+        method: GET
+        user: "{{ k3s_day1_forgejo_admin_user }}"
+        password: "{{ k3s_day1_forgejo_admin_pass }}"
+        force_basic_auth: true
+        status_code: [200]
+      register: k3s_day1_forgejo_existing_hooks
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
+
+    - name: '建立 instance-wide webhook（type: gitea，接 argo-events 的 forgejo-webhook EventSource；config.url 已存在就跳過，不重複建立）'
+      ansible.builtin.uri:
+        url: "{{ k3s_day1_forgejo_api }}/admin/hooks"
         method: POST
-        user: "{{ k3s_day1_forgejo_admin_secret.resources[0].data.username | b64decode }}"
-        password: "{{ k3s_day1_forgejo_admin_secret.resources[0].data.password | b64decode }}"
+        user: "{{ k3s_day1_forgejo_admin_user }}"
+        password: "{{ k3s_day1_forgejo_admin_pass }}"
         force_basic_auth: true
         body_format: json
         body:
@@ -326,7 +345,7 @@
           config:
             url: "http://forgejo-webhook-eventsource-svc.argo-events.svc.cluster.local:12000/forgejo"
             content_type: json
-          events: [push]
+          events: [push, pull_request]
           active: true
         status_code: [201]
       delegate_to: ansible_runner_host
@@ -334,18 +353,18 @@
       failed_when: false
       no_log: true
       when:
-        - k3s_day1_forgejo_repo_path != ''
         - k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
+        - "'http://forgejo-webhook-eventsource-svc.argo-events.svc.cluster.local:12000/forgejo' not in (k3s_day1_forgejo_existing_hooks.json | default([]) | map(attribute='config') | map(attribute='url', default='') | list)"
 
-    - name: '印出 Forgejo webhook 註冊結果'
+    - name: '印出 Forgejo instance-wide webhook 註冊結果'
       ansible.builtin.debug:
         msg: >-
-          {{ '✅ Forgejo webhook 已建立（' ~ k3s_day1_forgejo_repo_path ~ '）'
+          {{ '✅ instance-wide webhook 已建立'
              if (k3s_day1_forgejo_webhook_result.status | default(0)) == 201
-             else '⚠️  建立 Forgejo webhook 失敗（HTTP ' ~ (k3s_day1_forgejo_webhook_result.status | default('unknown')) ~ '），不影響其他步驟' }}
-      when:
-        - k3s_day1_forgejo_repo_path != ''
-        - k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
+             else ('ℹ️  instance-wide webhook 已經存在，跳過'
+                   if k3s_day1_forgejo_webhook_result.skipped | default(false)
+                   else '⚠️  建立 instance-wide webhook 失敗（HTTP ' ~ (k3s_day1_forgejo_webhook_result.status | default('unknown')) ~ '），不影響其他步驟') }}
+      when: k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
 
     # ────────────────── argocd-image-updater 的 hook 內容：自動建立 ──────────────────
     #
@@ -605,5 +624,5 @@
           - "day1 層已部署完成（CI：argo-workflows 的 SSO 已接上既有的 Dex、argo-events 的 EventBus/EventSource 骨架已就緒；CD：argo-cd + argocd-image-updater，目前兩個環境都裝，production-only 的 installed: 條件等環境旗標設計定案後再接回，見 day1.yaml.gotmpl；monitor：kube-prometheus-stack + perses-operator，2026-12-16 起從獨立的 monitor 層併進這裡；dapr control plane）。"
           - "ExternalSecret/ConfigMap/EventBus/EventSource/Ingress 這些原本掛在 Helmfile hook 裡或完全沒有的資源，2026-12-16 起改由這支 playbook 自己的 task 建立（kubernetes.core.k8s，不再是 kubectl+shell），helmfile apply 回傳時應該已經全部 Ready/Established。"
           - "Perses（{{ perses_hostname }}）、argo-workflows 的 Web UI（{{ argo_workflow_hostname }}）已經各自建好 Ingress，走 caddy-proxy 的 catch-all→k3s 內建 Traefik 這條路對外曝露——操作者這台 VM 的 /etc/hosts 已經由 k3s-form 寫好這兩筆，其他用戶端要自己加 hosts 項目才能連到。argo-workflows 的 SSO 這次之後仍然跑不通：Dex 的 redirectURI 還是 PLACEHOLDER，要等那邊手動改成同一個值才會通。"
-          - "Sensor/WorkflowTemplate（真正的 CI pipeline）、Forgejo webhook 的系統級註冊、ArgoCD Application CR 不在這支 playbook 的範圍——那些是專案專屬設定，由 /var/projects/lg-laravel 自己的 chart 提供，接上這裡已經建好的 EventBus(default)/EventSource(forgejo-webhook) 固定名稱即可；FORGEJO_REPO_PATH 有帶時這支 playbook 會順手註冊一個 repo 的 webhook，是過渡期的逃生口，不是常態。"
+          - "Sensor/WorkflowTemplate（真正的 CI pipeline）、ArgoCD Application CR 不在這支 playbook 的範圍——那些是專案專屬設定，由 /var/projects/lg-laravel 自己的 chart 提供，接上這裡已經建好的 EventBus(default)/EventSource(forgejo-webhook) 固定名稱即可。Forgejo 的 webhook 註冊這支 playbook 已經做了（2026-12-16 起改成 instance-wide：POST /admin/hooks 建一個系統層級的 webhook，整台 Forgejo 上任何 repo 的 push/pull_request 都會打進同一個 EventSource，不用每個 repo 各自註冊），不是過渡期逃生口了。"
           - "下一步：/srv/k3s/helmfile/ 底下的三層（network/basic/day1）都已經有包裝腳本/playbook，沒有任何一層還是裸的 helmfile 指令。"

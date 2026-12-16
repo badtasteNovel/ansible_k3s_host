@@ -143,6 +143,90 @@
     # day1.yaml.gotmpl 開頭的說明。deploy_environment 是從
     # /srv/ansible/var/k3s.yaml（上面 vars_files 已經載入）讀到的字面值
     # （range/stage/production 三選一），不是這支 playbook 自己決定的。
+    # ────────────── dapr/kube-prometheus-stack 第一次安裝的 CRD 雞生蛋問題 ──────────────
+    #
+    # 2026-12-16 real bug（真機跑 day1.sh 撞到）：dapr、kube-prometheus-stack
+    # 這兩個 release 都把「自己的 CRD」跟「那些 CRD 的 CR 實例」包在同一個
+    # release 裡（dapr 的 Configuration CR 用自己的 dapr.io/v1alpha1；
+    # kube-prometheus-stack 的 Alertmanager/Prometheus/PrometheusRule CR
+    # 用自己的 monitoring.coreos.com/v1）——在叢集上第一次裝的時候，
+    # 下面那個 helmfile apply 用的 helm-diff 要先把整份 manifest render
+    # 出來算 diff，這一步會去驗證 CR 對應的 CRD 在叢集裡存不存在；這時候
+    # CRD 當然還不存在（這次安裝本身就是要裝它），render 直接噴
+    # "no matches for kind ... ensure CRDs are installed first"。跟
+    # basic.yaml.gotmpl 的 plugin-barman-cloud/cert-manager 那個雞生蛋
+    # 問題不是同一種：那邊是「release A 需要 release B 的 CRD」，這裡是
+    # release 自己需要自己的 CRD，basic 層的 wave: prereq/rest 兩階段
+    # 寫法對這裡沒用——不管哪一波跑，CRD 在這個 release 自己完成安裝之前
+    # 都不存在。之前沒撞過這個問題，是因為 dapr/kube-prometheus-stack
+    # 原本不是透過 helmfile 裝的（参考 lg-laravel 那邊也不是）。
+    #
+    # 解法：第一次（CRD 真的還不存在時）繞過 helm-diff，直接用
+    # kubernetes.core.helm（=helm upgrade --install，這個專案既有的
+    # k8s 操作慣例，不手刻 helm+shell）用預設值裝一次——helm 自己的
+    # install 流程會先把 chart `crds/` 資料夾裡的 CRD 裝好，才 render
+    # 其餘樣板，不像 helm-diff 那樣要求 CRD 在 render 前就已經存在，所以
+    # 這條路線不會卡住。裝完這一次只是讓 CRD 落地，用的是預設值，不是這次
+    # 真正想要的設定——下面緊接著的 helmfile apply 會用真正的 values
+    # 把這兩個 release upgrade 成最終想要的狀態，helm upgrade --install
+    # 本身就是收斂語意，不會留下這次用預設值裝出來的多餘東西。
+    #
+    # 用 CRD 存不存在當判斷（不是「release 存不存在」）：之後重跑這支
+    # playbook，CRD 已經留在叢集裡，這整段直接跳過，不會每次都重新拿預設值
+    # 蓋一次已經設定好的 release，維持跟專案其他地方一致的「沒有變動就
+    # 跳過」冪等慣例。
+    - name: '確認 dapr/kube-prometheus-stack 自己的 CRD 是否已經存在'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        name: "{{ item.self_crd }}"
+      register: k3s_day1_self_crd_bootstrap_check
+      loop: "{{ k3s_day1_self_crd_bootstrap_releases }}"
+      loop_control:
+        label: "{{ item.name }}"
+      vars:
+        # chart_ref 不帶 repo 別名前綴（不是 "dapr/dapr"）——
+        # kubernetes.core.helm 搭配 chart_repo_url 時，底層是
+        # `helm show chart --repo <url> <chart_ref>`，chart_ref 這裡只
+        # 認單純的 chart 名稱，帶 repo/ 前綴反而會讓 helm 去該 repo 底下
+        # 找一個不存在的 "dapr/dapr" chart（real bug，2026-12-16 撞到，
+        # helm 回報 "chart ... not found"）——`repo/chart` 這種別名寫法
+        # 只有在真的先用 helm_repository 模組/`helm repo add` 註冊過
+        # 別名、沒有額外帶 chart_repo_url 的情況下才成立。
+        k3s_day1_self_crd_bootstrap_releases:
+          - name: dapr
+            chart_ref: dapr
+            chart_repo_url: "https://dapr.github.io/helm-charts/"
+            chart_version: "1.18.2"
+            namespace: dapr-system
+            self_crd: configurations.dapr.io
+          - name: kube-prometheus-stack
+            chart_ref: kube-prometheus-stack
+            chart_repo_url: "https://prometheus-community.github.io/helm-charts"
+            chart_version: "96.2.2"
+            namespace: monitor
+            self_crd: prometheuses.monitoring.coreos.com
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '只有第一次（CRD 還不存在）才用 kubernetes.core.helm 空值裝一次，純粹讓 CRD 落地'
+      kubernetes.core.helm:
+        name: "{{ item.item.name }}"
+        chart_ref: "{{ item.item.chart_ref }}"
+        chart_repo_url: "{{ item.item.chart_repo_url }}"
+        chart_version: "{{ item.item.chart_version }}"
+        release_namespace: "{{ item.item.namespace }}"
+        create_namespace: true
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        wait: true
+      loop: "{{ k3s_day1_self_crd_bootstrap_check.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: (item.resources | default([])) | length == 0
+      delegate_to: ansible_runner_host
+      become: true
+
     - name: '部署 day1 層（helmfile -f /srv/k3s/helmfile/day1.yaml.gotmpl -e <stage|production> --concurrency 1 apply，冪等——沒有變動時 helm-diff 判斷沒有要做的事，直接跳過）'
       ansible.builtin.command: >-
         helmfile -f /srv/k3s/helmfile/day1.yaml.gotmpl -e {{ k3s_helmfile_environment }}

@@ -268,18 +268,25 @@
     # per-repo 逃生口——使用者後來決定改採 CLAUDE.md day1 段早先記錄的
     # instance-wide 設計：用 Forgejo 的管理員 API `POST /admin/hooks`
     # 註冊**一個**系統層級的 webhook，之後整台 Forgejo 上任何 repo（不分
-    # organization、不分使用者）發生 push/pull_request 都會打進同一個
-    # argo-events EventSource——不用每個 repo 各自註冊一次，也不用先建
-    # 任何 organization。真正要篩「這個事件跟我的 pipeline 有沒有關係」
-    # 是下游 Sensor 的事（看 payload 的 repository.full_name 比對，見
+    # organization、不分使用者）發生 push 都會打進同一個 argo-events
+    # EventSource——不用每個 repo 各自註冊一次，也不用先建任何
+    # organization。真正要篩「這個事件跟我的 pipeline 有沒有關係」是
+    # 下游 Sensor 的事（看 payload 的 repository.full_name 比對，見
     # CLAUDE.md day1 段的說明），這一層只負責「轉發」，不負責「篩選」，
     # 跟 control-plane/app 的既有邊界一致——所以不再需要 FORGEJO_REPO_PATH
     # 這種專案專屬資訊，整段改成無條件執行。
     #
-    # events 訂 [push, pull_request]——pull_request 這個事件本身在
-    # Forgejo/Gitea 包含 opened/synchronize/merged/closed 等多種
-    # action，一樣是下游 Sensor 自己看 payload 的 action 欄位判斷是不是
-    # 「真的合併了」，這裡不篩。
+    # events 只訂 [push]，不加 pull_request——2026-12-16 查過參考專案
+    # /var/projects/lg-laravel 的真實設計才改的：它的 EventSource
+    # （github 型別，吃 argo-events 內建的 HMAC 簽章驗證）、向 Forgejo
+    # 註冊 webhook 那段（bootstrap-infra.yaml）、Sensor 的過濾條件
+    # （只認 body.head_commit.message，這個欄位只存在於 push payload，
+    # 目的是擋 argocd-image-updater 自己 commit 造成的無限迴圈）三處
+    # 完全一致,全部只處理 push,PR 開啟/更新/合併從來沒有進過這條 CI
+    # 系統。一開始曾經多訂 pull_request（想法是讓 PR 也能先跑一次驗證），
+    # 但那是比參考專案既有行為更寬的範圍,不是照抄——使用者確認後決定
+    # 維持跟參考專案一致,只留 push,之後如果真的要讓 PR 觸發驗證,需要
+    # 另外決定要訂閱哪個 action、Sensor 要怎麼過濾,不是現在這次的範圍。
     #
     # 冪等靠先 GET 既有的 admin hooks 列表、比對 config.url 是否已經
     # 存在，存在就跳過 POST——不是靠這支 playbook 自己的檔案存不存在
@@ -345,7 +352,7 @@
           config:
             url: "http://forgejo-webhook-eventsource-svc.argo-events.svc.cluster.local:12000/forgejo"
             content_type: json
-          events: [push, pull_request]
+          events: [push]
           active: true
         status_code: [201]
       delegate_to: ansible_runner_host
@@ -624,5 +631,5 @@
           - "day1 層已部署完成（CI：argo-workflows 的 SSO 已接上既有的 Dex、argo-events 的 EventBus/EventSource 骨架已就緒；CD：argo-cd + argocd-image-updater，目前兩個環境都裝，production-only 的 installed: 條件等環境旗標設計定案後再接回，見 day1.yaml.gotmpl；monitor：kube-prometheus-stack + perses-operator，2026-12-16 起從獨立的 monitor 層併進這裡；dapr control plane）。"
           - "ExternalSecret/ConfigMap/EventBus/EventSource/Ingress 這些原本掛在 Helmfile hook 裡或完全沒有的資源，2026-12-16 起改由這支 playbook 自己的 task 建立（kubernetes.core.k8s，不再是 kubectl+shell），helmfile apply 回傳時應該已經全部 Ready/Established。"
           - "Perses（{{ perses_hostname }}）、argo-workflows 的 Web UI（{{ argo_workflow_hostname }}）已經各自建好 Ingress，走 caddy-proxy 的 catch-all→k3s 內建 Traefik 這條路對外曝露——操作者這台 VM 的 /etc/hosts 已經由 k3s-form 寫好這兩筆，其他用戶端要自己加 hosts 項目才能連到。argo-workflows 的 SSO 這次之後仍然跑不通：Dex 的 redirectURI 還是 PLACEHOLDER，要等那邊手動改成同一個值才會通。"
-          - "Sensor/WorkflowTemplate（真正的 CI pipeline）、ArgoCD Application CR 不在這支 playbook 的範圍——那些是專案專屬設定，由 /var/projects/lg-laravel 自己的 chart 提供，接上這裡已經建好的 EventBus(default)/EventSource(forgejo-webhook) 固定名稱即可。Forgejo 的 webhook 註冊這支 playbook 已經做了（2026-12-16 起改成 instance-wide：POST /admin/hooks 建一個系統層級的 webhook，整台 Forgejo 上任何 repo 的 push/pull_request 都會打進同一個 EventSource，不用每個 repo 各自註冊），不是過渡期逃生口了。"
+          - "Sensor/WorkflowTemplate（真正的 CI pipeline）、ArgoCD Application CR 不在這支 playbook 的範圍——那些是專案專屬設定，由 /var/projects/lg-laravel 自己的 chart 提供，接上這裡已經建好的 EventBus(default)/EventSource(forgejo-webhook) 固定名稱即可。Forgejo 的 webhook 註冊這支 playbook 已經做了（2026-12-16 起改成 instance-wide：POST /admin/hooks 建一個系統層級的 webhook，整台 Forgejo 上任何 repo 的 push 都會打進同一個 EventSource，不用每個 repo 各自註冊；只訂 push，跟參考專案既有行為一致，不含 pull_request），不是過渡期逃生口了。"
           - "下一步：/srv/k3s/helmfile/ 底下的三層（network/basic/day1）都已經有包裝腳本/playbook，沒有任何一層還是裸的 helmfile 指令。"

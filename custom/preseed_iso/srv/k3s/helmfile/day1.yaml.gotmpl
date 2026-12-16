@@ -274,7 +274,7 @@ releases:
     # instance-wide）：改用 kubernetes.core.k8s_info 讀 forgejo-admin 這個
     # Secret + ansible.builtin.uri 呼叫 Forgejo 的 admin API
     # （POST /admin/hooks），無條件執行、不再需要 FORGEJO_REPO_PATH——
-    # 整台 Forgejo 上任何 repo 的 push/pull_request 都會打進同一個
+    # 整台 Forgejo 上任何 repo 的 push 都會打進同一個
     # EventSource，不分 organization，完整內容（含「為什麼 Sensor 故意
     # 不在這裡建」「Forgejo 管理員帳密為什麼不是走 OpenBao」「為什麼是
     # instance-wide 不是 org-level」那幾段說明）見該 playbook 自己的

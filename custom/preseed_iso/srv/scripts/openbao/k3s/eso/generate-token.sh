@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # 核發/讀回一把給 ESO ClusterSecretStore 用的 OpenBao token——
-# k3s-basic-install.yml 的 rest wave 在跑 eso release 之前呼叫這支，把
+# day0/1.yml 的 rest wave 在跑 eso release 之前呼叫這支，把
 # 輸出的 token 寫進 external-secrets namespace 底下的 openbao-k3s-token
 # Secret（見該 playbook 自己的說明）。
 #

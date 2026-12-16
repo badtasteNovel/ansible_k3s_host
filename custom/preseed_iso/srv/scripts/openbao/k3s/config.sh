@@ -1,5 +1,5 @@
 # k3s cluster token 在 OpenBao KV 裡的固定路徑——generate-token.sh/
-# rotate-token.sh/show-token.sh 三支共用的唯一定義，k3s-install.yml 透過
+# rotate-token.sh/show-token.sh 三支共用的唯一定義，day0/install.yml 透過
 # generate-token.sh 間接使用同一個值，不自己寫字面值。這個路徑要是改了，
 # 只改這裡一個地方（decode/openbao.sh 互動選單的 k3s 分類是另一份人用的
 # 寫死清單，見該檔案自己的說明）。

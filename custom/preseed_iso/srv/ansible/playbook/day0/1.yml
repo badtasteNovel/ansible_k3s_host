@@ -1,0 +1,377 @@
+---
+
+- name: '部署 k3s basic 層（kyverno/cnpg/plugin-barman-cloud/cert-manager/reloader/eso——/srv/k3s/helmfile/basic.yaml.gotmpl），操作者在 day0/install.yml 之後手動跑'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  # wireguard_cluster_vm_address 由 config.sh 的 run_navigator() 對每一支
+  # playbook 無條件用 --extra-vars 現場查、蓋進來，見 day0/install.yml
+  # 開頭同一段說明、wg_gateway_ip() 自己的完整說明——這裡不用再現場查一次。
+
+  vars_files:
+    - /srv/ansible/var/k3s.yaml
+    # 2026-12-15 補上——eso release 的 ClusterSecretStore 原本直接打
+    # wg_cluster_vm_address 這個裸 IP 連 OpenBao，改成用
+    # openbao_service_alias（走 node-local-dns 的 hosts plugin 解析成同一
+    # 個位址），理由見 service-aliases.yaml 開頭同一天的說明：k3s 側連線
+    # 要帶 SNI，Caddy 的 on_demand 才簽得出吻合的憑證，裸 IP 連線沒有 SNI
+    # 這條路。跟 day0/install.yml 掛這份檔案是同一個理由。
+    - /srv/ansible/var/global/service-aliases.yaml
+
+  tasks:
+    # ────────────────────────── 前提：k3s 已經活著 ──────────────────────────
+    #
+    # 跟 day0/install.sh 的冪等判斷同一個 ground truth（直接問 k3s API），
+    # 只是方向相反：那邊是「活著就跳過」，這邊是「沒活著就擋下」。
+    - name: '確認 k3s 已經在運行'
+      ansible.builtin.command: kubectl --kubeconfig={{ k3s_config_dir }}/k3s.yaml get nodes
+      delegate_to: ansible_runner_host
+      become: true
+      register: k3s_basic_nodes_check
+      changed_when: false
+      failed_when: false
+
+    - name: 'k3s 沒在運行就擋下來'
+      ansible.builtin.fail:
+        msg: 'k3s 還沒在運行——先跑 ~/bootstrap/k3s/day0/install.sh'
+      when: k3s_basic_nodes_check.rc != 0
+
+    # ────────────────────────── wave: prereq（cnpg + cert-manager） ──────────────────────────
+    #
+    # 2026-12-15 real bug（真機跑 day0/1.sh 撞到，完整分析見
+    # basic.yaml.gotmpl 裡 plugin-barman-cloud release 自己的說明）：
+    # helmfile apply 對一次 invocation 裡所有選中的 release 跑 helm-diff
+    # 預覽，這個 diff 階段不等 needs 的依賴圖——plugin-barman-cloud 的
+    # chart 直接內嵌 cert-manager 的 Certificate/Issuer CR，它是第一次
+    # 安裝，diff 階段照樣會嘗試 render，此時 CRD 根本還沒進 cluster，直接
+    # 噴 "no matches for kind Certificate in version cert-manager.io/v1"
+    # ——不管 needs 寫得多對都沒用，因為連需要排序的 sync 階段都還沒輪到。
+    # needs 本身還是照實宣告在 basic.yaml.gotmpl 裡（自我文件，記錄真正
+    # 的依賴關係），但真正的排序責任在這支 playbook：用 --selector
+    # wave=prereq 先對這份檔案跑一次完全獨立的 invocation，這次只有
+    # cnpg/cert-manager 兩個互不相依的 release（都標了 labels.wave:
+    # prereq），不會有任何跨 release 的 diff/CRD 問題；cert-manager 自己
+    # 的 postsync hook 會等 CRD Established 才真正返回，這個 task 完成時
+    # CRD 保證已經可用。
+    #
+    # 2026-12-16：原本這裡兩波 invocation 都要帶
+    # --state-values-set openbao_service_alias=...（eso release 的
+    # ClusterSecretStore hook 要吃這個值）——現在 basic.yaml.gotmpl 已經
+    # 不再有任何 hooks/.Values 引用（kyverno/eso 的 kubectl apply 邏輯
+    # 全部搬進這支 playbook，見下面對應的 task），這兩個
+    # --state-values-set 也跟著拿掉。openbao_service_alias 這個事實來源
+    # 沒有變，還是上面 vars_files 掛的 service-aliases.yaml，只是消費者
+    # 從「helmfile 的 .Values」換成「下面這支 playbook 自己的 ansible
+    # 變數」。
+    # --concurrency 1（兩波 invocation 都帶）——2026-12-16 real bug 的
+    # 對症修法：helmfile 預設**平行**裝一次 invocation 裡所有選中的
+    # release，wave: rest 那波是 kyverno + reloader + external-secrets +
+    # plugin-barman-cloud 四個同時裝，kyverno 跟 eso 各自帶幾十個數百 KB
+    # 的 CRD，46 個 CRD 在同一個 13 秒窗口灌進 apiserver——這台 2GB RAM
+    # 的 range VM（當時 swap 用到 98%）的 CRD controller/OpenAPI 聚合
+    # 直接堵死，真機量到一批 CRD 卡了 11 分鐘才 Established，
+    # external-secrets controller 等不到自己的 CRD 崩了 12 次、helm
+    # --wait 超時、整波 apply 失敗。循序安裝讓每個 release 的 CRD 在
+    # 下一個 release 開始前就註冊完，洪峰直接消失；代價是安裝總時長
+    # 變成各 release 相加，對這種一次性 bootstrap 完全可接受。prereq
+    # 那波只有兩個 release，照帶保持一致（也避免 cnpg + cert-manager
+    # 在小 VM 上互搶）。
+    - name: 'basic 層 wave: prereq（helmfile --selector wave=prereq apply——cnpg + cert-manager，彼此不互相依賴，但 rest 那一波的 plugin-barman-cloud 需要 cert-manager 的 CRD 先存在）'
+      tags: [prereq]
+      ansible.builtin.command: >-
+        helmfile -f /srv/k3s/helmfile/basic.yaml.gotmpl -e {{ k3s_helmfile_environment }}
+        --selector wave=prereq
+        --concurrency 1
+        apply
+      environment:
+        KUBECONFIG: "{{ k3s_config_dir }}/k3s.yaml"
+        HELM_PLUGINS: /usr/local/share/helm/plugins
+      delegate_to: ansible_runner_host
+      become: true
+      changed_when: true
+
+    # 2026-12-16 從 cert-manager release 自己的 postsync hook（原本是
+    # 一句 `kubectl wait --for=condition=Established`）搬過來——理由見
+    # basic.yaml.gotmpl 該 release 自己的說明：helmfile hook 裡塞
+    # kubectl 指令，在這個專案已經有 playbook 的前提下是相對不理想的
+    # 實作。改用 kubernetes.core.k8s_info + until/retries，跟
+    # day0/install.yml 裡 coredns rollout 那段等待同一個既有寫法——不是
+    # 發明新模式。helm 的 --wait（上面 wait: true）只保證 cert-manager
+    # 自己的 Deployment 健康，不保證它裝的 CRD 已經能被*其他 release*的
+    # render 階段解析——plugin-barman-cloud 就是真的撞過這個 race 的
+    # 例子，見該 release 自己的說明，所以這個 task 要排在 wave: rest
+    # 那波開始之前。
+    - name: '等待 cert-manager 的 CRD 進入 Established'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        name: "{{ item }}"
+      register: k3s_basic_cert_manager_crd
+      until: >-
+        k3s_basic_cert_manager_crd.resources[0].status.conditions
+        | selectattr('type', 'equalto', 'Established')
+        | selectattr('status', 'equalto', 'True')
+        | list | length > 0
+      retries: 12
+      delay: 5
+      loop:
+        - certificates.cert-manager.io
+        - issuers.cert-manager.io
+        - clusterissuers.cert-manager.io
+      loop_control:
+        label: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [prereq]
+      changed_when: false
+
+    # ────────────────────────── eso 要用的兩個 Secret：自動建立 ──────────────────────────
+    #
+    # 2026-12-15 使用者要求：盡量不要有手動的部分。原本的設計是操作者
+    # 手動 kubectl create 兩個 Secret（openbao-k3s-token、
+    # caddy-local-ca），這兩個 Secret 的用途見下面建立 ClusterSecretStore
+    # 那個 task 自己的說明——現在這支 playbook 自己把兩者都建好。
+    #
+    # openbao-k3s-token：ESO 的 ClusterSecretStore 用來對 OpenBao API
+    # 認證的 Vault token。不能借用 decode/openbao-cli.sh（那支用
+    # root_token 做*一次性*讀取，呼叫者是這支 playbook 自己，不是常駐在
+    # k3s 裡面的 ESO pod——ESO 要的是一張自己能長期拿去認證的 token，兩者
+    # 服務的角色不同），也不能借用 show-ci-token.sh（那支核發的
+    # k3s-ci-reader policy 範圍寫死只能讀 secret/harbor/local-robot，是
+    # 給 k3s 端 CI 讀 Harbor 憑證用的，ESO 要的是通用橋接，範圍不對）。
+    # 新增的 srv/scripts/openbao/k3s/eso/generate-token.sh 是這個用途
+    # 專屬的腳本：核發/讀回掛著 k3s-eso-reader policy（唯讀整個 secret/
+    # 樹）的 token，冪等（KV 裡已經有值就沿用，不重新核發），完整理由見
+    # 該腳本跟同目錄 config.sh 自己的說明。
+    - name: '向 OpenBao 要 ESO 專用的 token（k3s-eso-reader policy，第一次呼叫才會現場核發，之後重跑一律讀回同一個值）'
+      tags: [rest]
+      # 2026-12-15 real bug：k3s/eso/ 是這次對話才新增的路徑，debian.yml
+      # 整批複製 srv/ 時用 mode: "0700" 強制蓋過，完整 build 沒事；但
+      # `task range:sync`（playbook/wsl/sync-range.yml 的
+      # ansible.builtin.copy，沒有顯式 mode/owner 參數）對「目的地已經
+      # 存在」的檔案才會保留既有擁有者/權限（decode/、encode/ 底下那些
+      # 既有腳本原本就被 openbao-install.yml 的 postinst chown 成
+      # openbao:openbao 0700，sync 只更新內容不動這兩樣），全新路徑則是
+      # 現場建立、套用預設值——root:root + 遠端系統的預設 umask，沒有 x
+      # bit。直接執行（sudo -u openbao /path/to/script.sh）一定會撞
+      # kernel exec() 檢查 x bit 這一關，range:sync 出來的全新檔案過不了。
+      #
+      # 改成 `bash <path>`——bash 本身被 exec（它自己一定可執行），路徑
+      # 只是給它讀取的參數，走的是一般檔案讀取權限，完全不看 x bit。這個
+      # 寫法在兩種部署路徑下都成立，比直接執行更穩：完整 build 後
+      # openbao 是擁有者，擁有者一定能讀；range:sync 全新路徑的 fallback
+      # 狀態（root:root 644）「其他人」也有讀取權限，一樣讀得到。不動
+      # encode/openbao.sh 等既有腳本的呼叫方式（那些已經在 VM 上存在過、
+      # 擁有者權限一直是對的，沒有這個問題，維持既有的直接執行慣例）。
+      ansible.builtin.command: sudo -u openbao bash /srv/scripts/openbao/k3s/eso/generate-token.sh
+      delegate_to: ansible_runner_host
+      register: k3s_eso_token_secret
+      changed_when: false
+      no_log: false  # TODO: 測完改回 true，跟 day0/install.yml 的 cluster_token 那兩個 task 同一個待遇
+
+    - name: '解析 ESO token'
+      ansible.builtin.set_fact:
+        k3s_eso_token: "{{ (k3s_eso_token_secret.stdout | from_json).token }}"
+      tags: [rest]
+      no_log: true
+
+    # caddy-local-ca：caddy-proxy 自己的本地 CA——不是 OpenBao 管的
+    # secret，是 VM 上現成的檔案（/srv/caddy/data/pki/authorities/
+    # local/root.crt，caddy 自己用 tls internal 第一次處理 site 時現場
+    # 生成的，見 LOCAL_HARBOR_CA_PATH 在 config.sh 裡的完整說明——同一張
+    # CA，這裡只是另一個消費者）。這支 playbook 本來就
+    # delegate_to: ansible_runner_host（在 VM 上執行），直接讀檔案即可，
+    # 不需要、也不該繞路透過 OpenBao。
+    - name: '讀 caddy-proxy 的本地 CA（root.crt）'
+      ansible.builtin.slurp:
+        src: /srv/caddy/data/pki/authorities/local/root.crt
+      register: caddy_local_ca_file
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
+    - name: '建立 external-secrets namespace（eso release 自己的 createNamespace 要等 helmfile 跑到那一層才會建——這裡提早建好，讓下面兩個 Secret 能在 helmfile apply 之前就先放進去）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: v1
+        kind: Namespace
+        name: external-secrets
+        state: present
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
+    - name: '建立 openbao-k3s-token Secret（ESO 的 ClusterSecretStore 指到這個名字）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: openbao-k3s-token
+            namespace: external-secrets
+          type: Opaque
+          stringData:
+            token: "{{ k3s_eso_token }}"
+      delegate_to: ansible_runner_host
+      become: true
+      no_log: true
+      tags: [rest]
+
+    - name: '建立 caddy-local-ca Secret（ESO 的 ClusterSecretStore 指到這個名字，驗證 OpenBao 那張自簽憑證用）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: caddy-local-ca
+            namespace: external-secrets
+          type: Opaque
+          stringData:
+            ca.crt: "{{ caddy_local_ca_file.content | b64decode }}"
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
+    # ────────────────────────── wave: rest（其餘 release） ──────────────────────────
+    #
+    # 這時 cnpg/cert-manager 已經在前面的 task 真正裝完（含 CRD
+    # Established），這次 invocation 的 diff/render 不會再撞見不存在的
+    # CRD；openbao-k3s-token/caddy-local-ca 這兩個 Secret 也已經在上面
+    # 建好，下面建 ClusterSecretStore 的 task 一跑就能直接變成 Ready，
+    # 不會卡 NotReady。
+    - name: 'basic 層 wave: rest（helmfile --selector wave=rest --concurrency 1 apply——kyverno、plugin-barman-cloud、reloader、external-secrets，循序安裝，理由見上面 prereq 那波的 --concurrency 說明）'
+      tags: [rest]
+      ansible.builtin.command: >-
+        helmfile -f /srv/k3s/helmfile/basic.yaml.gotmpl -e {{ k3s_helmfile_environment }}
+        --selector wave=rest
+        --concurrency 1
+        apply
+      environment:
+        KUBECONFIG: "{{ k3s_config_dir }}/k3s.yaml"
+        HELM_PLUGINS: /usr/local/share/helm/plugins
+      delegate_to: ansible_runner_host
+      become: true
+      changed_when: true
+
+    # ────────────────────────── kyverno/eso 建的 CR：自動建立 ──────────────────────────
+    #
+    # 2026-12-16 使用者定案：這兩個資源原本各自是 kyverno/external-secrets
+    # release 自己的 postsync hook（kubectl apply 塞一段 YAML 字串）——
+    # helmfile hook 裡寫 kubectl+shell，在這個專案已經有 playbook 的
+    # 前提下是相對不理想的實作，跟 CLAUDE.md「k8s 操作走
+    # kubernetes.core，不要自己手寫」同一個原則，見 basic.yaml.gotmpl
+    # 裡 kyverno/external-secrets 兩個 release 自己的說明。這兩個 task
+    # 要排在上面 wave: rest 這次 apply 之後——kyverno 的 ClusterPolicy
+    # 需要 kyverno 自己的 CRD 已經存在，eso 的 ClusterSecretStore 需要
+    # external-secrets 自己的 CRD 已經存在，兩者都是上面這次 apply
+    # 才會裝好的。
+    - name: '建立 Kyverno ClusterPolicy：全域分發 caddy-proxy 的本地 CA（sync-caddy-local-ca，generate policy，把 external-secrets namespace 那份既有的 caddy-local-ca Secret clone 到其他所有 namespace，給任何 namespace 的 pod 信任 caddy 終止的 TLS，例如 day1.yaml.gotmpl 的 argocd-image-updater 要查 Harbor 的 registry API；2026-12-15 使用者定案：不要走 OpenBao/ESO，那條路是給真正的機密用的，公開 CA 不是機密）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: kyverno.io/v1
+          kind: ClusterPolicy
+          metadata:
+            name: sync-caddy-local-ca
+          spec:
+            # generateExisting: true——day0/install.yml 在這份檔案之前就
+            # 已經先建好 cnpg-system/cert-manager/reloader/
+            # external-secrets/monitor/dapr-system 這些 namespace（見該
+            # 檔案「先建好...會用到的 namespace」那個 task），這個
+            # policy 要能追溯套用到這些*已經存在*的 namespace，不是只
+            # 處理 policy 生效之後才新建的。Unverified：這個欄位名稱/
+            # 行為是照 kyverno 官方文件推出來的，沒有在這個專案的真實
+            # 叢集上測過 clone 真的會落地到既有 namespace。
+            generateExisting: true
+            rules:
+              - name: clone-caddy-local-ca
+                match:
+                  any:
+                    - resources:
+                        kinds:
+                          - Namespace
+                # exclude 掉 kube-system/kube-public/kube-node-lease
+                # （k8s 保留的系統 namespace，沒有任何工作負載，複製
+                # 過去純粹是垃圾）跟 external-secrets 自己（來源就在
+                # 那裡，不需要、也不應該複製給自己）。
+                exclude:
+                  any:
+                    - resources:
+                        namespaces:
+                          - kube-system
+                          - kube-public
+                          - kube-node-lease
+                          - external-secrets
+                generate:
+                  apiVersion: v1
+                  kind: Secret
+                  name: caddy-local-ca
+                  # Kyverno 自己的 JMESPath 變數語法（取觸發這個 policy
+                  # 的那個 Namespace 物件自己的名稱），不是 Ansible 的
+                  # Jinja2——用 Jinja2 原生的 {% raw %}...{% endraw %}
+                  # 區塊包住，模板引擎遇到 raw 區塊整段原封不動輸出，不會
+                  # 嘗試求值裡面的 {{ }}，原封不動留給 Kyverno 之後自己
+                  # 求值。跟 basic.yaml.gotmpl 原本為了同一件事發明的 Go
+                  # template raw string 跳脫技巧是同一個目的，但這是
+                  # Jinja2 語言本身的功能，不需要自己發明跳脫法（這裡原本
+                  # 用 Ansible 的 !unsafe YAML tag 做同一件事，改掉的原因
+                  # 單純是 !unsafe 這個名字容易讓人誤會成「關掉某種安全
+                  # 檢查」——它確實是關掉 Jinja2 求值沒錯，但關掉的對象是
+                  # 我們自己手寫的字面字串，不是外部輸入，本來就沒有風險；
+                  # raw 區塊效果完全一樣，只是不需要背這個嚇人的名字）。
+                  namespace: "{% raw %}{{ request.object.metadata.name }}{% endraw %}"
+                  synchronize: true
+                  clone:
+                    namespace: external-secrets
+                    name: caddy-local-ca
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
+    - name: '建立 ESO 的 ClusterSecretStore（指到 control-panel VM 上既有的 OpenBao——走 caddy-proxy 專用的 8445 port，只收 wg-cluster 子網，見 CLAUDE.md OpenBao 段的「caddy_proxy_openbao_port」說明，不是裝一份新的 OpenBao；server 用 openbao_service_alias 這個固定別名而不是裸 IP，理由見 service-aliases.yaml 開頭的說明：IP literal 依 RFC 6066 不能放進 SNI 欄位。auth 用的 token/caddy-local-ca 這兩個 Secret 已經在上面建好，這個 CR 一 apply 就能直接變成 Ready）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: external-secrets.io/v1
+          kind: ClusterSecretStore
+          metadata:
+            name: openbao
+          spec:
+            provider:
+              vault:
+                server: "https://{{ openbao_service_alias }}:8445"
+                path: secret
+                version: v2
+                caProvider:
+                  type: Secret
+                  name: caddy-local-ca
+                  key: ca.crt
+                  namespace: external-secrets
+                auth:
+                  tokenSecretRef:
+                    name: openbao-k3s-token
+                    key: token
+                    namespace: external-secrets
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
+    # ────────────────────────── 收尾 ──────────────────────────
+    #
+    # 不自刪——跟 day0/install.yml 同一個理由：這種「要不要重新
+    # reconcile」的服務，冪等判斷直接問 helm-diff 本身（有變動才動作），
+    # 不是靠這份檔案存不存在當標記，見該檔案收尾段的說明。
+    - name: '印出結果'
+      ansible.builtin.debug:
+        msg:
+          - "basic 層已部署完成（kyverno、cnpg、plugin-barman-cloud、cert-manager、reloader、external-secrets）。"
+          - "ESO 的 ClusterSecretStore 應該已經是 Ready——openbao-k3s-token/caddy-local-ca 這兩個 Secret 由這支 playbook 自動建立，不需要任何手動步驟。"
+          - "下一步：/srv/k3s/helmfile/ 底下只剩 monitor 這層還是手動的（用 helmfile -f /srv/k3s/helmfile/monitor.yaml -e {{ k3s_helmfile_environment }} apply，記得先照 environments/default.yaml 開頭的說明填好 tld），day1 層用 ~/bootstrap/k3s/day1.sh（root 執行，會自己做前提檢查、讀 -e 環境名稱）。"

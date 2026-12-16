@@ -43,7 +43,7 @@
     #
     # 2026-12-15 使用者明確要求：這個規則不放進 firewall-day0.sh.j2/
     # firewall-day1.sh.j2——那兩支是 day0/day1 的營運範圍，k3s 是另一條
-    # 操作者獨立跑的鏈（k3s-install.sh），這個 task 就放在對應的這支
+    # 操作者獨立跑的鏈（bootstrap/k3s/day0/install.sh），這個 task 就放在對應的這支
     # playbook 自己身上；而且要排在整支 playbook最前面、裝 k3s 二進位檔
     # 之前就先生效（k3s 裝好會立刻 enable+start，孤兒窗口愈短愈好）——
     # 這個規則不依賴 cluster_token/Harbor mirror 任何一步算出來的值，放最
@@ -88,7 +88,7 @@
     # 寫字面值。不需要在建置階段（debian.yml）就先決定好、也不需要操作者
     # 手動 export 任何環境變數。這個 token 是整顆 k3s cluster 的身份，
     # 之後加入的 agent 節點全部要用同一個值——冪等這件事因此很重要：
-    # k3s-install.yml 本來就允許重跑，每次重跑都生一個新值會讓已經加入的
+    # day0/install.yml 本來就允許重跑，每次重跑都生一個新值會讓已經加入的
     # agent 全部連不回來，encode 的冪等保證正好解決這個問題。真要換值用
     # openbao/k3s/rotate-token.sh（換完要重跑這支讓 k3s 設定跟上，見該
     # 腳本的提醒）。
@@ -137,7 +137,7 @@
     # harbor_registry（本機裝的 harbor_hostname:443，或外部既有的
     # HARBOR_URL）只活在 harbor.sh 的 harbor_install() 那次呼叫鏈自己的
     # 變數空間裡，裝完就消失——這支 playbook 是操作者另外手動跑
-    # k3s-install.sh 才會執行，跟 apply.sh 那條鏈完全獨立的另一個行程，
+    # day0/install.sh 才會執行，跟 apply.sh 那條鏈完全獨立的另一個行程，
     # 沒有任何管道拿得到那個 bash 變數。DNS/harbor_hostname 的 /etc/hosts
     # 項目不是這個問題的答案：那只解決「這個字串連不連得到」，答案不了
     # 「這個字串本身是什麼」。harbor.sh 現在把這個值額外持久化成一份獨立
@@ -275,25 +275,30 @@
       delay: 2
       changed_when: false
 
-    # ────────────────────────── namespaces（basic/monitor/ci/workflow 四層會用到的） ──────────────────────────
+    # ────────────────────────── namespaces（basic/monitor/day1 三層會用到的） ──────────────────────────
     #
     # 照 /var/projects/lg-laravel 的 bootstrap-infra.yaml 的做法（它的
     # namespaces task 排在 network/cilium 之前——namespace 是純 apiserver
     # 物件，不需要任何 CNI/pod 就能建，這裡也放在 network 層之前），把
-    # 之後四層 helmfile（basic/monitor/ci/workflow，操作者手動跑的範圍）
-    # 會用到的 namespace 先全部建好。2026-12-11 使用者提出。
+    # 之後三層 helmfile（basic/monitor/day1，操作者手動跑的範圍）
+    # 會用到的 namespace 先全部建好。2026-12-11 使用者提出；2026-12-15
+    # 原本的「workflow」層改名叫「day1」、2026-12-16 原本的「ci」層也
+    # 併進 day1，見 day1.yaml.gotmpl 開頭的說明。
     #
-    # 四層的每個 release 其實都有 createNamespace: true，單純「建出來」
+    # 每一層的每個 release 其實都有 createNamespace: true，單純「建出來」
     # 這件事不靠這裡也會發生——這裡先建的真正理由是那幾個**手動 Secret**：
-    # basic.yaml.gotmpl（eso 的 ClusterSecretStore）跟 ci.yaml.gotmpl
-    # （argo-workflows/argo-events 的 hook）的註解都要求操作者手動建
-    # openbao-k3s-token/caddy-local-ca（external-secrets）、caddy-local-ca
-    # （argo-workflow）、forgejo-admin（argo-events）這幾個 Secret——
-    # 這些 namespace 如果要等 helmfile 跑到那一層才被 createNamespace
-    # 建出來，操作者就不可能在第一次跑 helmfile *之前*把 Secret 先放好，
-    # 只能先跑一次（ClusterSecretStore 卡 NotReady）、建 Secret、再重跑
-    # hook。這裡先建好，操作者裝完 k3s 就能直接把所有手動 Secret 一次
-    # 建齊，四層第一次跑就能順到底。
+    # basic.yaml.gotmpl（eso 的 ClusterSecretStore）跟 day1.yaml.gotmpl
+    # （argo-events 的 hook）的註解都要求操作者手動建
+    # openbao-k3s-token（external-secrets）、forgejo-admin（argo-events）
+    # 這兩個 Secret——caddy-local-ca 不在這個清單裡了：2026-12-15 起改由
+    # basic.yaml.gotmpl 的 kyverno release 用 generate policy 自動複製到
+    # 每個 namespace（`generateExisting: true`，追溯套用到這裡先建好的
+    # 既有 namespace），不再需要操作者手動建。這些 namespace 如果要等
+    # helmfile 跑到那一層才被 createNamespace 建出來，操作者就不可能在
+    # 第一次跑 helmfile *之前*把 Secret 先放好，只能先跑一次
+    # （ClusterSecretStore 卡 NotReady）、建 Secret、再重跑 hook。這裡
+    # 先建好，操作者裝完 k3s 就能直接把所有手動 Secret 一次建齊，四層
+    # 第一次跑就能順到底。
     #
     # 跟參考專案的 namespaces task 兩個刻意的不同：
     #   1. 不加 meta.helm.sh/release-name 那組 Helm 所有權 annotation——
@@ -311,7 +316,7 @@
     # task 同一個 2026-12-11 使用者明確要求。模組實際執行在 delegate_to
     # 的目標（VM 自己），用的是 VM 系統 python3 的 kubernetes 套件，見
     # 下面那批 task 開頭的完整說明。
-    - name: '先建好 basic/monitor/ci/workflow 四層會用到的 namespace（讓操作者能在第一次跑 helmfile 之前就把手動 Secret 建齊）'
+    - name: '先建好 basic/monitor/day1 三層會用到的 namespace（讓操作者能在第一次跑 helmfile 之前就把手動 Secret 建齊）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         api_version: v1
@@ -325,11 +330,11 @@
         - cnpg-system # basic 層（cnpg + plugin-barman-cloud 共用）
         - cert-manager # basic 層（trust-manager 已在 2026-12-14 盤點後移除，見 basic.yaml.gotmpl cert-manager release 的說明）
         - reloader # basic 層
-        - external-secrets # basic 層——openbao-k3s-token/caddy-local-ca 這兩個手動 Secret 要放這裡
+        - external-secrets # basic 層——openbao-k3s-token 這個手動 Secret 要放這裡；caddy-local-ca 也在這裡，但它是 kyverno generate policy 的複製來源本身，不是靠這份清單「補放」的
         - monitor # monitor 層（kube-prometheus-stack + perses 共用）
-        - argo-workflow # ci 層——caddy-local-ca 這個手動 Secret 要放這裡
-        - argo-events # ci 層——forgejo-admin 這個手動 Secret 要放這裡
-        - dapr-system # workflow 層
+        - argo-workflow # day1 層（原 ci 層，2026-12-16 併入 day1）
+        - argo-events # day1 層（原 ci 層）——forgejo-admin 這個手動 Secret 要放這裡
+        - dapr-system # day1 層
 
     # ────────────────────────── network 層（Cilium + node-local-dns） ──────────────────────────
     #
@@ -376,7 +381,7 @@
     # 開頭的完整說明：把 customDomains 底下那組固定別名解析到這台 VM
     # 自己的 wg-cluster 位址）——這個值真的因 VM 而異（現場查這台 VM 的
     # wg-cluster 介面），不是放進 environments/default.yaml，因為那份
-    # 檔案是給 basic/monitor/ci/workflow 這四層操作者手動跑 helmfile.yaml
+    # 檔案是給 basic/monitor/day1 這三層操作者手動跑 helmfile.yaml
     # 時手填的（這支 playbook 完全不會碰那份檔案），network 這一層反而是
     # 這支 playbook 自己用 Ansible facts 現場算好直接帶進去，不需要操作者
     # 手動填任何東西。2026-12-11 之前這裡還有第二個值 dexHostname（讀
@@ -390,10 +395,17 @@
     # 掛了），跟 wgClusterVmAddress 用的是同一條 --state-values-set 管道，
     # 沒有理由不接。這裡把 5 個值也一起帶進去，node-local-dns.yaml.gotmpl
     # 改成讀 .Values.xxxServiceAlias，不再有兩份要手動保持同步的字面值。
+    #
+    # 2026-12-15 再加兩個——openbaoServiceAlias/ciDaemonServiceAlias，
+    # 理由見 service-aliases.yaml 開頭同一天的說明：openbao/ci-daemon
+    # 原本走固定 port、沒有別名，但 k3s 側連線要帶 SNI 才能讓 Caddy 的
+    # on_demand 簽出吻合的憑證，裸 IP 連線沒有 SNI 這條路。vars_files
+    # 已經掛了 service-aliases.yaml，這兩個值自然也在裡面，不需要額外
+    # 再掛檔案。
     - name: '部署 network 層（helmfile -f /srv/k3s/helmfile/network.yaml.gotmpl -e <stage|production> apply，冪等——沒有變動時 helm-diff 判斷沒有要做的事，直接跳過）'
       ansible.builtin.command: >-
         helmfile -f /srv/k3s/helmfile/network.yaml.gotmpl -e {{ k3s_helmfile_environment }}
-        --state-values-set wgClusterVmAddress={{ wireguard_cluster_vm_address }},harborServiceAlias={{ harbor_service_alias }},forgejoServiceAlias={{ forgejo_service_alias }},rustfsServiceAlias={{ rustfs_service_alias }},persesServiceAlias={{ perses_service_alias }},dexServiceAlias={{ dex_service_alias }}
+        --state-values-set wgClusterVmAddress={{ wireguard_cluster_vm_address }},harborServiceAlias={{ harbor_service_alias }},forgejoServiceAlias={{ forgejo_service_alias }},rustfsServiceAlias={{ rustfs_service_alias }},persesServiceAlias={{ perses_service_alias }},dexServiceAlias={{ dex_service_alias }},openbaoServiceAlias={{ openbao_service_alias }},ciDaemonServiceAlias={{ ci_daemon_service_alias }}
         apply
       environment:
         KUBECONFIG: "{{ k3s_config_dir }}/k3s.yaml"
@@ -548,10 +560,10 @@
     # ────────────────────────── 收尾 ──────────────────────────
     #
     # 不自刪——跟 rustfs-install.yml/otel-collector-install.yml 等其他
-    # install playbook 不一樣，見 k3s-install.sh 自己開頭的說明：k3s 這種
+    # install playbook 不一樣，見 day0/install.sh 自己開頭的說明：k3s 這種
     # 「要不要重新 reconcile」的服務，冪等判斷故意是直接問 kubectl（k3s
     # API 本身是不是已經活著），不是靠這份檔案存不存在當標記，所以這份
-    # 檔案要留著，每次重跑 k3s-install.sh 都還能再執行到這裡。
+    # 檔案要留著，每次重跑 day0/install.sh 都還能再執行到這裡。
 
     - name: '印出結果'
       ansible.builtin.debug:
@@ -560,6 +572,6 @@
           - "憑證只對 {{ wireguard_cluster_vm_address }} 跟 127.0.0.1 這兩個位址合法（tls-san），但 apiserver 目前沒有設 bind-address，實際還是監聽 0.0.0.0:6443——pod network（{{ k3s_pod_cidr }}）連 6443 這條路已經在這支 playbook 最前面用 ufw 補好了（real bug，2026-12-14 range VM 撞到：沒這條規則每個 pod 連 apiserver 都會被 INPUT 鏈默默 DROP）；但「要不要把 6443 整個限制成只能從 wg-cluster 連（而不是現在這樣 0.0.0.0 都在聽）」是另一個更大的範圍問題，還沒處理，不是這支 playbook 這次要解決的"
           - "containerd 的 docker.io mirror 已指到 {{ harbor_registry }}（Harbor pull-through cache），登入帳密已接上（mirror-puller，向 OpenBao 的 secret/harbor/mirror-puller 現場要的）——containerd 透過 mirror 拉圖會真的帶認證，不會因為 proxy-cache project 是私有的而靜默 fallback 直連上游"
           - "network 層（Cilium + node-local-dns）已經由這支 playbook 自己裝好，不需要再手動跑任何東西"
-          - "basic/monitor/ci/workflow 四層會用到的 namespace 也已經全部先建好——可以現在就把那幾個手動 Secret 建齊（openbao-k3s-token/caddy-local-ca → external-secrets、caddy-local-ca → argo-workflow、forgejo-admin → argo-events，見 basic.yaml.gotmpl/ci.yaml.gotmpl 各自 hook 的說明），不用等跑過一次 helmfile 才有 namespace 可放"
-          - "下一步：/srv/k3s/helmfile/ 底下 basic/monitor/ci/workflow 這四層還是手動的——basic 層用 ~/bootstrap/k3s/basic-install.sh（root 執行，會自己做前提檢查、讀 -e 環境名稱），monitor/ci/workflow 直接跑 helmfile -f /srv/k3s/helmfile/<層>.yaml apply（記得先照 environments/default.yaml 開頭的說明填好 tld/wg_cluster_vm_address）"
+          - "basic/monitor/day1 三層會用到的 namespace 也已經全部先建好——可以現在就把剩下的手動 Secret 建齊（openbao-k3s-token → external-secrets、forgejo-admin → argo-events，見 basic.yaml.gotmpl/day1.yaml.gotmpl 各自 hook 的說明；caddy-local-ca 不用手動建，basic 層的 kyverno generate policy 會自動複製到每個 namespace），不用等跑過一次 helmfile 才有 namespace 可放"
+          - "下一步：/srv/k3s/helmfile/ 底下 basic/monitor/day1 這三層還是手動的——basic/day1 兩層各自有包裝腳本（~/bootstrap/k3s/day0/1.sh、~/bootstrap/k3s/day1.sh，root 執行，會自己做前提檢查、讀 -e 環境名稱），monitor 直接跑 helmfile -f /srv/k3s/helmfile/monitor.yaml apply（記得先照 environments/default.yaml 開頭的說明填好 tld/wg_cluster_vm_address）"
 

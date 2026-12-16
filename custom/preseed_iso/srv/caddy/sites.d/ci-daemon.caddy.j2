@@ -2,8 +2,10 @@
 # 長得像（都是 .j2），但渲染時機不一樣：harbor/forgejo 那兩份要等 VM 開機
 # 後，表單填了 harbor_hostname/forgejo_hostname 才知道值，只能留著 .j2
 # 等各自的 xxx-install.yml 在 VM 上現場渲染；ci-daemon 完全沒有「要等表單」
-# 的值（沒有 hostname 這種給人看的東西——k3s cluster 的 buildctl client
-# 連的是固定的 IP:port，不是 hostname），{{ caddy_proxy_ci_daemon_port }}/
+# 的值（沒有操作者能改的 hostname 表單欄位——k3s cluster 的 buildctl
+# client 2026-12-15 起改成連 ci-daemon.svc.internal 這個寫死的固定別名，
+# 不是操作者填的 _hostname，見本檔案下面 on_demand 那段的完整理由），
+# {{ caddy_proxy_ci_daemon_port }}/
 # {{ ci_daemon_buildkit_port }} 全部 build time 就確定，所以直接由
 # control-panel/debian/debian.yml 在裝機前渲染成同名、無 .j2 的正式檔案，
 # 跟著 ISO 一起進去——VM 開機後看到的就已經是渲染完成的檔案，
@@ -44,7 +46,21 @@
 # client 實機驗證過這條路徑（Caddy 反代 gRPC 到一個明文 h2c 後端，理論上
 # Caddy 官方支援，但這個專案裡從來沒有任何服務是 gRPC，這是第一次），之後
 # k3s cluster 真的接上來時要留意。
+#
+# tls internal { on_demand }——2026-12-15 補上，跟 catch-all.caddy.j2/
+# openbao.caddy.j2 同一個修法。這個 site 位址只有 port、沒有宣告
+# hostname，沒有 on_demand 的話不會貢獻任何 subject 進
+# apps.tls.automation.policies，跟 catch-all 修好之前是同一個情境。k3s
+# 側的 buildctl client 2026-12-15 起改成打 ci-daemon.svc.internal 這個
+# 固定別名（見 ci.yaml.gotmpl/service-aliases.yaml 的說明），連線會真的
+# 帶 SNI 過來，需要 on_demand 讓 Caddy 現場簽一張吻合這個別名的憑證——
+# 沒有 on_demand，一個陌生 SNI 的連線在這個情境下大概率直接被拒絕。tls
+# internal 是本機自己的 CA，跟 catch-all 一樣沒有外部濫用疑慮，不需要
+# 額外的 ask 授權端點。還沒有拿真正的 buildctl client 實機驗證過這個
+# 組合。
 :{{ caddy_proxy_ci_daemon_port }} {
-	tls internal
+	tls internal {
+		on_demand
+	}
 	reverse_proxy h2c://127.0.0.1:{{ ci_daemon_buildkit_port }}
 }

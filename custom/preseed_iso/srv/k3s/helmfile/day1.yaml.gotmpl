@@ -1,0 +1,314 @@
+# day1 層：CI（argo-workflows + argo-events，接上既有的 ci-daemon/Dex/
+# Forgejo）+ CD（ArgoCD，git-ops，2026-12-15 起兩個環境都先裝，最終設計
+# 是只給 production，見下面 ArgoCD 那段的完整說明）+ Dapr control plane。
+#
+# 2026-12-15 使用者決定：原本獨立的 workflow.yaml（純 dapr）併進這份
+# 檔案，整個五層分法裡原本 network/basic/monitor/ci/workflow 的
+# 「workflow」改名叫「day1」——呼應這個專案一路以來 day0（基礎設施）/
+# day1（真正要給 app 用的服務）同一組詞彙：network/basic/monitor
+# 這幾層是叢集自己的基礎設施，dapr（給 app 用的 sidecar runtime）/
+# argo-cd（給 app 用的 gitops 部署管道）/argo-workflows（給 app 用的
+# CI pipeline runtime）才是「day1」這個字真正指的東西。這跟 VM 建置
+# 那邊的 day0/day1（Two-stage build，見 CLAUDE.md）是同一個比喻，但
+# 完全是另一條獨立的分層——不要混成同一件事。
+#
+# 2026-12-16 使用者再決定：原本獨立的 ci 層（ci.yaml.gotmpl——
+# argo-workflows/argo-events）也併進這份檔案——理由是 CI 跟 CD 本來
+# 就該一起完成：不可能有 CD 沒有 CI（反過來「只有 CI 沒有 CD」雖然
+# 可能，但也沒有理由拆成兩次手動操作），拆成兩層只是讓操作者多跑一支
+# 腳本。ci 層曾短暫有過自己的包裝（k3s-ci.sh → k3s-ci-install.yml），
+# 這次合併後整組刪除，ufw 規則（pod→8444 給 buildctl）併進
+# day1.yml。control-plane/app 的邊界不變：argo-workflows/
+# argo-events 的 Helm release、Dex SSO 接線、EventBus/EventSource 骨架
+# 留在這裡；真正 app 專屬的 Sensor/WorkflowTemplate/Forgejo webhook
+# 註冊/ArgoCD Application CR 跟著專案走（/var/projects/lg-laravel 的
+# argo-ci chart），見 CLAUDE.md day1 段的完整說明。
+#
+# ── Dapr：只裝 control plane，不含 workflow-database ──
+# 抄自 /var/projects/lg-laravel/scripts/tasks/bootstrap-infra.yaml 第
+# 1530 行 dapr task 自己的註解——同一個邊界：不含任何 workflow-database
+# 之類的 per-project/per-service 元件，那些要等真的有專案進駐這個叢集
+# 時，各自的 app 才去裝。兩個環境都裝（stage 也要能跑 dapr sidecar 驗證
+# app，不是只有 production 才需要）。
+#
+# ── ArgoCD：之後只在 production 裝，但現在兩個環境都先裝 ──
+# 抄自 /var/projects/lg-laravel/scripts/tasks/bootstrap.yaml 第 237 行
+# git-ops task——那支連同 argocd-apps 一起裝（Application/AppProject，
+# 綁死它自己那個 app 的 web/service/pulse namespace、Forgejo repo
+# path、php/nginx image 名稱）。這個全新叢集還沒有任何真實專案進駐，跟
+# monitor 層「dashboard 先不照抄，等真的有 workload 再補」、ci 層
+# 「argo-events 的 Sensor/WorkflowTemplate 先不建，等真的有 pipeline
+# 再補」同一個理由：argocd-apps 那組 app 專屬設定這裡不搬，只裝 argocd
+# 本體 + argocd-image-updater 這兩個通用的 control plane 元件；ArgoCD
+# 的 `configs.repositories`（註冊 Forgejo 這個 git repo）跟
+# image-updater 的 git write-back 憑證一樣是綁一個實際存在的 repo，
+# 同理也先不做，真的有專案要用 ArgoCD 管的時候再另外補。
+#
+# 最終設計是只在 production 裝（stage 是快速驗證用的環境，不會真的
+# 透過 ArgoCD 管理部署），用 Helmfile 的 installed: 欄位依
+# .Environment.Name 切換。**2026-12-15 使用者決定先暫時拿掉這個條件**
+# ——下面兩個 release 目前兩個環境都裝，沒有 installed: 這一行：
+# range VM（task range:build/range:deploy）固定是 stage 環境
+# （k3s_helmfile_environment 由 is_dev 決定，range 一律 is_dev=true），
+# 如果現在就接上 installed: production-only 這個條件，range 上永遠測
+# 不到 ArgoCD 真的裝起來是什麼樣子；使用者想先把 stage/production 這整
+# 個環境旗標的設計定案，再回頭決定 ArgoCD 要怎麼依環境切換，不想讓兩個
+# 還沒驗證過的東西（installed: 這個欄位本身的行為、整條環境切換邏輯）
+# 綁在一起去混淆這次先在 range 上試跑的結果。等環境旗標定案後，要在
+# argocd/argocd-image-updater 這兩個 release 上各自補回一行 installed:
+# 欄位，值是「用 eq 比較 .Environment.Name 是不是 production」這個
+# Go template 布林運算式（跟 cert-manager 判斷 CRD Established 同一招
+# 的 eq 用法）——這段說明文字故意不把它的字面雙大括號語法寫出來，連在
+# 註解裡描述都一樣會被 Helmfile 自己的 Go template pass 求值，跟
+# CLAUDE.md 的 Template-render comment trap 同一個雙大括號衝突，連
+# 這份文字本身都曾經犯過這個錯（2026-12-15 寫完才發現，一起修掉）。
+# 要加回去時，比照本檔案上面被拿掉的那兩行原樣重寫即可。installed:
+# false 代表「這個 release 在這次 apply 之後應該不存在」：原本沒裝就
+# 維持不裝，萬一已經裝過則會被解除安裝，不是單純「跳過不處理」；這是
+# Helmfile 官方文件描述的既有欄位行為，沒有在這個專案的真實叢集上
+# 實測過。installed: false 時這個 release 的 hooks 也不會執行（整個
+# release 那次 apply 根本不處理），下面 image-updater 的 ExternalSecret
+# hook 因此不需要額外包 production 判斷。
+#
+# ── argocd-image-updater 查 Harbor registry digest 需要的認證/CA ──
+# image-updater 查新 digest 跟 containerd 在 host 上拉 image 是兩條
+# 獨立路徑：day0/install.yml 的 registries.yaml 只解決 containerd 在 VM
+# 上怎麼拉 image，pod 裡的 image-updater 自己打 Harbor 的 HTTPS API
+# 不會自動繼承那份認證，也不會繼承 VM 系統信任庫。認證重用既有的
+# `secret/harbor/mirror-puller`（跟 containerd mirror 用同一組 pull-only
+# robot，不生新憑證），CA 重用 kyverno 剛分發到每個 namespace 的
+# caddy-local-ca（sync-caddy-local-ca 這個 generate policy，2026-12-16
+# 起改由 day0/1.yml 的 kubernetes.core.k8s task 建立，見該
+# playbook 自己的任務）——argocd namespace 一旦被 argocd release 的
+# createNamespace 建出來，kyverno 的 generate policy 就會把
+# caddy-local-ca 複製進去，不需要這裡再另外處理 CA 的分發。
+#
+# Harbor 的位置寫死 harbor.svc.internal:8443（var/global/
+# service-aliases.yaml 的固定別名，不是操作者填的 harbor_hostname）——
+# 跟下面 argo-workflows 的 Dex issuer/ci-daemon endpoint 同一個理由：
+# 不能假設操作者沒把表單填的 hostname 改成預設值以外的東西，固定別名
+# 對每台 VM 永遠一樣，caddy-proxy 的 catch-all 本來就同時監聽這個別名。
+# 8443 是 caddy-proxy 的 TLS 埠本身，不是 443（client 端實際連的埠，
+# PREROUTING REDIRECT 443→8443 那條規則只認 wg-cluster 介面/LAN 來源，
+# 不認 pod CIDR，跟 day0/install.yml 已經踩過的「pod 連 host 自己位址被
+# ufw 默默 DROP」同一類問題），直接打 8443 可以完全迴避這條 NAT 規則
+# 要不要認 pod 封包這個問題；真正讓 pod 連得到 8443/8444 的 ufw 規則，
+# 放在 day1.yml 自己身上（跟 day0/install.yml 的
+# apiserver:6443 那條規則同一個放置理由，見該檔案開頭的說明）。
+
+# stage/production 兩個環境名稱都要在這裡宣告——根 helmfile.yaml 的 -e
+# 會原樣傳給每個子 helmfile，子檔案沒宣告那個名稱直接報錯。宣告時順便
+# 把共用值 environments/default.yaml 掛上（argo-workflows 的
+# redirectUrl 跟 argo-events hook 的 Forgejo API URL 真的有吃
+# .Values.tld），單獨執行（helmfile -f day1.yaml.gotmpl -e stage apply）
+# 也拿得到值。environments 要自成一個 YAML part（下面的 ---），
+# Helmfile v1 的硬規定，見 network.yaml.gotmpl 同位置的說明。
+environments:
+  stage:
+    values:
+      - ./environments/default.yaml
+  production:
+    values:
+      - ./environments/default.yaml
+---
+repositories:
+  - name: dapr
+    url: https://dapr.github.io/helm-charts/
+  - name: argo
+    url: https://argoproj.github.io/argo-helm
+
+releases:
+  - name: dapr
+    namespace: dapr-system
+    createNamespace: true
+    chart: dapr/dapr
+    version: "1.18.2"
+    wait: true
+    timeout: 180
+
+  # ────────────────── CI：argo-workflows + argo-events ──────────────────
+  # （2026-12-16 從獨立的 ci.yaml.gotmpl 併進來，內容除了合併後過時的
+  # 註解外原樣保留，見本檔開頭的說明。）
+  #
+  # 跟 /var/projects/lg-laravel/scripts/tasks/bootstrap-infra.yaml 的參考
+  # 做法最大的不同:那個專案的 ci-daemon/dex 是裝在它自己的叢集裡面
+  # （namespace ci-daemon / dex）。這個 k3s 叢集不一樣——ci-daemon（rootless
+  # buildkitd,caddy_proxy_ci_daemon_port 8444）跟 Dex（dex.<tld>,client_id
+  # 固定是 "argo-workflows"）早就以 podman 服務的形式跑在 control-panel VM
+  # 上了,而且 Dex 那邊的 redirectURI 現在故意還是 "PLACEHOLDER"、就是在等
+  # 這一步（見 CLAUDE.md Dex 那一段的完整說明）。在 k3s 裡面再裝一份
+  # buildkitd/Dex 只會變成兩套互相不知道對方存在的重複基礎設施,不是這個
+  # 專案的設計——這裡的 basic-ci/argo-workflow 兩個 release 做的事是「接上
+  # 既有的」,不是「裝一份新的」。
+  #
+  # ── basic-ci：讓 Argo Workflows 的 buildctl client 連得到既有的
+  #    ci-daemon，掛在 argo-workflows 這個 release 的 hook 底下，不是
+  #    獨立開一個 chart（這兩件事本來就只是「替同一個 namespace 補幾個
+  #    ConfigMap/ExternalSecret」，沒有獨立成一個 helm release 的理由）。
+  - name: argo-workflows
+    namespace: argo-workflow
+    createNamespace: true
+    chart: argo/argo-workflows
+    version: "2.0.1"
+    wait: true
+    timeout: 120
+    values:
+      # server.sso.clientId/clientSecret 的 secretRef 寫法照 argo-helm
+      # 官方慣例推出來——這個 chart 版本的真正 values.yaml schema沒有
+      # 逐一在這裡核對過，套用前建議先
+      # `helm show values argo/argo-workflows --version 2.0.1` 自己對一次，
+      # 跟本專案一路以來的 Unverified 慣例一致。
+      - server:
+          sso:
+            # 不是用 tld 拼出 Dex 的 hostname（dex 接 tld 那種寫法）——那
+            # 是*猜測*的 Dex hostname,假設操作者從來沒把 dex_hostname 表單
+            # 改成預設值以外的東西,2026-12-11 使用者指出這個假設本身就是
+            # 問題：DNS/hostname 在這個專案是操作者填的,不能是任何東西
+            # （尤其這種被動抄一份、裝完就不會再更新的 k3s 設定）拿來識別
+            # 「這是 Dex」的唯一依據。這裡改成 dex.svc.internal——跟
+            # playbook/control-panel/debian/var/global/service-aliases.yaml
+            # 的 dex_service_alias 是同一個字面值,Caddy 的
+            # custom/preseed_iso/srv/caddy/sites.d/dex.caddy.j2 也同時比對
+            # 這個別名,不管操作者把 dex_hostname 改成什麼都一樣能解析到
+            # 同一個地方。寫死字面值、不是繞 .Values.dexServiceAlias 這種
+            # 間接引用——這個值對每一台 VM 永遠一樣,不是
+            # environments/default.yaml 那種「每台 VM 真的不同、要手填」的
+            # 資料。（這段註解刻意不寫字面的雙大括號語法：Helmfile 把整份
+            # .gotmpl 先當 Go template 跑,註解行也不例外,寫了就是真的
+            # 執行——dexServiceAlias 這個 key 在這份檔案的 .Values 裡根本
+            # 不存在,real bug：environments 補宣告之後第一次 helmfile
+            # build 就在這一行炸 "map has no entry for key"。CLAUDE.md
+            # 的 Template-render comment trap 講的就是這件事。）
+            issuer: "https://dex.svc.internal"
+            # argo-workflow-ui 目前還沒有自己的 hostname 表單問題（跟
+            # harbor_hostname/forgejo_hostname 不是同一批）——這裡先用
+            # argo-workflow 這個猜測值佔位,真的要用之前記得先確認
+            # caddy-proxy 後面真的有幫這個 hostname 建 vhost、Dex 的
+            # redirectURI 也要跟著改成同一個值（目前是 PLACEHOLDER）。
+            redirectUrl: "https://argo-workflow.{{ .Values.tld }}/oauth2/callback"
+            clientId:
+              name: dex-argo-workflow-client
+              key: client_id
+            clientSecret:
+              name: dex-argo-workflow-client
+              key: client_secret
+    # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
+    # hook（kubectl apply 建兩個 ExternalSecret——dex-argo-workflow-client/
+    # harbor-local-robot——加一個 ConfigMap：ci-daemon-endpoint）——
+    # helmfile hook 裡塞 kubectl 指令，在這個專案已經有
+    # day1.yml 這支 playbook 的前提下，是相對不理想的實作
+    # （跟 CLAUDE.md「k8s 操作走 kubernetes.core，不要 kubectl+shell」
+    # 同一個原則，跟 basic.yaml.gotmpl 的 kyverno/eso 兩個 hook 同一批
+    # 決定、同一天動手）。這三個資源現在改由 day1.yml 的
+    # helmfile apply 之後接的三個 kubernetes.core.k8s task 建立，完整
+    # 內容（client_secret 走 eso 同步、client_id 字面值、ci-daemon
+    # 別名/SNI 的理由）見該 playbook 自己的任務。
+
+  # ── argo-events（hook with forgejo）：EventBus/EventSource 只搭
+  #    最小骨架——參考專案的 argo-ci（EventBus/EventSource/Sensor/
+  #    WorkflowTemplate 的實際內容）是它自己 app 專屬的本地 chart
+  #    （./deploy/helm/infra/argo-ci），裡面的 WorkflowTemplate 綁的是
+  #    它自己的建置流程,不是這個全新叢集可以照抄的東西——真正要跑什麼
+  #    CI pipeline,要等這個叢集有實際專案進來後再補 WorkflowTemplate，
+  #    這裡先把「Forgejo push → Argo Events 收到 webhook」這條路接通。
+  - name: argo-events
+    namespace: argo-events
+    createNamespace: true
+    chart: argo/argo-events
+    version: "2.4.24"
+    wait: true
+    timeout: 120
+    # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
+    # hook（kubectl apply 建 EventBus(default)/EventSource(forgejo-webhook)，
+    # 再加一段 bash + curl + jq，FORGEJO_REPO_PATH 有帶時向 Forgejo 註冊
+    # 一個 push webhook）——同一批搬遷、同一個理由，見上面 argo-workflows
+    # release 自己的說明。EventBus/EventSource 現在改由
+    # day1.yml 的 kubernetes.core.k8s task 建立；Forgejo
+    # webhook 註冊改用 kubernetes.core.k8s_info 讀 forgejo-admin 這個
+    # Secret + ansible.builtin.uri 發 POST，FORGEJO_REPO_PATH 沒帶一樣
+    # 跳過，完整內容（含「為什麼 Sensor 故意不在這裡建」「Forgejo 管理員
+    # 帳密為什麼不是走 OpenBao」那兩段說明）見該 playbook 自己的任務。
+
+  # ────────────────── CD：ArgoCD（argocd + argocd-image-updater） ──────────────────
+  - name: argocd
+    namespace: argocd
+    createNamespace: true
+    chart: argo/argo-cd
+    version: "9.7.1"
+    # 2026-12-15 暫時拿掉 installed: production-only 的條件——兩個環境
+    # 都先裝，見本檔開頭的完整說明。
+    wait: true
+    timeout: 300
+
+  - name: argocd-image-updater
+    namespace: argocd
+    chart: argo/argocd-image-updater
+    version: "1.4.0"
+    # needs 單純記錄真正的依賴關係（image-updater 要連 argocd 的
+    # repo-server/API，也要等 argocd release 的 createNamespace 先把
+    # argocd namespace 生出來，kyverno 的 generate policy 才有東西可以
+    # clone 進去）——跟 basic.yaml.gotmpl 的 wave: prereq/rest 不是同一
+    # 類問題：這裡的兩個 release 不互相內嵌 CRD，沒有 helmfile diff
+    # 預覽階段搶先 render 就炸掉的風險，不需要拆成兩波 --selector
+    # invocation，單一 apply、靠 needs 排序即可。
+    needs:
+      - argocd
+    # 2026-12-15 暫時拿掉 installed: production-only 的條件——兩個環境
+    # 都先裝，見本檔開頭的完整說明。
+    wait: true
+    timeout: 120
+    values:
+      - image:
+          pullPolicy: IfNotPresent
+        config:
+          registries:
+            - name: harbor
+              api_url: https://harbor.svc.internal:8443
+              prefix: harbor.svc.internal:8443
+              credentials: pullsecret:argocd/local-registry-auth
+        extraEnv:
+          - name: SSL_CERT_FILE
+            value: /etc/ssl/certs/harbor-ca.crt
+        volumes:
+          - name: harbor-ca
+            secret:
+              # kyverno 的 generate policy clone 進 argocd namespace 的
+              # 那份，見本檔開頭的說明——不是這裡另外建的。
+              secretName: caddy-local-ca
+        volumeMounts:
+          - name: harbor-ca
+            mountPath: /etc/ssl/certs/harbor-ca.crt
+            subPath: ca.crt
+            readOnly: true
+    # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
+    # hook（kubectl apply 建 local-registry-auth 這個 dockerconfigjson
+    # 格式的 ExternalSecret，給 image-updater 的
+    # config.registries[].credentials 讀）——同一批搬遷、同一個理由，見
+    # 上面 argo-workflows release 自己的說明。原本為了讓 ESO 自己的 Go
+    # template 語法（sprig 的 b64enc 等，在 ESO controller 同步時才求
+    # 值）活過 Helmfile 的 Go template pass，這裡用了一個把整段包成
+    # raw string literal 的跳脫技巧；現在這個 ExternalSecret 改由
+    # day1.yml 的 kubernetes.core.k8s task 建立，改用
+    # Ansible 原生的 !unsafe YAML tag 標記，不再需要那個土炮跳脫法，跟
+    # basic.yaml.gotmpl 的 kyverno ClusterPolicy 那個 task 同一招，完整
+    # 內容見該 playbook 自己的任務。
+
+# Unverified：
+#   - installed: 欄位依 .Environment.Name 切換安裝/解除安裝——目前這個
+#     條件整個拿掉了（見 ArgoCD 那段的說明），但之後要加回來時這個
+#     欄位本身的行為（false 會解除安裝既有 release，不是單純跳過）還是
+#     沒有在真實叢集上驗證過。
+#   - argo-cd 9.7.1 / argocd-image-updater 1.4.0 這兩個版本號是照抄
+#     /var/projects/lg-laravel 的 deploy/dependencies/Chart.yaml 當下
+#     釕住的版本，沒有在這個全新叢集上實際裝過一次。
+#   - pod 直連 harbor.svc.internal:8443（繞過 443→8443 的 NAT 轉址）
+#     這條路徑，跟它需要的 ufw 規則（見 day1.yml），都沒有
+#     真機測過。
+#   - kyverno generate policy 真的把 caddy-local-ca clone 進 argocd
+#     namespace 的時機，有沒有搶在 image-updater pod 嘗試掛載這個
+#     Secret 之前完成——兩者理論上有一個短暫的競跑窗口，跟這個專案
+#     既有的「ExternalSecret/ConfigMap 在 chart 資源都已經套用之後才由
+#     playbook 的 task 建立，靠 kubelet 重試自癒」同一個已接受的風險
+#     等級（2026-12-16 起這些資源已經不是 Helmfile hook，是
+#     day1.yml 緊接在 helmfile apply 之後的 task，排序只會
+#     更早、不會更晚）。

@@ -2,7 +2,7 @@
 k3s_config_dir: /etc/rancher/k3s
 
 # k3s 不是透過 apt 裝的套件（preseed_packages 完全不會看到這個名字），
-# 是 k3s-install.yml 在 VM 上才跑 curl get.k3s.io 現場裝——版本號釘在這裡，
+# 是 day0/install.yml 在 VM 上才跑 curl get.k3s.io 現場裝——版本號釘在這裡，
 # 跟這個專案一路以來「版本號集中放 var/*.yaml，不要散落在 shell 字面值裡」
 # 的慣例一致（比照 var/images.yaml 的做法）。值借用
 # /var/projects/lg-laravel 的 meta.json 當下釕住的版本，純粹是借用一個
@@ -11,13 +11,13 @@ k3s_version: "v1.37.2+k3s1"
 
 # helm/helmfile/helm-diff 不是這個檔案的事——它們是 day0 的
 # software-install.sh 裝好的通用操作者工具（跟 task/gum/yq/rc 同一批），
-# 版本號釘在那支腳本自己裡面，不在這份 var/*.yaml。k3s-install.yml 部署
+# 版本號釘在那支腳本自己裡面，不在這份 var/*.yaml。day0/install.yml 部署
 # Cilium/node-local-dns（network 層）用的版本號也不在這裡——那組版本號
 # 只活在 custom/preseed_iso/srv/k3s/helmfile/network.yaml.gotmpl 自己的
 # version: 欄位，見該檔案開頭的說明：初次安裝跟之後的 reconcile 用同一份
 # 檔案、同一個版本來源，不需要在這裡另外維護一份要手動保持同步的副本。
 
-# k3s-install.yml 跑 helmfile -f network.yaml.gotmpl -e <這個值> apply 要用的
+# day0/install.yml 跑 helmfile -f network.yaml.gotmpl -e <這個值> apply 要用的
 # 環境名稱——對應 custom/preseed_iso/srv/k3s/helmfile/values/network/ 底下
 # cilium-stage.yaml/cilium-production.yaml 這組依環境覆寫的檔案（跟
 # /var/projects/lg-laravel 的

@@ -44,7 +44,7 @@ ROOT_TOKEN=$(openbao_root_token)
 # rustfs 多了 metrics-reader（otel-collector 的 bucket-exporter 用）——
 # 原本的清單停在四類，後來新增的 KV 路徑在這裡查不到，看起來像「沒存」
 # 其實只是選單過時。2026-12-14 補 k3s（cluster-token，generate-token.sh/
-# k3s-install.yml 寫進去的那把；專用的查詢入口是 openbao/k3s/
+# day0/install.yml 寫進去的那把；專用的查詢入口是 openbao/k3s/
 # show-token.sh，這裡只是讓「任何密碼都查得到」的承諾不漏這一格）。
 category=$(printf '%s\n' harbor forgejo rustfs docker nas dex k3s | gum choose --header "選擇類別：")
 [ -z "$category" ] && exit 0

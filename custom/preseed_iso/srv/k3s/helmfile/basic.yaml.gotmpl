@@ -12,20 +12,22 @@
 # 叢集有任何關聯。
 
 # stage/production 兩個環境名稱都要在這裡宣告——根 helmfile.yaml 的 -e
-# 會原樣傳給每個子 helmfile，子檔案沒宣告那個名稱直接報錯。宣告時順便
-# 把共用值 environments/default.yaml 掛上（這份檔案的 release 真的有吃
-# .Values.wg_cluster_vm_address），單獨執行（helmfile -f
-# basic.yaml.gotmpl -e stage apply）也拿得到值，不再靠根檔案的
-# helmfiles: values: 轉傳（那段已經移除，見根檔案的說明）。
-# environments 要自成一個 YAML part（下面的 ---），Helmfile v1 的硬
-# 規定，見 network.yaml.gotmpl 同位置的說明。
+# 會原樣傳給每個子 helmfile，子檔案沒宣告那個名稱直接報錯。
+#
+# 2026-12-16 這裡不再掛 environments/default.yaml——這份檔案原本唯一
+# 吃 .Values 的地方是 eso release 的 ClusterSecretStore hook
+# （.Values.openbao_service_alias），現在這段邏輯整個搬進
+# day0/1.yml（kyverno/eso 的 hook 全部改用
+# kubernetes.core.k8s，理由跟完整說明見該檔案開頭，這份檔案因此不再有
+# 任何 .Values 引用）。保留 .gotmpl 副檔名只是為了不在這次異動裡牽連
+# helmfile.yaml/day0/1.yml 裡所有指到這個檔名的地方，不是
+# 這份檔案還需要 Go template 求值——純粹是歷史包袱，之後有人想順手
+# 改名成 basic.yaml 也沒有語意上的問題。environments 要自成一個 YAML
+# part（下面的 ---），Helmfile v1 的硬規定，見 network.yaml.gotmpl
+# 同位置的說明。
 environments:
-  stage:
-    values:
-      - ./environments/default.yaml
-  production:
-    values:
-      - ./environments/default.yaml
+  stage: {}
+  production: {}
 ---
 repositories:
   - name: cnpg
@@ -43,10 +45,33 @@ releases:
     version: "3.8.2"
     # wave: rest——跟 cnpg/cert-manager（wave: prereq）沒有任何依賴關係，
     # 不需要等它們，見 plugin-barman-cloud release 自己的完整說明。
+    #
+    # timeout 從 180 拉高到 300——2026-12-15 真機查過 log：
+    # kyverno-background-controller 第一次啟動時去 watch 它自己這個
+    # chart 自己裝的 CRD（MutatingPolicy.policies.kyverno.io），CRD 當下
+    # 還沒在 apiserver 註冊完成（"no matches for kind MutatingPolicy"）
+    # ——controller-runtime 內部對這個 cache sync 有一個寫死的 ~120 秒
+    # 逾時，第一次剛好沒趕上就被判定逾時、crash，Kubernetes 自動重啟後
+    # 第二次（CRD 這時已經完全註冊好）就正常起來了。
+    #
+    # 2026-12-16 真機追查後補上真正的根因（當時「這台 VM 資源吃緊讓
+    # CRD 註冊比平常慢」只說對了一半）：CRD 註冊慢不是單純「比平常慢」，
+    # 是這一波（wave: rest）helmfile 預設**平行**裝四個 release，kyverno
+    # + external-secrets 的 46 個巨型 CRD 在同一個 13 秒窗口內一起灌進
+    # apiserver，這台 2GB RAM 的 range VM 當時 swap 用到 98%，apiserver
+    # 的 CRD controller/OpenAPI 聚合直接堵死——真機量到一批 CRD（kyverno
+    # 的 cleanuppolicies/globalcontextentries/validatingpolicies、eso 的
+    # externalsecrets/pushsecrets 等 8 個）卡了整整 11 分鐘才一起
+    # Established。對症修法是兩個：day0/1.yml 的 helmfile 加
+    # --concurrency 1（循序安裝，CRD 洪峰消失），加上下面 values 把
+    # reports/cleanup 兩個沒有消費者的 controller 關掉省記憶體——timeout
+    # 調到 600 當保險（使用者定的可接受上限：預期對症修法生效後用不到
+    # 這麼久，但這台 VM 資源太緊、留一點餘裕；不接受更長——900 之類的
+    # 值等於用 timeout 硬吃 11 分鐘的病態延遲，那是掩蓋問題不是解決）。
     labels:
       wave: rest
     wait: true
-    timeout: 180
+    timeout: 600
     values:
       # 參考專案跑 2 個 replica——這裡先降成 1，這台 VM 目前只有單一
       # control-panel 節點,2 個 replica 不會提升可用性,只會多佔資源。
@@ -54,17 +79,61 @@ releases:
       - admissionController:
           replicas: 1
           crdWatcher: true
-    # 參考專案另外套用了幾個 ClusterPolicy（防 namespace 撞名、擋
-    # agent 的 ExternalSecret 路徑）——那些策略跟它自己「每個 agent 一個
-    # per-dev namespace」的多租戶模型綁在一起，這個 k3s 叢集目前沒有那個
-    # 模型,不照抄,真的需要類似的 admission policy 再另外寫。
+        # 2026-12-16 使用者定案：reports/cleanup 兩個 controller 整個關掉
+        # ——kyverno 完整版是 4 個 controller，這顆 cluster 對 kyverno 的
+        # 唯一消費者是 day0/1.yml 建的 sync-caddy-local-ca
+        # （generate policy，2026-12-16 起從這個 release 自己的 hook
+        # 搬過去，見下面該 release 自己的說明），只需要 admissionController
+        # （chart 核心、所有 policy
+        # 的 webhook 入口）+ backgroundController（generate/
+        # mutate-existing 類 policy 的執行者，generateExisting 回填也靠
+        # 它）。reportsController 服務的是 Audit 模式的違規報表
+        # （PolicyReport/ClusterPolicyReport），cleanupController 服務的
+        # 是 CleanupPolicy 定時刪資源——兩者這裡都沒有任何消費者；連參考
+        # 專案 lg-laravel 那三條 SA ValidatingPolicy（deny-agent-
+        # external-secrets 等）也全是 validationActions: [Deny] +
+        # background.enabled: false 的 admission 時擋下模式，就算未來
+        # 搬過來也不需要這兩個 controller。真機實測這兩個 Deployment
+        # 合計佔 ~200Mi working set——這台 range VM（2GB RAM，swap 用到
+        # 98%）裝 basic 層時 apiserver 被 46 個巨型 CRD + 記憶體壓力
+        # 聯手壓垮、CRD Establish 拖到 11 分鐘（external-secrets
+        # controller 因此崩了 12 次），砍掉這兩個是記憶體端的對症解法
+        # （安裝端的對症解法是 day0/1.yml 的 --concurrency 1，
+        # 見該檔案的說明）。未來要用 Audit 模式報表時把
+        # reportsController 開回來即可。
+        reportsController:
+          enabled: false
+        cleanupController:
+          enabled: false
+    # 參考專案另外套用了幾個 ValidatingPolicy（防 namespace 撞名、擋
+    # agent 的 ExternalSecret 路徑、agent node pinning）——那些策略跟它
+    # 自己「每個 agent 一個 per-dev namespace」的多租戶模型綁在一起，
+    # 這個 k3s 叢集目前沒有那個模型,不照抄,真的需要類似的 admission
+    # policy 再另外寫。
+    #
+    # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
+    # hook（用 kubectl apply 建 sync-caddy-local-ca 這個 ClusterPolicy，
+    # 全域分發 caddy-proxy 的本地 CA）——helmfile hook 裡塞 kubectl 指令
+    # 這件事，在這個專案已經有 day0/1.yml 這支 playbook 的
+    # 前提下，是相對不理想的實作（跟 CLAUDE.md「k8s 操作走
+    # kubernetes.core，不要 kubectl+shell」同一個原則；而且原本為了讓
+    # Kyverno 自己那段取得「觸發這個 policy 的 Namespace 物件名稱」的
+    # JMESPath 變數語法活過 Helmfile 的 Go template pass，還得發明一個
+    # raw string literal 的跳脫技巧，徒增複雜度——這段說明文字同樣故意
+    # 不把那段語法寫成字面雙大括號，理由跟它本身一樣：這份檔案是
+    # Helmfile 的 Go template 輸入，連註解都會被提前求值）。這個
+    # ClusterPolicy 現在改由
+    # day0/1.yml 的 wave: rest helmfile apply 之後接一個
+    # kubernetes.core.k8s task 建立，JMESPath 語法改用 Ansible 原生的
+    # `!unsafe` YAML tag 標記，不再需要那個土炮跳脫法，完整說明見該
+    # playbook 自己的任務。
 
   - name: cnpg
     namespace: cnpg-system
     createNamespace: true
     chart: cnpg/cloudnative-pg
     version: "0.29.1"
-    # wave: prereq——跟 cert-manager 同一批，k3s-basic-install.yml 的
+    # wave: prereq——跟 cert-manager 同一批，day0/1.yml 的
     # prereq tag 用 --selector wave=prereq 單獨挑出這兩個先跑（彼此不
     # 互相依賴，只是跟 rest 那批有先後關係），見 plugin-barman-cloud
     # release 自己的完整說明。
@@ -90,7 +159,7 @@ releases:
     # version cert-manager.io/v1, ensure CRDs are installed first"——不管
     # needs 寫得多對都沒用，因為連需要排序的 sync 階段都還沒輪到。
     #
-    # 真正的排序責任在 k3s-basic-install.yml 這支 playbook：分兩個 tag、
+    # 真正的排序責任在 day0/1.yml 這支 playbook：分兩個 tag、
     # 兩次完全獨立的 helmfile apply invocation——prereq tag 先對這份檔案
     # 跑一次 `--selector wave=prereq`（cnpg + cert-manager 都標了這個
     # label，這次 invocation 裡只有這兩個互不相依的 release，不會有任何
@@ -125,8 +194,9 @@ releases:
   # 它**不是**給 app 流量的 PKI：任何 hostname 流量的 TLS 一律由
   # caddy-proxy 終止（catch-all.caddy.j2 的 tls internal + on_demand 對
   # 陌生 hostname 現場發證），k3s 裡的 pod 要連 VM 服務（OpenBao 8445、
-  # dex…）信任的是 caddy 的 CA（手動 Secret，見下面 eso hook 跟
-  # ci.yaml.gotmpl 的說明）。所以這裡刻意**不**建任何叢集層級的 root CA/
+  # dex…）信任的是 caddy 的 CA（手動 Secret，見 day0/1.yml
+  # 建 external-secrets/caddy-local-ca 那個 task 跟 day1.yaml.gotmpl 的
+  # 說明）。所以這裡刻意**不**建任何叢集層級的 root CA/
   # ClusterIssuer——2026-12-14 稍早曾建過一棵三層 PKI（root → intermediate
   # → leaf），同一天盤點後發現零消費者（上述 webhook 消費者全部自建
   # selfSigned Issuer，不吃叢集層級的樹）就拆掉了。trust-manager 也在同
@@ -149,32 +219,24 @@ releases:
     values:
       - crds:
           enabled: true
-    hooks:
-      # helm 的 --wait（上面 wait: true）只保證 cert-manager 自己的
-      # Deployment 健康，不保證它裝的 CRD 已經能被*其他 release*的 render
-      # 階段解析——plugin-barman-cloud 就是真的撞過這個 race 的例子，見
-      # 該 release 自己的說明。明確等 Established，讓
-      # k3s-basic-install.yml 的 prereq tag（這個 release 就是在這個
-      # tag 裡跑的）真正返回時，CRD 已經確定可用，rest tag 的第二次
-      # invocation 才會安全。
-      - events: ["postsync"]
-        showlogs: true
-        command: "bash"
-        args:
-          - "-c"
-          - |
-            kubectl wait --for=condition=Established \
-              crd/certificates.cert-manager.io \
-              crd/issuers.cert-manager.io \
-              crd/clusterissuers.cert-manager.io \
-              --timeout=60s
+    # 2026-12-16 使用者定案：原本這裡掛了一個 postsync hook
+    # （`kubectl wait --for=condition=Established` 這三個 CRD）——helm
+    # 的 --wait（上面 wait: true）只保證 cert-manager 自己的 Deployment
+    # 健康，不保證它裝的 CRD 已經能被*其他 release*的 render 階段解析
+    # ——plugin-barman-cloud 就是真的撞過這個 race 的例子，見該 release
+    # 自己的說明，所以當初才需要這一步明確等 Established。這段邏輯一樣
+    # 是裸 kubectl 塞進 helmfile hook，搬進 day0/1.yml 的
+    # wave: prereq helmfile apply 之後，改用
+    # kubernetes.core.k8s_info + until/retries（跟 day0/install.yml 裡
+    # coredns rollout 那段等待同一個既有寫法），讓 prereq tag 真正返回
+    # 時 CRD 已經確定可用，rest tag 的第二次 invocation 才會安全。
 
   - name: reloader
     namespace: reloader
     createNamespace: true
     chart: stakater/reloader
     version: "2.2.16"
-    # wave: rest——理由同 kyverno。
+    # wave: rest——跟 cnpg/cert-manager（wave: prereq）沒有任何依賴關係。
     labels:
       wave: rest
     wait: true
@@ -185,67 +247,37 @@ releases:
     createNamespace: true
     chart: external-secrets/external-secrets
     version: "2.9.0"
-    # wave: rest——理由同 kyverno。
+    # wave: rest——跟 cnpg/cert-manager（wave: prereq）沒有任何依賴關係。
+    #
+    # timeout 從 120 拉高到 300——2026-12-15 當時的解釋（webhook pod 的
+    # readiness probe connection refused、資源吃緊起步慢）2026-12-16
+    # 真機重查後確認抓錯了 pod：真正反覆崩潰的是 external-secrets 這個
+    # controller pod 本身（`unable to create controller ... no matches
+    # for kind "ExternalSecret" in version "external-secrets.io/v1"`，
+    # 重啟 12 次、11 分鐘才穩定）——它在等的 externalsecrets CRD 真的
+    # 11 分鐘後才 Established，根因是 apiserver 被同一波平行安裝的 46
+    # 個巨型 CRD + swap 耗盡聯手壓垮，完整分析與對症修法（helmfile
+    # --concurrency 1 + kyverno 砍掉兩個 controller）見 kyverno release
+    # 自己的說明。timeout 調到 600 當保險——使用者定的可接受上限，理由
+    # 同 kyverno release 的 timeout 說明：預期用不到，但不接受更長。
     labels:
       wave: rest
     wait: true
-    timeout: 120
-    hooks:
-      # ClusterSecretStore 指到 control-panel VM 上既有的 OpenBao（走
-      # caddy-proxy 專用的 8445 port，只收 wg-cluster 子網——見 CLAUDE.md
-      # OpenBao 段的「caddy_proxy_openbao_port」說明），不是裝一份新的
-      # OpenBao。auth 用的 token（openbao-k3s-token）跟信任的 CA
-      # （caddy-local-ca）這兩個 Secret，2026-12-15 改成由
-      # k3s-basic-install.yml 這支 playbook 在 wave: rest 跑這個 hook
-      # *之前*就自動建好（使用者要求盡量不要有手動步驟）：
-      #   - openbao-k3s-token：playbook 呼叫新增的
-      #     /srv/scripts/openbao/k3s/eso/generate-token.sh（核發/讀回
-      #     一把掛 k3s-eso-reader policy 的 Vault token，冪等），不是
-      #     show-ci-token.sh（那支核發的 k3s-ci-reader policy 範圍寫死
-      #     只能讀 harbor/local-robot，是給另一個完全不同的消費者用的，
-      #     範圍不對，不能借用）。
-      #   - caddy-local-ca：playbook delegate_to: ansible_runner_host
-      #     直接讀 VM 上的 /srv/caddy/data/pki/authorities/local/
-      #     root.crt，不需要操作者手動 scp。
-      #
-      # 這兩個 Secret 本身**不能**反過來交給 ESO/OpenBao 管理（例如改用
-      # ExternalSecret 從 OpenBao 同步下來）——它們是讓 ESO 能連上
-      # OpenBao 的材料本身（一個是認證用的 token，一個是驗證 OpenBao
-      # 那個 HTTPS 端點是否可信的 CA），邏輯上不可能靠「透過這座橋同步
-      # 下來的方式」建立這座橋，是結構性的雞生蛋問題，不是這裡偷懶。
-      # 之後任何跟這座橋本身無關的密碼（例如某個 day-2 app 的資料庫
-      # 密碼），才是正常用 ExternalSecret 走 ESO 去 OpenBao 拿的範圍。
-      #
-      # 如果這兩個 Secret 真的不存在（例如有人繞過 basic-install.sh、
-      # 單獨對這份檔案跑 helmfile），下面的 ClusterSecretStore 會直接卡
-      # NotReady，不會擋住其他 release——跑一次 basic-install.sh 讓這個
-      # hook 重新 apply 即可（helmfile sync 重跑一樣是 idempotent 的
-      # kubectl apply）。
-      - events: ["postsync"]
-        showlogs: true
-        command: "bash"
-        args:
-          - "-c"
-          - |
-            kubectl apply -f - <<EOF
-            apiVersion: external-secrets.io/v1
-            kind: ClusterSecretStore
-            metadata:
-              name: openbao
-            spec:
-              provider:
-                vault:
-                  server: "https://{{ .Values.wg_cluster_vm_address }}:8445"
-                  path: secret
-                  version: v2
-                  caProvider:
-                    type: Secret
-                    name: caddy-local-ca
-                    key: ca.crt
-                    namespace: external-secrets
-                  auth:
-                    tokenSecretRef:
-                      name: openbao-k3s-token
-                      key: token
-                      namespace: external-secrets
-            EOF
+    timeout: 600
+    # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
+    # hook，用 kubectl apply 建一個指到 control-panel VM 既有 OpenBao
+    # 的 ClusterSecretStore（走 caddy-proxy 專用的 8445 port，只收
+    # wg-cluster 子網——見 CLAUDE.md OpenBao 段的
+    # 「caddy_proxy_openbao_port」說明，不是裝一份新的 OpenBao）。這段
+    # 邏輯整個搬進 day0/1.yml，改用 kubernetes.core.k8s，
+    # 理由同 kyverno release 上面的說明。
+    #
+    # 要留意的只有：ClusterSecretStore 的 server 位址（openbao 的
+    # service alias，不是裸 IP——理由見 service-aliases.yaml 開頭的
+    # 說明：IP literal 依 RFC 6066 不能放進 SNI 欄位）跟 auth 用的兩個
+    # Secret（openbao-k3s-token、caddy-local-ca）本身**不能**反過來交給
+    # ESO/OpenBao 管理（例如改用 ExternalSecret 從 OpenBao 同步下來）
+    # ——它們是讓 ESO 能連上 OpenBao 的材料本身，邏輯上不可能靠「透過
+    # 這座橋同步下來的方式」建立這座橋，是結構性的雞生蛋問題，這點跟
+    # 搬不搬去 playbook 無關，完整說明見 day0/1.yml 自己的
+    # 任務。

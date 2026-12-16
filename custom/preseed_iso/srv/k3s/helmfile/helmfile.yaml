@@ -1,12 +1,15 @@
-# k3s 叢集的 helmfile 套件入口——照使用者指定的五層分檔：
+# k3s 叢集的 helmfile 套件入口——分層（原本是使用者指定的五層，
+# 2026-12-15/16 兩次合併後剩四層：workflow 層先併進 day1，ci 層接著也
+# 併進 day1——CI 跟 CD 本來就該一起完成，見 day1.yaml.gotmpl 開頭的
+# 完整說明）：
 #   network（cilium、node-local-dns——初次安裝已經不靠這份檔案了，見下面
 #   單獨一段的說明）
 #   basic（kyverno、cnpg、cert-manager、reloader、eso）
 #   monitor（kube-prometheus-stack、perses）
-#   ci（basic-ci、argo-workflow、argo-events——hook with forgejo）
-#   workflow（dapr）
+#   day1（CI：argo-workflows + argo-events——hook with forgejo；
+#   CD：argo-cd + argocd-image-updater；dapr）
 #
-# **2026-12-11：network/basic/ci 三層改成 .gotmpl 副檔名**——這個專案釕住
+# **2026-12-11：network/basic 等層改成 .gotmpl 副檔名**——這個專案釕住
 # 的 helmfile 是 v1.8.7（見 software-install.sh），v1 是硬性 breaking
 # change：只有 .gotmpl/.tmpl 副檔名的檔案才會被當 Go template 渲染，純
 # .yaml 副檔名的檔案（helmfiles: 清單指到的子檔案、任何一個 release 的
@@ -17,21 +20,23 @@
 # 語法,不帶 -e 跑 helmfile build 直接在這一行炸 "map has no entry for
 # key tld"——連 # 註解都被當真的運算式執行,跟 CLAUDE.md 的
 # Template-render comment trap 同一件事,所以這整段只用散文描述,不寫
-# 字面語法）。network/basic/ci 三個子檔案自己的內容裡真的有引用
+# 字面語法）。network/basic/day1 三個子檔案自己的內容裡真的有引用
 # Environment.Name/Values 這類要被求值的語法,改成 .gotmpl 才會生效,見
-# 下面 helmfiles: 清單裡的路徑。monitor.yaml/workflow.yaml 沒有這類
-# 語法,維持純 .yaml 即可。
+# 下面 helmfiles: 清單裡的路徑。monitor.yaml 沒有這類語法,維持純 .yaml
+# 即可。
 # 這份資料夾本身是 day1.deb 既有的「custom/preseed_iso/srv/ → /srv/」
 # 整棵複製任務順手帶過去的（不是額外寫的 task），VM 上的路徑是
 # /srv/k3s/helmfile/。k3s 本身是用 custom/preseed_iso/bootstrap/k3s/
-# k3s-install.sh 另外手動裝的（見該腳本開頭的說明：跟 apply.sh 那條
-# day-1 bootstrap 鏈無關）——network 這一層是例外，k3s-install.yml
-# 自己會直接跑 `helmfile -f /srv/k3s/helmfile/network.yaml.gotmpl apply`
-# （見 network.yaml.gotmpl 開頭的說明），basic/monitor/ci/workflow 這四層
-# 還是操作者裝好 k3s 之後自己手動跑 helmfile apply 的範圍——其中 basic
-# 層有一支包裝腳本 ~/bootstrap/k3s/basic-install.sh（本體還是同一句
-# helmfile apply，只是多了前提檢查跟 -e 環境名稱的自動讀取，見該腳本
-# 開頭的說明），monitor/ci/workflow 目前還是直接下 helmfile 指令。
+# day0/install.sh 另外手動裝的（2026-12-16 從 k3s-install.sh 改名，
+# 見該腳本開頭的說明：跟 apply.sh 那條 day-1 bootstrap 鏈無關）——
+# network 這一層是例外，day0/install.yml 自己會直接跑 `helmfile -f
+# /srv/k3s/helmfile/network.yaml.gotmpl apply`（見 network.yaml.gotmpl
+# 開頭的說明），basic/monitor/day1 這三層還是操作者裝好 k3s 之後自己
+# 手動跑 helmfile apply 的範圍——basic/day1 兩層各自有一支包裝腳本
+# （~/bootstrap/k3s/day0/1.sh、~/bootstrap/k3s/day1.sh，本體還是同一句
+# helmfile apply，只是多了前提檢查、-e 環境名稱的自動讀取、跟 pod→這台
+# VM 自己位址的 ufw 放行規則，見各自腳本/playbook 開頭的說明），monitor
+# 目前還是唯一直接下 helmfile 指令的一層。
 #
 # 內容大多是從 /var/projects/lg-laravel/scripts/tasks/bootstrap-infra.yaml
 # 整理出來的,借用它已經驗證過的 chart 版本組合（見
@@ -44,7 +49,7 @@
 #     client_id 固定是 "argo-workflows"）
 #   - ci-daemon（buildkitd）：不裝,argo-workflows 的 CI pipeline 直接接
 #     上 VM 既有的那份（8444 port）
-# 見 ci.yaml.gotmpl/basic.yaml.gotmpl 各自 release 開頭的完整說明。
+# 見 day1.yaml.gotmpl/basic.yaml.gotmpl 各自 release 開頭的完整說明。
 #
 # 跨檔案共用的值（tld、這台 VM 的 wg-cluster 位址）集中在
 # environments/default.yaml,操作者要照那份檔案開頭的說明手動填好實際值
@@ -58,23 +63,23 @@
 # repositories:,不靠這個根檔案才能單獨執行）。
 #
 # network.yaml.gotmpl 是例外：Cilium/node-local-dns 的*初次*安裝現在直接
-# 是 k3s-install.yml 自己的一部分（這顆 cluster disable-kube-proxy +
+# 是 day0/install.yml 自己的一部分（這顆 cluster disable-kube-proxy +
 # flannel-backend=none,一裝好就沒有任何 CNI,不能等操作者之後想起來才
 # 手動跑這份檔案）。這份檔案本身沒有刪、也還留在下面的 helmfiles:
 # 清單裡，純粹是給之後要升版本/reconcile 設定用的管道——`helm upgrade
 # --install` 本身冪等，重跑這份檔案（連同它自己的 postsync hook）不會把
-# k3s-install.yml 裝好的東西弄壞，版本號就只存在這一個地方
+# day0/install.yml 裝好的東西弄壞，版本號就只存在這一個地方
 # （network.yaml.gotmpl 自己的 version: 欄位），沒有第二個地方要手動保持
 # 同步。
 
 # 環境是 stage/production 兩個名稱（不是單一 default）——跟
-# network.yaml.gotmpl/k3s-install.yml 的 -e、參考專案 bootstrap-infra.yaml
+# network.yaml.gotmpl/day0/install.yml 的 -e、參考專案 bootstrap-infra.yaml
 # 整條 ENV 驅動的慣例一致。兩個環境掛同一份 environments/default.yaml
 # （目前沒有任何共用值真的分環境；分環境的只有 network 層的 cilium
 # values，那是 network.yaml.gotmpl 自己 per-release 的事）；檔名維持
 # default.yaml 不改——它的語意是「跨檔案共用的手填值」，不是「default
 # 環境專用」。跑這份檔案一律帶 -e stage 或 -e production（跟
-# k3s-install.yml 傳給 network.yaml.gotmpl 的值同一套，見 var/k3s.yaml
+# day0/install.yml 傳給 network.yaml.gotmpl 的值同一套，見 var/k3s.yaml
 # 的 k3s_helmfile_environment）；不帶 -e 會落到隱含的 default 環境——
 # 這裡刻意不宣告它，讓「.Values 缺值」「找不到 cilium-default.yaml」
 # 這類錯誤在 render 階段就爆出來，不要默默用空值裝完。
@@ -107,5 +112,4 @@ helmfiles:
   - path: ./network.yaml.gotmpl
   - path: ./basic.yaml.gotmpl
   - path: ./monitor.yaml
-  - path: ./ci.yaml.gotmpl
-  - path: ./workflow.yaml
+  - path: ./day1.yaml.gotmpl

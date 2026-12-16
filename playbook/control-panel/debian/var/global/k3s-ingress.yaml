@@ -9,7 +9,7 @@
 #
 # k3s 這個發行版內建的 Traefik 是透過它自己的 HelmChart/HelmChartConfig
 # CRD（helm-controller）部署的，不是走這個專案自己的 helmfile 分層
-# （network/basic/monitor/ci/workflow.yaml）——要蓋掉它的 service 設定，
+# （network/basic/monitor/day1 各自的 helmfile 分檔）——要蓋掉它的 service 設定，
 # 正確做法是在 k3s 自動部署 manifest 的目錄
 # （/var/lib/rancher/k3s/server/manifests/）放一份額外的 HelmChartConfig
 # （不能動 k3s 自己產生的 traefik.yaml，那份每次開機會被覆寫回預設值），

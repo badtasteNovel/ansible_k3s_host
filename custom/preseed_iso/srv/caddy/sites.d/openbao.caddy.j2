@@ -35,7 +35,20 @@
 # Caddy 這裡只負責 TLS 終止跟「wg-cluster 子網才摸得到這個埠」這一層，不
 # 做任何應用層的路徑/方法過濾。還沒有拿真正的 k3s cluster 實機驗證過這條
 # 路徑。
+#
+# tls internal { on_demand }——2026-12-15 補上，跟 catch-all.caddy.j2
+# 同一個修法。這個 site 位址只有 port、沒有宣告 hostname，沒有
+# on_demand 的話不會貢獻任何 subject 進 apps.tls.automation.policies，
+# 跟 catch-all 修好之前是同一個情境。k3s 側（ESO 的 ClusterSecretStore）
+# 2026-12-15 起改成用 openbao_service_alias 連（見
+# basic.yaml.gotmpl/service-aliases.yaml 的說明），連線會真的帶 SNI 過
+# 來，需要 on_demand 讓 Caddy 現場簽一張吻合這個別名的憑證——沒有
+# on_demand，一個陌生 SNI 的連線在這個情境下大概率直接被拒絕。tls
+# internal 是本機自己的 CA，跟 catch-all 一樣沒有外部濫用疑慮，不需要
+# 額外的 ask 授權端點。還沒有拿真正的 k3s cluster 實機驗證過這個組合。
 :{{ caddy_proxy_openbao_port }} {
-	tls internal
+	tls internal {
+		on_demand
+	}
 	reverse_proxy 127.0.0.1:{{ openbao_api_port }}
 }

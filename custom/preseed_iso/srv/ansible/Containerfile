@@ -153,7 +153,7 @@ RUN python3 -m venv /opt/ansible-venv \
     && /opt/ansible-venv/bin/pip install --no-cache-dir ansible-core
 ENV PATH="/opt/ansible-venv/bin:${PATH}"
 
-# kubernetes.core 集合——k3s-install.yml 的「等待 cilium BPF 路由 active」/
+# kubernetes.core 集合——day0/install.yml 的「等待 cilium BPF 路由 active」/
 # 「檢查 coredns race window」兩個 task 用這個集合的 k8s_info/k8s_exec/
 # k8s_log/k8s_json_patch 模組直接打 K8s API，取代原本的 kubectl+shell
 # 寫法（2026-12-11 使用者明確要求）。版本釘死（v7.0.0，目前 galaxy 上的

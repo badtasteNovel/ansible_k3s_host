@@ -7,7 +7,7 @@ set -euo pipefail
 # config.sh 裡的 K3S_CLUSTER_TOKEN_KV。
 #
 # 用途：agent 要加入 cluster 時，操作者查這個值帶過去（k3s server 端的
-# config.yaml.d 是 k3s-install.yml 渲染的，裡面已經有同一個值）。
+# config.yaml.d 是 day0/install.yml 渲染的，裡面已經有同一個值）。
 #
 # 用法：sudo -u openbao /srv/scripts/openbao/k3s/show-token.sh
 # （呼叫身份檢查在 decode/openbao-cli.sh 裡，openbao 或 root 都放行）

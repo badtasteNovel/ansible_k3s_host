@@ -3,27 +3,32 @@
 # 的（Dex 的 redirectURI、show-ci-token.sh 的 token）。2026-12-15 使用者
 # 糾正：wg_cluster_vm_address 不是這種值，這台 VM 自己的 wg-cluster 介面
 # 永遠知道正確答案，所以這裡故意不宣告這個 key——由
-# ~/bootstrap/k3s/basic-install.sh 現場查（source config.sh 重用
-# wg_gateway_ip()，跟 k3s-install.yml 部署 network 層時用
+# ~/bootstrap/k3s/day0/1.sh 現場查（source config.sh 重用
+# wg_gateway_ip()，跟 day0/install.yml 部署 network 層時用
 # --state-values-set 帶 wgClusterVmAddress 進去是同一招，見該腳本自己的
 # 說明）、用 `helmfile --state-values-set wg_cluster_vm_address=<現查到的
 # 值>` 蓋進來，不需要、也不應該在這裡寫死任何字面值。
 #
-# 有人略過 basic-install.sh、直接手動下 helmfile 指令的話：少了這個 key
-# 會在 eso release 的 hook 噴 "map has no entry for key"（helmfile v1 對
-# 缺值的既有行為，這個專案其他地方也是靠這個明顯失敗，見 helmfile.yaml
-# 開頭的說明）——這是刻意的，比塞一個看起來合理但其實是假的佔位值安全：
-# 假值只會讓 ClusterSecretStore 悄悄指到錯的位址，噴錯才會讓人回頭用
-# basic-install.sh。
+# 2026-12-15 更新：eso release 的 ClusterSecretStore 不再直接吃這個
+# key——改成用 openbao_service_alias（固定值，day0/1.yml 從
+# service-aliases.yaml 讀出來再用 --state-values-set 帶進去，理由見
+# basic.yaml.gotmpl 該 hook 自己的完整說明：k3s 側連 OpenBao 要帶 SNI，
+# Caddy 的 on_demand 才簽得出吻合的憑證，裸 IP 連線沒有 SNI 這條路）。
+# wg_cluster_vm_address 目前在整個 basic/ci 層已經沒有任何 .gotmpl
+# release 真的引用，上面這段「故意不宣告」的歷史原因還是成立（這個值
+# 真的因 VM 而異、不該手填），只是暫時沒有消費者；如果之後有別的 release
+# 需要用到這台 VM 的 wg-cluster 位址本身（不是走別名），一樣是用這個
+# key、一樣不該在這裡寫死字面值。
 
 # 2026-12-15 盤點：這個 key 跟 basic.yaml.gotmpl 完全無關——
-# basic-install.sh 刻意不檢查這個值。唯一的消費者是 ci.yaml.gotmpl
+# day0/1.sh 刻意不檢查這個值。唯一的消費者是 day1.yaml.gotmpl
 # （argo-workflow 的 redirectUrl 猜測值、Forgejo webhook 的 API URL），
-# 等真的要做 ci 層時再處理，不是 basic 層這次要管的範圍。
+# （原 ci 層，2026-12-16 併入），不是 basic 層要管的範圍。
 tld: internal
 
 # OpenBao／ci-daemon 都是 caddy-proxy 終止 TLS，憑證是 caddy-proxy 自己的本地 CA
 # （/srv/caddy/data/pki/authorities/local/root.crt），不是公開受信任的 CA——
-# 這份 helmfile 不會幫你把它匯入 k3s，操作者要自己 scp 出來、建成
-# external-secrets namespace 底下一個叫 caddy-local-ca 的 Secret（key: ca.crt），
-# 見 basic.yaml.gotmpl 裡 eso 這個 release 的 hook 說明。
+# 這份 helmfile 不會幫你把它匯入 k3s——這個 Secret 現在是
+# day0/1.yml 自己建的（讀 VM 上的 root.crt 檔案，見該 playbook
+# 建立 caddy-local-ca Secret 那個 task 的說明），不需要操作者手動
+# kubectl create。

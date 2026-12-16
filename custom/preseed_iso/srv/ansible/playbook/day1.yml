@@ -1,0 +1,393 @@
+---
+
+- name: '部署 k3s day1 層（CI：argo-workflows + argo-events；CD：argo-cd + argocd-image-updater；dapr——/srv/k3s/helmfile/day1.yaml.gotmpl，ci 層 2026-12-16 併入，見該檔案開頭的說明），操作者在 day0/1.sh 之後手動跑'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  # wireguard_cluster_vm_address 由 config.sh 的 run_navigator() 對每一支
+  # playbook 無條件用 --extra-vars 現場查、蓋進來，見 day0/install.yml
+  # 開頭同一段說明、wg_gateway_ip() 自己的完整說明——這裡不用再現場查一次。
+
+  vars_files:
+    - /srv/ansible/var/k3s.yaml
+
+  tasks:
+    # ────────────────────────── 前提：k3s 已經活著 ──────────────────────────
+    #
+    # 跟 day0/1.yml 同一個 ground truth（直接問 k3s API），不是
+    # 跟其他服務一樣靠檔案存不存在當冪等標記。這支 playbook 故意不另外
+    # 檢查 basic 層是不是已經裝過——下面建立 local-registry-auth 那個
+    # task 要用的 ClusterSecretStore（openbao，basic 層的 eso release
+    # 建的）真的不存在時，ExternalSecret 只會卡 NotReady，不會擋住
+    # dapr/argocd 本體；跟這個專案「不需要為每個可能的缺漏都加一層擋下」
+    # 的既有慣例一致。
+    - name: '確認 k3s 已經在運行'
+      ansible.builtin.command: kubectl --kubeconfig={{ k3s_config_dir }}/k3s.yaml get nodes
+      delegate_to: ansible_runner_host
+      become: true
+      register: k3s_day1_nodes_check
+      changed_when: false
+      failed_when: false
+
+    - name: 'k3s 沒在運行就擋下來'
+      ansible.builtin.fail:
+        msg: 'k3s 還沒在運行——先跑 ~/bootstrap/k3s/day0/install.sh'
+      when: k3s_day1_nodes_check.rc != 0
+
+    # ────────────── 放行 pod → caddy-proxy:8443 / ci-daemon:8444 ──────────────
+    #
+    # real bug 的同一類問題，見 day0/install.yml 開頭放行 pod→apiserver:6443
+    # 那個 task 自己的完整說明：cilium 的 kube-proxy-replacement 把目的地
+    # 是「這台 VM 自己的某個位址」的流量交給一般核心網路層處理，這台 VM
+    # 的 ufw 是 default deny (incoming)，firewall-day1.sh.j2 對
+    # caddy_proxy_internal_port（8443）現有的放行名單只有
+    # wireguard_cluster_peer_subnet/wireguard_basic_peer_subnet/
+    # lan_subnet/10.90.0.0/24（ansible-builder-network），
+    # caddy_proxy_ci_daemon_port（8444）更只有
+    # wireguard_cluster_peer_subnet——沒有一條認得 cilium 的 pod CIDR：
+    #   - argocd-image-updater 打 harbor.svc.internal:8443（查 registry
+    #     digest，day1.yaml.gotmpl 自己的說明：故意直連 8443、不走
+    #     443→8443 的 NAT 轉址，迴避那條 NAT 規則只認 wg-cluster 介面/
+    #     LAN 來源、不認 pod 封包的問題）；
+    #   - argo-workflows 的 SSO 打 https://dex.svc.internal（沒寫埠號
+    #     預設 443 → 同一個 8443）；
+    #   - buildctl client 打 tcp://ci-daemon.svc.internal:8444
+    #     （buildkitd）。
+    # 不放行的話全部會被默默 DROP。
+    #
+    # 這些規則不放進 firewall-day0.sh.j2/firewall-day1.sh.j2——那兩支是
+    # build time 渲染的 day0/day1 營運範圍，pod CIDR 是 runtime-only、
+    # k3s 自己才知道的值，跟 6443 那條故意不放進去的理由一模一樣，見
+    # day0/install.yml 開頭那個 task 自己的說明。這裡跟那個 task 一樣
+    # 現場讀 cilium 自己的 values 檔，不在這支 playbook 裡另外維護一份
+    # 重複的 pod CIDR 字面值。
+    - name: '讀 cilium 的 pod CIDR（values/network/cilium.yaml 的 ipam.operator.clusterPoolIPv4PodCIDRList，不在這裡另外維護一份重複的字面值）'
+      ansible.builtin.slurp:
+        src: /srv/k3s/helmfile/values/network/cilium.yaml
+      register: day1_cilium_values_file
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '解析 pod CIDR'
+      ansible.builtin.set_fact:
+        k3s_day1_pod_cidr: "{{ (day1_cilium_values_file.content | b64decode | from_yaml).ipam.operator.clusterPoolIPv4PodCIDRList[0] }}"
+
+    - name: '放行 pod network（{{ k3s_day1_pod_cidr }}）連這台 VM 自己的 caddy-proxy TLS 埠（{{ wireguard_cluster_vm_address }}:8443）——ufw 對同一條規則本身是冪等的，重跑只會印 Skipping，不會疊加規則'
+      ansible.builtin.command: >-
+        ufw allow proto tcp from {{ k3s_day1_pod_cidr }} to {{ wireguard_cluster_vm_address }} port 8443
+      register: k3s_day1_firewall_rule
+      changed_when: "'Skipping' not in k3s_day1_firewall_rule.stdout"
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '放行 pod network（{{ k3s_day1_pod_cidr }}）連 ci-daemon 的 buildkitd 埠（{{ wireguard_cluster_vm_address }}:8444）'
+      ansible.builtin.command: >-
+        ufw allow proto tcp from {{ k3s_day1_pod_cidr }} to {{ wireguard_cluster_vm_address }} port 8444
+      register: k3s_day1_firewall_rule_8444
+      changed_when: "'Skipping' not in k3s_day1_firewall_rule_8444.stdout"
+      delegate_to: ansible_runner_host
+      become: true
+
+    # ────────────────────────── helmfile apply ──────────────────────────
+    #
+    # 單一 invocation，不像 basic 層要拆兩波 --selector——day1 層的
+    # release 互相之間、跟任何 CRD 都沒有 basic.yaml.gotmpl 那種「別的
+    # chart 內嵌 CRD、diff 預覽階段搶先 render」的問題，見
+    # day1.yaml.gotmpl 自己的說明。
+    #
+    # --concurrency 1——跟 day0/1.yml 同一個 2026-12-16
+    # postmortem 的教訓（該檔案有完整說明）：這一層的五個 release
+    # （argo-workflows/argo-events/argocd/argocd-image-updater/dapr）各自
+    # 都帶 CRD（Workflow/EventBus/Application/Dapr Component…），平行
+    # 安裝會重演 basic 層那次 CRD 洪峰壓垮 apiserver 的事故，循序裝。
+    - name: '部署 day1 層（helmfile -f /srv/k3s/helmfile/day1.yaml.gotmpl -e <stage|production> --concurrency 1 apply，冪等——沒有變動時 helm-diff 判斷沒有要做的事，直接跳過）'
+      ansible.builtin.command: >-
+        helmfile -f /srv/k3s/helmfile/day1.yaml.gotmpl -e {{ k3s_helmfile_environment }}
+        --concurrency 1
+        apply
+      environment:
+        KUBECONFIG: "{{ k3s_config_dir }}/k3s.yaml"
+        HELM_PLUGINS: /usr/local/share/helm/plugins
+      delegate_to: ansible_runner_host
+      become: true
+      changed_when: true
+
+    # ────────────────────── argo-workflows 的 hook 內容：自動建立 ──────────────────────
+    #
+    # 2026-12-16 使用者定案：原本掛在 argo-workflows release 自己
+    # postsync hook 裡的三個資源（kubectl apply 建兩個 ExternalSecret +
+    # 一個 ConfigMap）——helmfile hook 裡塞 kubectl 指令，在這個專案已經
+    # 有這支 playbook 的前提下是相對不理想的實作，跟 CLAUDE.md「k8s 操作
+    # 走 kubernetes.core，不要 kubectl+shell」同一個原則，跟
+    # day0/1.yml 搬 kyverno/eso 兩個 hook 同一批決定、同一天
+    # 動手，完整理由見該檔案開頭的說明。這幾個 task 要排在上面 helmfile
+    # apply 之後——argo-workflow namespace 要等 release 的 createNamespace
+    # 先建出來。
+    - name: '建立 dex-argo-workflow-client ExternalSecret（client_secret 來自 OpenBao 的 secret/dex/argo-workflow，透過 eso 這個 ClusterSecretStore 同步，見 basic.yaml.gotmpl 的 eso release 說明；client_id 是固定字面值，不是密碼，用 target.template 直接塞進同一個 Secret，不是另外建一個獨立的 Secret）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: external-secrets.io/v1
+          kind: ExternalSecret
+          metadata:
+            name: dex-argo-workflow-client
+            namespace: argo-workflow
+          spec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: openbao
+              kind: ClusterSecretStore
+            target:
+              name: dex-argo-workflow-client
+              template:
+                data:
+                  client_id: "argo-workflows"
+            data:
+              - secretKey: client_secret
+                remoteRef:
+                  key: dex/argo-workflow
+                  property: client_secret
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '建立 harbor-local-robot ExternalSecret（account/secret 來自 OpenBao 的 secret/harbor/local-robot）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: external-secrets.io/v1
+          kind: ExternalSecret
+          metadata:
+            name: harbor-local-robot
+            namespace: argo-workflow
+          spec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: openbao
+              kind: ClusterSecretStore
+            target:
+              name: harbor-local-robot
+            data:
+              - secretKey: account
+                remoteRef:
+                  key: harbor/local-robot
+                  property: account
+              - secretKey: secret
+                remoteRef:
+                  key: harbor/local-robot
+                  property: secret
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '建立 ci-daemon-endpoint ConfigMap（buildctl client 連 ci-daemon.svc.internal:8444 用，見 day1.yaml.gotmpl argo-workflows release 自己的說明）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: ci-daemon-endpoint
+            namespace: argo-workflow
+          data:
+            BUILDKIT_HOST: "tcp://ci-daemon.svc.internal:8444"
+      delegate_to: ansible_runner_host
+      become: true
+
+    # ────────────────────── argo-events 的 hook 內容：自動建立 ──────────────────────
+    #
+    # 同一批搬遷、同一個理由。Sensor（真正拿 webhook 事件去觸發哪個
+    # WorkflowTemplate）故意不在這裡建——WorkflowTemplate 還不存在，見
+    # day1.yaml.gotmpl argo-events release 自己的說明。
+    - name: '建立 EventBus（default，argo-events namespace）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: argoproj.io/v1alpha1
+          kind: EventBus
+          metadata:
+            name: default
+            namespace: argo-events
+          spec:
+            nats:
+              native: {}
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '建立 EventSource（forgejo-webhook，argo-events namespace）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: argoproj.io/v1alpha1
+          kind: EventSource
+          metadata:
+            name: forgejo-webhook
+            namespace: argo-events
+          spec:
+            service:
+              ports:
+                - port: 12000
+                  targetPort: 12000
+            webhook:
+              forgejo:
+                endpoint: /forgejo
+                port: "12000"
+                method: POST
+      delegate_to: ansible_runner_host
+      become: true
+
+    # ────────────── Forgejo webhook 註冊（FORGEJO_REPO_PATH 有帶才做） ──────────────
+    #
+    # 跟原本 hook 裡的 bash 邏輯同一個條件：這個叢集不綁死某一個固定的
+    # app repo，FORGEJO_REPO_PATH（例如 "myorg/myrepo"）沒帶就跳過
+    # （純粹裝好 EventBus/EventSource，webhook 等有實際 repo 要接再手動
+    # 重跑）——這支 playbook 正常的操作者呼叫鏈
+    # （bootstrap/k3s/day1.sh）刻意不傳這個變數，repo path 是專案
+    # 專屬資訊，照 control-plane/app 邊界跟著專案走，見本檔開頭說明。
+    # 這是給操作者需要手動接通某一個已存在 repo 時的逃生口，之後系統級
+    # 的 /admin/hooks 單一 webhook 設計（見 CLAUDE.md day1 段）定案前的
+    # 過渡做法。Unverified：lookup('env', ...) 讀的是這支 playbook 執行
+    # 當下 ansible-navigator 進程自己的環境變數，EE 容器是否真的會從
+    # 呼叫端的 shell 繼承這個變數沒有實測過。
+    - name: '讀 FORGEJO_REPO_PATH（沒帶就跳過整個 webhook 註冊）'
+      ansible.builtin.set_fact:
+        k3s_day1_forgejo_repo_path: "{{ lookup('env', 'FORGEJO_REPO_PATH') }}"
+
+    - name: '沒帶 FORGEJO_REPO_PATH 就提示略過'
+      ansible.builtin.debug:
+        msg: 'FORGEJO_REPO_PATH 未設定，略過 Forgejo webhook 註冊（EventBus/EventSource 已就緒）'
+      when: k3s_day1_forgejo_repo_path == ''
+
+    - name: '讀 forgejo-admin 這個 Secret（Forgejo 的管理員帳密——不是走 OpenBao，跟 harbor/local-robot、dex/argo-workflow 不同：forgejo_admin_password 目前只存在 VM 建置時的 custom/.env，沒有對應的 encode.sh 路徑，一樣是手動建的 Secret：kubectl create secret generic forgejo-admin --from-literal=username=<...> --from-literal=password=<...> -n argo-events）'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: v1
+        kind: Secret
+        name: forgejo-admin
+        namespace: argo-events
+      register: k3s_day1_forgejo_admin_secret
+      delegate_to: ansible_runner_host
+      become: true
+      when: k3s_day1_forgejo_repo_path != ''
+
+    - name: '讀不到 forgejo-admin 這個 Secret 就提示略過'
+      ansible.builtin.debug:
+        msg: '讀不到 forgejo-admin 這個 Secret，略過 webhook 註冊（見上面一個 task 的手動建立說明）'
+      when:
+        - k3s_day1_forgejo_repo_path != ''
+        - k3s_day1_forgejo_admin_secret.resources | default([]) | length == 0
+
+    - name: '讀 tld（environments/default.yaml，Forgejo API URL 要用，不在這裡另外維護一份重複的字面值）'
+      ansible.builtin.slurp:
+        src: /srv/k3s/helmfile/environments/default.yaml
+      register: k3s_day1_default_env_file
+      delegate_to: ansible_runner_host
+      become: true
+      when:
+        - k3s_day1_forgejo_repo_path != ''
+        - k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
+
+    - name: '向 Forgejo 註冊 push webhook（type: gitea，接 argo-events 的 forgejo-webhook EventSource；失敗不影響其他步驟，跟原本 hook 裡的非致命處理一致）'
+      ansible.builtin.uri:
+        url: "https://forgejo.{{ (k3s_day1_default_env_file.content | b64decode | from_yaml).tld }}/api/v1/repos/{{ k3s_day1_forgejo_repo_path }}/hooks"
+        method: POST
+        user: "{{ k3s_day1_forgejo_admin_secret.resources[0].data.username | b64decode }}"
+        password: "{{ k3s_day1_forgejo_admin_secret.resources[0].data.password | b64decode }}"
+        force_basic_auth: true
+        body_format: json
+        body:
+          type: gitea
+          config:
+            url: "http://forgejo-webhook-eventsource-svc.argo-events.svc.cluster.local:12000/forgejo"
+            content_type: json
+          events: [push]
+          active: true
+        status_code: [201]
+      delegate_to: ansible_runner_host
+      register: k3s_day1_forgejo_webhook_result
+      failed_when: false
+      no_log: true
+      when:
+        - k3s_day1_forgejo_repo_path != ''
+        - k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
+
+    - name: '印出 Forgejo webhook 註冊結果'
+      ansible.builtin.debug:
+        msg: >-
+          {{ '✅ Forgejo webhook 已建立（' ~ k3s_day1_forgejo_repo_path ~ '）'
+             if (k3s_day1_forgejo_webhook_result.status | default(0)) == 201
+             else '⚠️  建立 Forgejo webhook 失敗（HTTP ' ~ (k3s_day1_forgejo_webhook_result.status | default('unknown')) ~ '），不影響其他步驟' }}
+      when:
+        - k3s_day1_forgejo_repo_path != ''
+        - k3s_day1_forgejo_admin_secret.resources | default([]) | length > 0
+
+    # ────────────────── argocd-image-updater 的 hook 內容：自動建立 ──────────────────
+    #
+    # 同一批搬遷。local-registry-auth 是 dockerconfigjson 格式的
+    # Secret，給 image-updater 的 config.registries[].credentials 讀——
+    # 帳密一樣來自 OpenBao 的 harbor/mirror-puller（跟 containerd mirror
+    # 共用同一組 pull-only robot，不生新憑證）。target.template.data 裡
+    # 組 dockerconfigjson 的那行，裡面的 {{ .account }}/{{ .secret }}/
+    # b64enc 是 ESO 自己的 Go template 語法（sprig 函式庫，ESO
+    # controller 同步這個 ExternalSecret 時才求值）——不是 Ansible 的
+    # Jinja2，原本在 .gotmpl 檔案裡得發明一個 Go template raw string
+    # literal 的跳脫技巧（見 day1.yaml.gotmpl 原本這段的說明），搬進
+    # Ansible 之後改用 Jinja2 原生的 {% raw %}...{% endraw %} 區塊包住
+    # 整段 JSON，模板引擎遇到 raw 區塊就原封不動輸出，不會嘗試求值裡面
+    # 的 {{ }}，不需要再發明跳脫法，跟 day0/1.yml 的 kyverno
+    # ClusterPolicy 那個 task 同一招（那邊原本用 Ansible 的 !unsafe
+    # YAML tag，後來一起換成 raw 區塊——兩者效果一樣，只是 raw 區塊是
+    # Jinja2 語言本身的功能，不是一個名字聽起來像在關安全檢查的特殊
+    # 標記）。
+    # Unverified：這個 ESO sprig b64enc 函式、argocd-image-updater 1.4.0
+    # 這個版本的 config.registries schema 都沒有在真實叢集上測過。
+    - name: '建立 local-registry-auth ExternalSecret（dockerconfigjson，argocd-image-updater 查 Harbor registry digest 用）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: external-secrets.io/v1
+          kind: ExternalSecret
+          metadata:
+            name: local-registry-auth
+            namespace: argocd
+          spec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: openbao
+              kind: ClusterSecretStore
+            target:
+              name: local-registry-auth
+              template:
+                type: kubernetes.io/dockerconfigjson
+                data:
+                  .dockerconfigjson: |-
+                    {% raw %}{"auths":{"harbor.svc.internal:8443":{"username":"{{ .account }}","password":"{{ .secret }}","auth":"{{ printf "%s:%s" .account .secret | b64enc }}"}}}{% endraw %}
+            data:
+              - secretKey: account
+                remoteRef:
+                  key: harbor/mirror-puller
+                  property: account
+              - secretKey: secret
+                remoteRef:
+                  key: harbor/mirror-puller
+                  property: secret
+      delegate_to: ansible_runner_host
+      become: true
+
+    # ────────────────────────── 收尾 ──────────────────────────
+    #
+    # 不自刪——跟 day0/install.yml/day0/1.yml 同一個理由：這種
+    # 「要不要重新 reconcile」的服務，冪等判斷直接問 helm-diff 本身（有
+    # 變動才動作），不是靠這份檔案存不存在當標記。
+    - name: '印出結果'
+      ansible.builtin.debug:
+        msg:
+          - "day1 層已部署完成（CI：argo-workflows 的 SSO 已接上既有的 Dex、argo-events 的 EventBus/EventSource 骨架已就緒；CD：argo-cd + argocd-image-updater，目前兩個環境都裝，production-only 的 installed: 條件等環境旗標設計定案後再接回，見 day1.yaml.gotmpl；dapr control plane）。"
+          - "ExternalSecret/ConfigMap/EventBus/EventSource 這些原本掛在 Helmfile hook 裡的資源，2026-12-16 起改由這支 playbook 自己的 task 建立（kubernetes.core.k8s，不再是 kubectl+shell），helmfile apply 回傳時應該已經全部 Ready/Established。"
+          - "Sensor/WorkflowTemplate（真正的 CI pipeline）、Forgejo webhook 的系統級註冊、ArgoCD Application CR 不在這支 playbook 的範圍——那些是專案專屬設定，由 /var/projects/lg-laravel 自己的 chart 提供，接上這裡已經建好的 EventBus(default)/EventSource(forgejo-webhook) 固定名稱即可；FORGEJO_REPO_PATH 有帶時這支 playbook 會順手註冊一個 repo 的 webhook，是過渡期的逃生口，不是常態。"
+          - "下一步：/srv/k3s/helmfile/ 底下只剩 monitor 這層還是手動的，用 helmfile -f /srv/k3s/helmfile/monitor.yaml -e {{ k3s_helmfile_environment }} apply。"

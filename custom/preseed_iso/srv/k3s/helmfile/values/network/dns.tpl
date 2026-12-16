@@ -31,8 +31,8 @@ Service，這個 helmfile 套件目前也沒有裝任何 ingress/gateway chart�
 因為目標從頭到尾都是同一個 IP，不是另一個要再查一次的 DNS 名字。
 
 目前只有 dex.<tld> 這一個名字（argo-workflows pod 要用它跟 Dex 做 OIDC discovery/驗證
-token），見 k3s-install.yml 自己怎麼把 dexHostname 這個值帶進來的說明；之後其他層
-（basic/monitor/ci/workflow）如果也有 pod 需要用 hostname 連回這台 VM 既有的 podman 服務，
+token），見 day0/install.yml 自己怎麼把 dexHostname 這個值帶進來的說明；之後其他層
+（basic/monitor/day1）如果也有 pod 需要用 hostname 連回這台 VM 既有的 podman 服務，
 照同一個模式加進 customDomains 即可，不需要碰這份 dns.tpl。
 */ -}}
 {{ .Values.config.dnsDomain }}:53 {

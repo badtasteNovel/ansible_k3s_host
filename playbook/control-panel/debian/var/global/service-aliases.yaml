@@ -1,4 +1,7 @@
-# 5 個走 Caddy Host-based 路由的服務的固定內部別名——跟 harbor_hostname/
+# 走 Caddy 的服務的固定內部別名——原本是「5 個走 Host-based 路由的服務」
+# （harbor/forgejo/rustfs/perses/dex），2026-12-15 加入 openbao/ci-daemon
+# 之後變成 7 個，這兩個走的是固定 port 而不是 Host-based 路由，加進來的
+# 理由見下面單獨一段說明。跟 harbor_hostname/
 # forgejo_hostname/rustfs_hostname/perses_hostname/dex_hostname（操作者
 # 在 bootstrap-services 表單填的、隨時可能改掉的值）完全獨立。2026-12-11
 # 使用者提出的原則：這個專案的 DNS（hostname）是可以給操作者自己改的，
@@ -9,18 +12,32 @@
 # 見 custom/preseed_iso/srv/k3s/helmfile/values/network/
 # node-local-dns.yaml.gotmpl）只認這個，從頭到尾不碰 `_hostname`。
 #
-# 只有這 5 個——OpenBao/ci-daemon 走固定 port（caddy_proxy_openbao_port/
-# caddy_proxy_ci_daemon_port，專案常數，操作者改不了，Caddy 根本不用比對
-# Host header 就能決定轉去哪個後端）、Prometheus/otel-collector 純內部
-# 從來沒有對外（更沒有對 k3s）曝露過、caddy-proxy 自己是路由器本身不是
-# 「被路由到的後端」——這 5 個原本就沒有「DNS 被改掉會連不到」這個問題，
-# 不需要另外補別名，見 CLAUDE.md 2026-12-11 的說明。
+# 2026-12-15 補上 openbao_service_alias/ci_daemon_service_alias——這兩個
+# 原本不在這份清單裡，理由是「走固定 port，Caddy 根本不用比對 Host
+# header 就能決定轉去哪個後端，沒有『DNS 被改掉會連不到』這個問題」，這個
+# 理由本身沒有錯，但漏掉了另一件事：k3s 側（ESO 的 ClusterSecretStore 接
+# OpenBao、argo-workflows 的 buildctl 接 ci-daemon）原本是直接打
+# wg_cluster_vm_address 這個裸 IP，RFC 6066 規定 IP literal 不能放進 TLS
+# 的 SNI 欄位——裸 IP 連線本來就不帶 SNI。這兩個 Caddy site
+# （openbao.caddy.j2/ci-daemon.caddy.j2）原本也沒開 on_demand，跟
+# catch-all.caddy.j2 修好之前是同一個情境：沒有 on_demand 的 tls
+# internal 只替設定裡寫明的真實 hostname 簽發憑證，完全沒宣告 hostname
+# 的位址不貢獻任何 subject，裸 IP 連線能不能順利跑完 TLS handshake 從來
+# 沒在真機驗證過。修法比照 catch-all：這兩個 site 也補上 on_demand，k3s
+# 側改成用這裡的別名（走 node-local-dns 的 hosts plugin 解析成
+# wgClusterVmAddress）連，連線時帶的 SNI 就是這個固定別名，讓 on_demand
+# 現場簽出吻合的憑證——不再依賴「沒有 SNI 時退回用 remote IP 當識別字」
+# 這個同樣沒驗證過的後備路徑。
+#
+# Prometheus/otel-collector 純內部從來沒有對外（更沒有對 k3s）曝露過、
+# caddy-proxy 自己是路由器本身不是「被路由到的後端」——這兩個仍然沒有
+# 「k3s 側要連」這個前提，不需要補別名。
 #
 # 放在 var/global/ 不是放進各服務自己的 var/<service>.yaml：跟
 # var/global/wireguard.yaml 同一個理由——這是「這台 VM 上不只一個消費者
 # 要讀的常數」（每個服務自己的 *-install.yml 要讀去渲染 Caddy site，
-# k3s-install.yml 也要讀去餵 node-local-dns），集中放一個地方，不要讓
-# k3s-install.yml 還要額外多掛 5 個服務各自的 var 檔案才能拿到這幾個值。
+# day0/install.yml 也要讀去餵 node-local-dns），集中放一個地方，不要讓
+# day0/install.yml 還要額外多掛 7 個服務各自的 var 檔案才能拿到這幾個值。
 #
 # 命名規則固定是 <service>.svc.internal——跟 harbor_hostname 預設值
 # "harbor.internal" 刻意用不同的中段（.svc.）區分開，即使操作者把 tld
@@ -31,3 +48,5 @@ forgejo_service_alias: "forgejo.svc.internal"
 rustfs_service_alias: "rustfs.svc.internal"
 perses_service_alias: "perses.svc.internal"
 dex_service_alias: "dex.svc.internal"
+openbao_service_alias: "openbao.svc.internal"
+ci_daemon_service_alias: "ci-daemon.svc.internal"

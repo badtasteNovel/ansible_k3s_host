@@ -32,7 +32,7 @@ openbao_root_token() {
 
 # 開機後 linger 的 rootless 服務要一兩分鐘才全部拉起來——操作者一開機就
 # 跑安裝腳本會在這個窗口撞到 connection refused（curl (7)；real bug：
-# k3s-install.yml 在 VM 開機約一分鐘內執行，openbao container 還沒
+# day0/install.yml 在 VM 開機約一分鐘內執行，openbao container 還沒
 # 啟動，下面的 seal-status 探測直接失敗、unseal 判斷落空，接著真正的
 # KV 呼叫再吃一次 (7)）。先等 API 願意回話（sealed 狀態下 seal-status
 # 也會正常回 200，所以這一步只過濾「服務還沒起來」，不跟下面的
@@ -49,7 +49,7 @@ if [ "$(curl -fsS "${BAO_ADDR}/v1/sys/seal-status" | jq -r '.sealed')" = "true" 
     "${BAO_ADDR}/v1/sys/unseal" >/dev/null
   # unseal 成功 ≠ 可以立刻用：storage 是 raft，剛 unseal 完有一小段
   # leader election 窗口，節點還不是 active，這期間打 KV API 會回 500
-  # （real bug：k3s-install.yml 踩到——unseal POST 回來立刻打 KV，
+  # （real bug：day0/install.yml 踩到——unseal POST 回來立刻打 KV，
   # 吃到一個無脈絡的 curl (22) 500）。/v1/sys/health 只有在
   # initialized + unsealed + active 三者齊備才回 200，等到它為止。
   for _ in $(seq 1 30); do

@@ -9,14 +9,14 @@
 # day1.deb 既有的「custom/preseed_iso/srv/ → /srv/」整棵複製任務（見
 # debian.yml 的說明）順手帶過去的，不需要為它額外寫一個複製 task——VM 上
 # 的路徑是 /srv/k3s/helmfile/network.yaml。*初次*安裝直接是
-# k3s-install.yml 自己的一部分（它跑
+# day0/install.yml 自己的一部分（它跑
 # `helmfile -f /srv/k3s/helmfile/network.yaml -e <stage|production> apply`），
 # 不是等操作者之後想起來才手動跑——這顆 cluster disable-kube-proxy +
 # flannel-backend=none，一裝好就沒有任何 CNI，不能留這個缺口。這份檔案
 # 本身沒有刪，留著給之後要升版本/reconcile 用（`helm upgrade --install`
 # 本身冪等，重跑這份檔案不會把已經裝好的東西弄壞）。helm/helmfile 二進位檔
 # 跟 helm-diff 這個 plugin（helmfile apply 本身就需要它才能跑）都是 day0 的
-# software-install.sh 裝好的，不是這份檔案或 k3s-install.yml 自己管的，
+# software-install.sh 裝好的，不是這份檔案或 day0/install.yml 自己管的，
 # 見該腳本開頭的說明。
 #
 # 版本號抄自 /var/projects/lg-laravel/deploy/dependencies/Chart.yaml 當下
@@ -26,7 +26,7 @@
 # chart（deploy/helm/infra/cilium）間接拉，純粹是為了繞「helm 的 OCI
 # client 讀不到 registries.yaml、改用 Harbor 的 proxy-cache project」這個
 # 問題——這裡沒有那層 Harbor-chart-mirror 的機制，直接拉上游 OCI chart
-# 就好，image 本身仍然會走 k3s-install.yml 寫好的
+# 就好，image 本身仍然會走 day0/install.yml 寫好的
 # /etc/rancher/k3s/registries.yaml 的 docker.io mirror（那是 containerd
 # 層級的設定，跟 helm 自己的 OCI client 無關，兩邊各自處理）。
 #
@@ -50,7 +50,7 @@
 # 說明），所以只有一份檔案。
 #
 # stage/production 兩個環境名稱要在這裡明確宣告（即使內容是空的）——這份
-# 檔案是 k3s-install.yml 直接用 -f 指到、單獨執行的入口，不是透過根
+# 檔案是 day0/install.yml 直接用 -f 指到、單獨執行的入口，不是透過根
 # helmfile.yaml 的 helmfiles: 清單間接帶入環境定義，沒有在 Helmfile 官方
 # 文件找到「子 helmfile 單獨執行時，-e 指到一個完全沒宣告過的環境名稱」
 # 這種邊界情況的明確說明，寧可明確宣告、不要賭它會不會報錯。stage 對應
@@ -59,7 +59,7 @@
 # （/var/projects/lg-laravel 本身也是叫 stage，不是 dev）。
 #
 # k3s_helmfile_environment（debian.yml 建置時依 is_dev 決定、寫進
-# var/k3s.yaml 的字面值）就是 k3s-install.yml 傳給這裡 -e 的那個名稱，見
+# var/k3s.yaml 的字面值）就是 day0/install.yml 傳給這裡 -e 的那個名稱，見
 # var/k3s.yaml 自己的說明。
 environments:
   stage: {}
@@ -69,7 +69,7 @@ environments:
 # environments 要先整段解析完才能決定 Environment.Name，releases 底下
 # 的 values 卻又要用到這個欄位（見上面 cilium release 的
 # cilium-{{ .Environment.Name }}.yaml），兩者在同一份文件裡會有先後
-# 順序矛盾，Helmfile 直接拒絕解析（real bug：k3s-install.yml 單獨執行
+# 順序矛盾，Helmfile 直接拒絕解析（real bug：day0/install.yml 單獨執行
 # 這份檔案時撞到 "environments and releases cannot be defined within
 # the same YAML part"）。用 --- 拆成兩個 YAML document 解決，不影響
 # Go template 渲染——Helmfile 是整份檔案先當 Go template 跑過一次、
@@ -91,8 +91,8 @@ releases:
     # active——這之間仍有 race window，沒有 kube-proxy 的 coredns 這時連
     # 不上 kubernetes service，會卡死在 "Plugins not ready: kubernetes"，
     # 且不會自己重試/自癒。這段等待/修復邏輯刻意不寫在這裡（例如
-    # postsync hook）——改放在 k3s-install.yml 自己（helmfile apply 那個
-    # task 後面），因為 k3s-install.yml 本身才是這台 VM 唯一會跑這份
+    # postsync hook）——改放在 day0/install.yml 自己（helmfile apply 那個
+    # task 後面），因為 day0/install.yml 本身才是這台 VM 唯一會跑這份
     # helmfile 的入口，寫在呼叫端比寫在 hook 裡更直接，見該檔案的相應
     # task 自己的說明。
 
@@ -113,6 +113,6 @@ releases:
     # rewrite 過去，改成用 CoreDNS 的 hosts plugin 直接解析成這台 VM 自己
     # 的 wg-cluster 位址，完整理由見 values/network/dns.tpl 開頭的說明、
     # 下面這份 values 檔案自己的說明。wgClusterVmAddress/dexHostname 兩個
-    # 值由 k3s-install.yml 用 --state-values-set 帶進來，不是這裡猜的。
+    # 值由 day0/install.yml 用 --state-values-set 帶進來，不是這裡猜的。
     values:
       - ./values/network/node-local-dns.yaml.gotmpl

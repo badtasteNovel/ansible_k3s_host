@@ -113,10 +113,10 @@ if ! command -v rc >/dev/null 2>&1; then
   echo "06d5bae1b616fcc6586837d0ea666bb0aba5bd5687098d8e9e8beb29d43b13a7  $STAGE_DIR/rustfs-cli.deb" | sha256sum -c -
 fi
 
-# helm/helmfile——k3s-install.yml（custom/preseed_iso/srv/ansible/
-# playbook/k3s-install.yml）自己不再檢查/安裝這兩個工具，改成當作「這台
+# helm/helmfile——day0/install.yml（custom/preseed_iso/srv/ansible/
+# playbook/day0/install.yml）自己不再檢查/安裝這兩個工具，改成當作「這台
 # VM 既有的基礎設施」直接使用，跟 task/gum/yq 同一個道理：k3s 本身雖然
-# 不在 day0/day1 的範圍內（手動裝，見 k3s-install.sh 開頭的說明），但
+# 不在 day0/day1 的範圍內（手動裝，見 bootstrap/k3s/day0/install.sh 開頭的說明），但
 # helm/helmfile 是通用的操作者工具，不是某個 podman 服務專屬的東西，裝一次、
 # 每台 VM 都有，不需要等到真的要裝 k3s 那一刻才現場裝。版本號釘住理由跟
 # 檔案開頭說明一致：v3.22.2 是撰寫這段時 helm 官方最新的 3.x 穩定版（這個

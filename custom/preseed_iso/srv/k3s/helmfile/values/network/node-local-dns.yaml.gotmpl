@@ -19,7 +19,7 @@
 # 規則認得它），沒有這塊客製化，argo-workflows 的 SSO 在 pod 裡實際上連
 # 不到 Dex。
 #
-# **同一天的後續修正**：customDomains 原本直接放 k3s-install.yml 現場讀
+# **同一天的後續修正**：customDomains 原本直接放 day0/install.yml 現場讀
 # 回來的 dex_hostname（操作者表單填的、隨時可能改的值）——使用者指出這個
 # 設計本身就是問題：DNS 在這個專案是操作者填的，不能是 k3s 側拿來識別
 # 「這是 Dex」的唯一依據，而且當時只顧到 Dex 一個，其實 Harbor/Forgejo/
@@ -29,7 +29,7 @@
 # 操作者改不了、永遠是 "<service>.svc.internal" 的固定別名,Caddy 的
 # site block 同時比對這個別名跟 _hostname（見各自 sites.d/*.caddy.j2）。
 # customDomains 不再透過 --state-values-set 從 dex_hostname 讀（那個值
-# 對每一台 VM 永遠一樣的場景已經不適用），k3s-install.yml 也因此不再
+# 對每一台 VM 永遠一樣的場景已經不適用），day0/install.yml 也因此不再
 # 需要讀 /srv/dex/hostname 這個檔案——但這 5 個別名本身仍然是透過
 # --state-values-set 帶進來的，只是來源變成 service-aliases.yaml，不是
 # 寫死在這份檔案裡，見下面的說明。
@@ -49,13 +49,13 @@
 # plugin 把每個網域解析成 dnsTargetIp 這個固定位址（這台 VM 自己的
 # wg-cluster 位址），不透過 rewrite/forward。
 #
-# wgClusterVmAddress 這個值是 k3s-install.yml 自己用 Ansible facts
+# wgClusterVmAddress 這個值是 day0/install.yml 自己用 Ansible facts
 # 現場查出來的這台 VM 自己的 wg-cluster 位址，透過
 # `helmfile ... --state-values-set` 帶進來的（見該檔案「部署 network 層」
 # 那個 task 自己的說明）——這個值真的會因為 VM 不同而不同（wg-cluster
 # 介面現場查到的位址），不是這份檔案自己猜的字面值,也不是放進
 # environments/default.yaml 讓操作者手填（那份檔案是給 basic/monitor/
-# ci/workflow 這四層手動跑的,跟這裡的呼叫路徑不同）。customDomains 底下
+# ci/day1 這四層手動跑的,跟這裡的呼叫路徑不同）。customDomains 底下
 # 的 5 個別名也是走同一條 --state-values-set 管道帶進來的（來源是
 # service-aliases.yaml，值本身對每一台 VM 都一樣，但一樣透過這支
 # playbook 讀出來、帶進去，不是這份檔案自己重複一份字面值），見下面的
@@ -87,27 +87,38 @@ config:
   customConfig: |
 {{ readFile "dns.tpl" | indent 4 }}
 
-# 跟 playbook/control-panel/debian/var/global/service-aliases.yaml 的 5
+# 跟 playbook/control-panel/debian/var/global/service-aliases.yaml 的 7
 # 個 _service_alias 是同一組值——2026-12-11 使用者糾正：這裡原本直接把
 # 字面值複製貼上，理由是「兩個檔案格式不同，沒有自動橋接機制」，但這個
-# 理由是錯的：k3s-install.yml 本身就是 Ansible，本身就能掛
+# 理由是錯的：day0/install.yml 本身就是 Ansible，本身就能掛
 # var/global/service-aliases.yaml 當 vars_files，跟下面 dnsTargetIp 用的
 # wgClusterVmAddress 走的是同一條 --state-values-set 管道（見該檔案「部署
 # network 層」那個 task 自己的說明），沒有理由不接、讓這裡維護一份重複
 # 的字面值。改成讀 .Values.xxxServiceAlias，單一事實來源永遠是
-# service-aliases.yaml，這份檔案只負責接線。只有 Dex 現在真的有消費者
-# （argo-workflows 的 OIDC issuer，見上面的完整說明）；Harbor/Forgejo/
-# RustFS/Perses 四層目前還沒有任何 k3s 側的 release 需要連回去，但既然都
-# 已經確定要有這個別名機制，5 個一次列齊，之後哪個層真的需要時直接拿來
-# 用，不用再回頭補 node-local-dns 這一步。
+# service-aliases.yaml，這份檔案只負責接線。Dex/OpenBao/ci-daemon 現在
+# 真的有消費者（分別是 argo-workflows 的 OIDC issuer、eso 的
+# ClusterSecretStore、argo-workflows 的 buildctl，見各自消費者檔案自己
+# 的說明）；Harbor/Forgejo/RustFS/Perses 四層目前還沒有任何 k3s 側的
+# release 需要連回去，但既然都已經確定要有這個別名機制，7 個一次列齊，
+# 之後哪個層真的需要時直接拿來用，不用再回頭補 node-local-dns 這一步。
+#
+# 2026-12-15 補上 openbaoServiceAlias/ciDaemonServiceAlias——這兩個原本
+# 沒有列進來的理由跟 Harbor 等 4 個不一樣：openbao/ci-daemon 走固定
+# port，Caddy 不靠 Host header 分流，原本以為沒有「DNS 被改掉會連不到」
+# 的問題，但漏算了 TLS SNI 這一層——完整理由見 service-aliases.yaml 開頭
+# 2026-12-15 那段的說明，連帶把 openbao.caddy.j2/ci-daemon.caddy.j2 補上
+# on_demand、basic.yaml.gotmpl 的 ClusterSecretStore 改成用別名連，不再
+# 打裸 IP。
 customDomains:
   - "{{ .Values.harborServiceAlias }}"
   - "{{ .Values.forgejoServiceAlias }}"
   - "{{ .Values.rustfsServiceAlias }}"
   - "{{ .Values.persesServiceAlias }}"
   - "{{ .Values.dexServiceAlias }}"
+  - "{{ .Values.openbaoServiceAlias }}"
+  - "{{ .Values.ciDaemonServiceAlias }}"
 
 # dns.tpl 裡每一個 customDomains 項目的 hosts plugin 都解析成同一個位址
-# ——這台 VM 自己的 wg-cluster 位址,是 k3s-install.yml 用
+# ——這台 VM 自己的 wg-cluster 位址,是 day0/install.yml 用
 # --state-values-set 帶進來的,不是這份檔案猜的。
 dnsTargetIp: "{{ .Values.wgClusterVmAddress }}"

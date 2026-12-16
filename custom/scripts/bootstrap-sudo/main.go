@@ -26,7 +26,7 @@ const targetUser = "charlie"
 // 剛加的 sudo group 規則更寬，不會被蓋掉，不刪的話等於白設了這組密碼，
 // 認證成功到拿到 root 之間還是沒有第二層關卡。2026-12-15 使用者定案留這
 // 幾條例外：k3s 的 kubeconfig 是 root:root 0600（故意不比照舊設計複製一份
-// 給 charlie，見 k3s-install.yml 自己的說明），day-2 之後每次只是想看一下
+// 給 charlie，見 day0/install.yml 自己的說明），day-2 之後每次只是想看一下
 // 叢集狀態也要輸入密碼太麻煩，這幾個固定、唯讀的指令留著不用密碼可以接受
 // ——不是把整個 kubectl 或 /usr/local/bin/kubectl * 都放行。
 func main() {
@@ -118,7 +118,7 @@ func setPassword(user, password string) error {
 // 另外新建一個獨立的 /etc/sudoers.d/k3s，放幾條唯讀的 kubectl 子指令
 // 不用密碼——day-2 之後 charlie 的 sudo 全部要密碼，但光是看叢集狀態
 // 也要輸入密碼太麻煩，2026-12-15 使用者定案留這幾條例外。kubectl 是
-// /usr/local/bin/kubectl（k3s 自己裝的 symlink，見 k3s-install.yml
+// /usr/local/bin/kubectl（k3s 自己裝的 symlink，見 day0/install.yml
 // 「prefer-bundled-bin」的說明）；sudoers 比對的是打出來、經過 PATH
 // 解析後的這個絕對路徑本身，不會追蹤它實際指到哪個檔案。寫完用
 // visudo -cf 驗證一次——這個目錄下任何一個檔案格式錯了會讓系統上所有

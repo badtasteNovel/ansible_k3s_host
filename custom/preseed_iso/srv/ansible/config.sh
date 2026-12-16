@@ -303,8 +303,9 @@ PROMETHEUS_PLAYBOOK=/srv/ansible/playbook/prometheus-install.yml         # 跟 r
 PERSES_PLAYBOOK=/srv/ansible/playbook/perses-install.yml                 # 跟 rustfs-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄，理由同上
 OTEL_COLLECTOR_PLAYBOOK=/srv/ansible/playbook/otel-collector-install.yml # 跟 rustfs-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄，理由同上
 DEX_PLAYBOOK=/srv/ansible/playbook/dex-install.yml                       # 跟 rustfs-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄，理由同上
-K3S_PLAYBOOK=/srv/ansible/playbook/k3s-install.yml                       # 跟 rustfs-install.yml 一樣平放在 playbook/ 底下，沒有自己的子目錄，理由同上
-K3S_BASIC_PLAYBOOK=/srv/ansible/playbook/k3s-basic-install.yml           # basic 層（kyverno/cnpg/plugin-barman-cloud/cert-manager/reloader/eso），操作者裝好 k3s 之後透過 ~/bootstrap/k3s/basic-install.sh 手動跑，見該腳本跟這支 playbook 自己的完整說明
+K3S_PLAYBOOK=/srv/ansible/playbook/day0/install.yml                       # 2026-12-16 從平放的 k3s-install.yml 改名成 install.yml、跟 1.yml 一起收進 day0/ 子資料夾——跟 bootstrap/k3s/day0/install.sh 那支呼叫端 .sh 的改名/搬移是同一天、同一個理由：playbook 檔名跟著對應的 .sh wrapper 走，不再是「跟 rustfs-install.yml 一樣平放，沒有自己的子目錄」那個舊理由。這兩支沒有任何 include_tasks/import_playbook，vars_files 也只吃 /srv/ansible/var/ 底下的共用檔案（跟 playbook/ 同層的兄弟目錄，ansible-navigator.yml 本來就明確掛了，不受巢狀深度影響）——不是 rootless_podman_user_setup.yml 那種「同層共用片段」的情況，所以搬進子資料夾不需要在 ansible-navigator.yml 多補任何 volume-mounts 條目，見該檔案裡 forgejo-install.yml 那段說明旁邊新補的對照說明。
+K3S_BASIC_PLAYBOOK=/srv/ansible/playbook/day0/1.yml           # basic 層（kyverno/cnpg/plugin-barman-cloud/cert-manager/reloader/eso），操作者裝好 k3s 之後透過 ~/bootstrap/k3s/day0/1.sh 手動跑（2026-12-16 從平放的 k3s-basic-install.yml 改名成 1.yml，跟 install.yml 一起收進 day0/ 子資料夾，理由見上面 K3S_PLAYBOOK 的說明），見該腳本跟這支 playbook 自己的完整說明
+K3S_DAY1_PLAYBOOK=/srv/ansible/playbook/day1.yml             # day1 層（CI：argo-workflows + argo-events；CD：argo-cd + argocd-image-updater；dapr——原獨立的 ci 層 2026-12-16 併入這一層，K3S_CI_PLAYBOOK/k3s-ci.sh 一併刪除，理由見 day1.yaml.gotmpl 開頭的說明），操作者跑完 day0/1.sh 之後透過 ~/bootstrap/k3s/day1.sh 手動跑（2026-12-16 從平放的 k3s-day1-install.yml 改名成 day1.yml，刻意不收進 day0/——跟 day1.sh 不收進 day0/ 同一個理由：這一層是 day1 這個字真正指的東西，不是基礎設施），見該腳本跟這支 playbook 自己的完整說明
 HARBOR_SECRET_ENCODE_PLAYBOOK=/srv/ansible/playbook/harbor-secret-encode.yml # Harbor 憑證交接/建立的專責 playbook（不是某個服務的 install playbook，跑完**不自刪**——重跑冪等靠 OpenBao guard，也留給之後手動輪替用），apply.sh 在 openbao.sh 之後呼叫，見該檔案開頭的完整說明
 CADDY_RELOAD_PLAYBOOK=/srv/ansible/playbook/caddy-reload.yml # caddy-proxy 統一 reload 層（跑完**不自刪**）——apply.sh 的最後一步無條件呼叫：整條鏈唯一的一次 caddy-proxy restart + 5 個固定別名的端到端驗證，見該檔案開頭的完整說明
 LOCAL_HARBOR_CA_PATH=/srv/caddy/data/pki/authorities/local/root.crt # 本機裝 Harbor 時，caddy-proxy 的 CA——這不是裝機前簽好注入的東西，是 Caddy 自己用 tls internal 第一次處理 site 時才現場生成、寫進掛進去的 /data（見 caddy-proxy-install.yml），harbor.sh 要在 caddy-proxy-install.yml 跑完之後才會讀到這個檔案。路徑底下沒有多一層 caddy/——Caddyfile 的 `storage file_system /data` 就是直接指定 /data 本身當 storage 根目錄，不會再多一層；/data/caddy/ 這個目錄確實存在，但裡面只有 instance.uuid，跟這張 CA 無關，不要被名字騙了（caddy-proxy-install.yml 原本也多寫了這層，兩邊是同一個錯，一起修）
@@ -322,8 +323,8 @@ MIRROR_CONF_PATH=/etc/containers/registries.conf.d/harbor-mirror.conf
 
 # harbor_registry（本機裝的 harbor_hostname:443，或外部既有的 HARBOR_URL
 # ——harbor.sh 的 harbor_install() 算完就直接留在那個函式呼叫鏈自己的變數
-# 空間裡，裝完就消失）持久化成一份獨立檔案——k3s-install.yml 是完全獨立
-# 的另一次 ansible-navigator 呼叫（操作者另外手動跑 k3s-install.sh，不在
+# 空間裡，裝完就消失）持久化成一份獨立檔案——day0/install.yml 是完全獨立
+# 的另一次 ansible-navigator 呼叫（操作者另外手動跑 day0/install.sh，不在
 # apply.sh 這條鏈裡），沒有任何管道拿得到那個 bash 變數。DNS/harbor_hostname
 # 的 /etc/hosts 項目不是這個問題的答案——那只解決「這個字串連不連得到」，
 # 答案不了「這個字串本身是什麼」，不管內部裝的 hostname 還是外部填的 URL，

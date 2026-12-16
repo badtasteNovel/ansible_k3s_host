@@ -140,13 +140,14 @@
     # ────────────────────────── 渲染 config.yaml ──────────────────────────
 
     # issuer 用 dex_service_alias（固定別名），不是 dex_hostname（操作者
-    # 表單填的、隨時可能改的值）——2026-12-11 使用者糾正：ci.yaml.gotmpl
-    # 的 argo-workflows release 已經把 server.sso.issuer 寫死成
+    # 表單填的、隨時可能改的值）——2026-12-11 使用者糾正：day1.yaml.gotmpl
+    # （當時叫 ci.yaml.gotmpl，2026-12-16 併入 day1）的 argo-workflows
+    # release 已經把 server.sso.issuer 寫死成
     # "https://dex.svc.internal"（跟這裡用的是同一個 dex_service_alias
     # 字面值），OIDC spec 要求 client 拿去打 discovery 的 issuer URL 跟
     # IdP 自己回報的 issuer 欄位必須逐字相同，兩邊不一致會讓 argo-server
     # 的 OIDC discovery 直接判定 mismatch、整個 SSO 流程失敗。這裡改成
-    # 跟 ci.yaml.gotmpl 對齊，單一事實來源永遠是 service-aliases.yaml。
+    # 跟 day1.yaml.gotmpl 對齊，單一事實來源永遠是 service-aliases.yaml。
     # 已知但現在不處理的後續影響：Dex 的 discovery 文件裡
     # authorization_endpoint 也會跟著用這個別名組出來，而那個 URL是給
     # 人類瀏覽器導向用的——dex.svc.internal 只在 k3s 叢集內（透過

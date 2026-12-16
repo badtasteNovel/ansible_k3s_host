@@ -138,7 +138,7 @@ harbor_finalize
 # ────────────────────────── Harbor 帳密交給 OpenBao 管理 ──────────────────────────
 # 實際的交接/建立邏輯整段搬進 harbor-secret-encode.yml（2026-12-11 使用者
 # 要求：這段不要用 bash 寫在這裡，獨立成專責的 playbook，跟服務的
-# install playbook 也徹底分開——除了 k3s-install.yml 因為要寫 containerd
+# install playbook 也徹底分開——除了 day0/install.yml 因為要寫 containerd
 # 的 registries.yaml auth 而自己讀 OpenBao 之外，其他 playbook 不再內嵌
 # 任何 Harbor/OpenBao 憑證邏輯）。
 #

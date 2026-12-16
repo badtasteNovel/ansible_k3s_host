@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: '3'
+
+# 正式/stage VM（task build:debian 建出來、上傳到 ESXi hypervisor、手動
+# Register/Power On 的那台，跟本機 QEMU 靶場完全是兩回事）專用的操作
+# task，目前只有 sync 一個——跟 task range:sync 同一件事的正式環境版本。
+
+tasks:
+  sync:
+    desc: "把 custom/preseed_iso/bootstrap/、custom/preseed_iso/srv/ 的最新內容同步到已經開著的正式/stage VM（見 playbook/wsl/sync-remote.yml 自己的說明——不用重新 task build:debian、不用重開機），快速測試裝機後才會被人或腳本呼叫執行的東西（bootstrap/services/*.sh、srv/ansible/playbook/*.yml、srv/caddy|harbor/*……）"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+
+        # 可能同時有好幾台正式/stage VM 在測（見 CLAUDE.md），跟
+        # task add-peer/task ssh 同一套「掃目錄+gum choose+從每 VM 網段檔
+        # 算位址」邏輯，抽成 select-vm.sh 共用一份。
+        source custom/scripts/tasks/select-vm.sh
+        select_vm_wg_address \
+          "custom/generated/iso" \
+          "custom/generated/keys" \
+          "要同步到哪一台 VM？" \
+          "task build:debian"
+
+        # known_hosts 有沒有這台 VM 的紀錄，交給 sync-remote.yml 自己檢查
+        # 並擋下（跟 task ssh 的檢查同一個理由：沒有的話代表還沒跑過
+        # task add-peer，不該在這裡默默 accept-new 繞過去）。
+        ansible-playbook playbook/wsl/sync-remote.yml \
+          --extra-vars "vm_name=${vm_name}" \
+          --extra-vars "vm_wg_address=${vm_wg_address}"

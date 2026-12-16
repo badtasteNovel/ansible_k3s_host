@@ -14,7 +14,7 @@ version: '3'
 
 tasks:
   default:
-    desc: "SSH 進正式的 debian-vm（走 WireGuard、VM 位址從 known_hosts 解析出來，charlie 身分）"
+    desc: "SSH 進正式的 debian-vm（走 WireGuard、gum choose 選要連哪一台，charlie 身分）"
     silent: true
     cmds:
       - |
@@ -25,16 +25,25 @@ tasks:
           echo "錯誤：找不到 $known_hosts 或 $identity，請先跑 task add-peer 把這台機器加進 WireGuard（會順便產生這兩個檔案）" >&2
           exit 1
         fi
-        # VM 的 WireGuard 位址不再是全專案固定的 10.106.0.1（網段改成
-        # build 表單現場填的，見 var/global/wireguard.yaml 的說明）——
-        # connect.yml 寫 known_hosts 時就是用那個位址開頭（格式固定是
-        # [<位址>]:52222 <host key>，單獨一行），直接從這裡解析回來，
-        # 不用再問使用者、也不用多維護一個「最後連過哪台」的狀態檔。
-        vm_wg_address=$(sed -nE 's/^\[([0-9.]+)\]:.*/\1/p' "$known_hosts" | head -n1)
-        if [ -z "$vm_wg_address" ]; then
-          echo "錯誤：從 $known_hosts 解析不出 VM 的 WireGuard 位址（格式應該是 [<位址>]:52222 開頭），請重跑 task add-peer 重建這個檔案" >&2
+
+        # 同時測多台正式/stage VM 時，known_hosts 是共用一份、裡面會疊好
+        # 幾台的 host key——不能再像以前只有一台時那樣直接抓第一行當成
+        # 「唯一一台」。改成跟 task add-peer 同一套做法（抽成 select-vm.sh
+        # 共用）：列出所有建過的 VM 讓使用者自己選，再用選到的那台自己的
+        # 網段檔算出它的 WireGuard 位址，不用去猜 known_hosts 裡哪一行
+        # 屬於哪台。
+        source custom/scripts/tasks/select-vm.sh
+        select_vm_wg_address \
+          "custom/generated/iso" \
+          "custom/generated/keys" \
+          "要 SSH 進哪一台 VM？" \
+          "task build:debian"
+
+        if ! grep -q "^\[${vm_wg_address}\]:52222 " "$known_hosts"; then
+          echo "錯誤：$known_hosts 裡沒有 [${vm_wg_address}]:52222 這一行，這台 VM 可能還沒跑過 task add-peer 接通隧道——請先跑 task add-peer" >&2
           exit 1
         fi
+
         exec ssh \
           -o StrictHostKeyChecking=accept-new \
           -o UserKnownHostsFile="$known_hosts" \

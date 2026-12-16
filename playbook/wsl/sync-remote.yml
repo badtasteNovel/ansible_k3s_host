@@ -1,0 +1,85 @@
+---
+# 把 custom/preseed_iso/bootstrap/、custom/preseed_iso/srv/ 的最新內容同步
+# 到已經開著的正式/stage VM（task build:debian 建出來、已經手動 Register/
+# Power On 的那台），不用重新 build:debian、不用重開機——跟
+# playbook/wsl/sync-range.yml 是同一件事的正式環境版本，差異只在三點：
+#   1. 連線走 WireGuard（vm_wg_address，由呼叫端的 task remote:sync 算好
+#      傳進來），不是 QEMU hostfwd 的 127.0.0.1。
+#   2. 金鑰/known_hosts 用 custom/generated/keys/ 底下那份（長期有效、
+#      所有正式/stage VM 共用同一把 charlie 身分），不是靶場那份拋棄式、
+#      每次重開機就換掉的。known_hosts 刻意「持久化查」而不是
+#      UserKnownHostsFile=/dev/null：這台 VM 的 host key 長期不變，跟
+#      task ssh 的假設一致——如果查不到對應的這一行，代表還沒跑過
+#      task add-peer 把這台 VM 的 host key 記錄下來，應該直接失敗、
+#      提示使用者先跑那個 task，而不是這裡默默 accept-new 繞過去。
+#   3. 可能同時有多台正式/stage VM（見 CLAUDE.md 的多 VM 測試情境），
+#      呼叫端必須明確帶 vm_name/vm_wg_address，不能像靶場那樣假設只有
+#      一台、固定打 127.0.0.1。
+#
+# 用法：呼叫端要帶兩個 extra-vars：vm_name、vm_wg_address（task remote:sync
+# 用 custom/scripts/tasks/select-vm.sh 選好 VM、算好位址後傳進來）。
+
+- name: '動態註冊正式/stage VM 的連線資訊'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: '確認帶了 vm_name、vm_wg_address（task remote:sync 會用 --extra-vars 傳，這裡沒有就直接中止）'
+      ansible.builtin.assert:
+        that:
+          - vm_name is defined
+          - vm_name | length > 0
+          - vm_wg_address is defined
+          - vm_wg_address | length > 0
+        fail_msg: "沒有帶 vm_name/vm_wg_address，中止——這支 playbook 不應該被直接呼叫，見 task remote:sync 的說明"
+
+    - name: '確認這台 VM 的 host key 已經記錄在 known_hosts（代表跑過 task add-peer）'
+      ansible.builtin.command: "ssh-keygen -F [{{ vm_wg_address }}]:52222 -f {{ playbook_dir }}/../../custom/generated/keys/known-hosts/known_hosts"
+      register: known_hosts_check
+      failed_when: false
+      changed_when: false
+
+    - name: '沒記錄到就直接中止，不要在這裡默默 accept-new'
+      ansible.builtin.assert:
+        that:
+          - known_hosts_check.rc == 0
+        fail_msg: "known_hosts 裡沒有 [{{ vm_wg_address }}]:52222 這一行——這台 VM 可能還沒跑過 task add-peer 接通隧道，請先跑 task add-peer"
+
+    - name: '動態加入 remote_vm 這個暫時性的 host'
+      ansible.builtin.add_host:
+        name: remote_vm
+        groups: remote_vm_group
+        ansible_host: "{{ vm_wg_address }}"
+        ansible_user: charlie # 跟 debian.yml 的 vm_user 固定值一致
+        ansible_port: 52222 # 跟 debian.yml 的 vm_ssh_port 固定值一致
+        ansible_ssh_private_key_file: "{{ playbook_dir }}/../../custom/generated/keys/ssh/charlie_ed25519"
+        ansible_ssh_common_args: "-o UserKnownHostsFile={{ playbook_dir }}/../../custom/generated/keys/known-hosts/known_hosts -o StrictHostKeyChecking=yes"
+
+- name: '把 bootstrap/、srv/ 的最新內容同步過去'
+  hosts: remote_vm_group
+  gather_facts: false
+  tasks:
+    - name: '確保 ~/bootstrap 存在（可能已經被 bootstrap-services 自我刪除過）'
+      ansible.builtin.file:
+        path: "/home/{{ ansible_user }}/bootstrap"
+        state: directory
+
+    - name: '同步 custom/preseed_iso/bootstrap/ → ~/bootstrap/'
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../custom/preseed_iso/bootstrap/"
+        dest: "/home/{{ ansible_user }}/bootstrap/"
+
+    # 跟 sync-range.yml 同一個理由、同一個真實撞過的 bug（git 追蹤的
+    # shell script 一律是 644，上面的 copy 沒有把執行位元帶過去）：完整
+    # build 流程是靠 debian.yml 複製進 day1.deb payload 時 mode: "0700"、
+    # 外加 postinst 最後 chmod -R 700 兩層補回來的，這支 playbook 繞過
+    # 那整條 day1.deb／postinst 路徑，兩層都沒經過，一樣要補這一步。
+    - name: '補回 ~/bootstrap/ 底下 shell script 的執行位元'
+      ansible.builtin.command: bash -c "chmod -R u+x /home/{{ ansible_user }}/bootstrap || true"
+      changed_when: true
+
+    - name: '同步 custom/preseed_iso/srv/ → /srv/（需要 root：charlie 寫不進大部分 /srv 底下的東西，借助它本來就有的 NOPASSWD sudo）'
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../custom/preseed_iso/srv/"
+        dest: "/srv/"
+      become: true

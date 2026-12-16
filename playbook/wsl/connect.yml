@@ -183,11 +183,13 @@
         src: "{{ ssh_host_key_path }}.pub"
       register: vm_ssh_host_pubkey_raw
 
-    - name: "組出 known_hosts（連線位址固定是 WireGuard 的 {{ wireguard_cluster_vm_address }}，不是 DHCP 配的 LAN IP，所以這裡就能直接寫好）——task ssh（root 的 default task）就是靠這個檔案連 VM"
-      ansible.builtin.copy:
-        content: "[{{ wireguard_cluster_vm_address }}]:{{ vm_ssh_port }} {{ (vm_ssh_host_pubkey_raw.content | b64decode).strip() }}\n"
-        dest: "{{ known_hosts_path }}"
+    - name: "更新 known_hosts 裡這台 VM 那一行（連線位址固定是 WireGuard 的 {{ wireguard_cluster_vm_address }}，不是 DHCP 配的 LAN IP，所以這裡就能直接寫好）——task ssh（root 的 default task）、task remote:sync 都是靠這個檔案連 VM。用 lineinfile 的 regexp 只替換/新增這台 VM 位址那一行，不是整份覆寫：可能同時有好幾台正式/stage VM 在測（見 task ssh 的多 VM gum choose），整份覆寫會把其他台已經連得上的紀錄蓋掉。"
+      ansible.builtin.lineinfile:
+        path: "{{ known_hosts_path }}"
+        create: true
         mode: "0600"
+        regexp: "^\\[{{ wireguard_cluster_vm_address | regex_escape }}\\]:{{ vm_ssh_port }} "
+        line: "[{{ wireguard_cluster_vm_address }}]:{{ vm_ssh_port }} {{ (vm_ssh_host_pubkey_raw.content | b64decode).strip() }}"
 
     - name: '印出結果'
       ansible.builtin.debug:

@@ -72,6 +72,26 @@
         src: "{{ playbook_dir }}/../../custom/preseed_iso/bootstrap/"
         dest: "/home/{{ ansible_user }}/bootstrap/"
 
+    # real bug（2026-12-16 撞到）：git 追蹤的 shell script 一律是 644（git
+    # 不記執行位元），上面那個 copy 任務沒帶 mode 參數，照抄來源權限——
+    # 完整 build 流程是靠 debian.yml 複製進 day1.deb payload 時
+    # mode: "0700"、外加 postinst 最後 `chmod -R 700
+    # /home/charlie/bootstrap` 兩層補回來的，這支 playbook 繞過那整條
+    # day1.deb／postinst 路徑，兩層都沒經過。撞到的真實案例：k3s-form
+    # 用 exec.Command 直接執行 dns-apply.sh，644 沒有 x bit，fork/exec
+    # permission denied。用 bash chmod 補這一步，不是改上面那個 copy
+    # 任務加 mode——mode 參數會連同擁有者以外的語意一起蓋下去，這裡只想
+    # 補執行位元這一件事。
+    # `|| true`：~/bootstrap/ 底下會混進 ansible-navigator.log 之類
+    # root:root 的殘留檔案（EE 容器曾經用 --user=0 寫進去的，見
+    # ansible-navigator.yml 的說明），charlie 不是擁有者、chmod 不到——
+    # 那是不相干的殘留 log，不是這次同步的內容，不該讓整個 task 判定
+    # 失敗；chmod -R 對遇到的其他檔案還是會照常補上 x bit，不受這一個
+    # 錯誤影響。
+    - name: '補回 ~/bootstrap/ 底下 shell script 的執行位元'
+      ansible.builtin.command: bash -c "chmod -R u+x /home/{{ ansible_user }}/bootstrap || true"
+      changed_when: true
+
     - name: '同步 custom/preseed_iso/srv/ → /srv/（需要 root：charlie 寫不進大部分 /srv 底下的東西，借助它本來就有的 NOPASSWD sudo）'
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../custom/preseed_iso/srv/"

@@ -13,7 +13,8 @@ import (
 )
 
 // wg-cluster 網段改成每次 build 現場填（原本是 var/global/wireguard.yaml
-// 裡依 is_dev 寫死的 10.105.0.0/24（range）/10.106.0.0/24（production）），
+// 裡依 deploy_environment 寫死的 10.105.0.0/24（range）/10.106.0.0/24
+// （stage/production 共用這個預設值，見該檔案開頭的說明）），
 // 但限制只能是 10.0.0.0/8 內的任一 /24——兩個限制各有理由：
 //
 //   - 「必須在 10.0.0.0/8 內」不是美觀問題：有些規則是在任何一次 build

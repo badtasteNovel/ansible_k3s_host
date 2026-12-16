@@ -183,16 +183,16 @@ wg_gateway_ip() {
 }
 # wireguard_cluster_peer_subnet 跟 wireguard_cluster_vm_address
 # （WIREGUARD_CLUSTER_VM_ADDRESS，見下面）本來都是
-# playbook/control-panel/debian/var/global/wireguard.yaml 裡依 is_dev
-# 決定的字面值，build time 就已經解析成固定答案、原封不動複製進
-# /srv/ansible/var/global/wireguard.yaml——這份組態語言沒有「VM 開機後
-# 現場查」這個概念，只能壓死成其中一個分支，實際上這兩個值從這台 VM
-# 自己的 wg-cluster 介面現場就查得到、而且永遠正確，根本不需要在 build
-# time 就先猜好答案。改成這裡現場查，run_navigator() 統一用
+# playbook/control-panel/debian/var/global/wireguard.yaml 裡依
+# deploy_environment 決定的字面值，build time 就已經解析成固定答案、
+# 原封不動複製進 /srv/ansible/var/global/wireguard.yaml——這份組態語言
+# 沒有「VM 開機後現場查」這個概念，只能壓死成其中一個分支，實際上這兩個
+# 值從這台 VM 自己的 wg-cluster 介面現場就查得到、而且永遠正確，根本不
+# 需要在 build time 就先猜好答案。改成這裡現場查，run_navigator() 統一用
 # --extra-vars 蓋掉（Ansible extra-vars 優先權最高，不管個別
 # *-install.yml 的 vars_files 有沒有繼續載入那份檔案都一樣會被蓋掉），
-# 之後 production/range 用的是不同網段也完全不用管，這裡從頭到尾沒有
-# is_dev 這個概念。
+# 之後 range/stage/production 用的是不同網段也完全不用管，這裡從頭到尾
+# 沒有 deploy_environment 這個概念。
 wg_cluster_peer_subnet() {
   wg_cluster_cidr | sed -E 's/\.[0-9]+\/([0-9]+)$/.0\/\1/'
 }

@@ -8,8 +8,9 @@ version: '3'
 # 環境走 WireGuard、位址固定、金鑰長期有效，靶場是 QEMU hostfwd 轉發到
 # 127.0.0.1:52222、每次 task range:deploy 都是一台全新的 VM（host key
 # 會換），而且用的是完全獨立一份的金鑰（見 playbook/control-panel/debian/
-# debian.yml 的 keys_dir：is_dev 分支落在 custom/range/generated/keys/，
-# 不是 custom/generated/keys/，拋棄式測試環境不跟正式環境共用私鑰）。
+# debian.yml 的 keys_dir：deploy_environment=range 分支落在
+# custom/range/generated/keys/，不是 custom/generated/keys/（stage/
+# production 共用這份），拋棄式測試環境不跟其他環境共用私鑰）。
 
 tasks:
   default:

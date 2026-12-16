@@ -5,9 +5,9 @@
 # day0-preseed.cfg.j2 那一大段註解裡——這份檔案只負責「清單本身」，不是
 # 重複一份說明。
 #
-# day0 跟 is_dev 完全無關（day0 是 production/range 共用的同一份
-# identity-free image，見 CLAUDE.md 的 day0/day1 說明），這份清單本身也
-# 跟 is_dev 無關——`task day0:status` 單純拿這份清單的 sha256 去跟目前
+# day0 跟 deploy_environment 完全無關（day0 是 range/stage/production
+# 共用的同一份 identity-free image，見 CLAUDE.md 的 day0/day1 說明），
+# 這份清單本身也跟 deploy_environment 無關——`task day0:status` 單純拿這份清單的 sha256 去跟目前
 # day0 image 建置時記錄下來的那份比對，判斷套件清單有沒有變，需不需要
 # 重新跑一次 task day0:build。
 #
@@ -47,10 +47,16 @@ preseed_packages:
   - git # 通用維運工具（charlie 是維運主帳號、這台 VM 自己還跑著 Forgejo，連 git client 都沒有說不過去），2026-12-14 使用者要求加入。注意：加它**不是**為了 helm-diff——當初 `helm plugin install <VCS 網址>` 撞到 "Error: git is not installed" 的那個問題，已經改成「下載官方 release tgz + 驗 sha256」的方式徹底繞開（見 software-install.sh 的 helm-diff 段落），就算系統有 git 也刻意不走回 helm plugin install 那條路（它不驗 checksum、拉的東西不可釘死）；全樹盤點過 helm-diff 是唯一一個 git 消費者，這裡裝 git 純粹是給人用的
   - skopeo # harbor.sh 的 harbor_pull_caddy_image() 要用（2026-12-14）——本機裝 Harbor 的分支實機撞到 podman pull --tls-verify=false 打明文 loopback 埠時，Harbor 的 token 認證 realm scheme 被 harbor.yml 的 external_url 釘死成 https（host 跟著請求走、scheme 不會），client 盲目跟隨宣告的 scheme 直接噴 "server gave HTTP response to HTTPS client"；解法是自己用 HTTP 把 bearer token 要下來、用 skopeo 的 --src-registry-token 塞進去跳過 client 的 realm 解析，而且 skopeo 的 docker-archive:<路徑>:<參照> 一步落地成帶正式名字的 tar、不經過 root 的 containers-storage——podman 自己沒有「直接餵 bearer token」的對應選項，這件事只有 skopeo 做得到。Debian 的 podman 套件不會連帶裝 skopeo，要明確列
 
-# 只有 is_dev 才會多裝的套件（Hyper-V guest 整合工具）——對齊
+# 只有 range 才會多裝的套件（Hyper-V guest 整合工具）——對齊
 # preseed.cfg.j2 原本 `{{ ' hyperv-daemons' if is_dev else '' }}` 那段
-# 字串拼接邏輯，一樣拆成清單形式，讓 range:build 自動抓到的是
-# 跟 is_dev 實際裝機內容一致的「完整」清單（含這個 is_dev 專屬套件），
-# 不會漏抓一個，導致那個套件在 is_dev 安裝時還是要連網路。
+# 字串拼接邏輯（當時這個變數還叫 is_dev，2026-12-16 跟 deploy_environment
+# 三環境化一起改名，見 CLAUDE.md/debian.yml 開頭的說明），一樣拆成清單
+# 形式，讓 range:build 自動抓到的是跟 range 實際裝機內容一致的「完整」
+# 清單（含這個 range 專屬套件），不會漏抓一個，導致那個套件在 range
+# 安裝時還是要連網路。鍵名維持 preseed_packages_dev_extra 這個歷史名稱
+# 沒有跟著改——它只是一份清單的 YAML key，跟 is_dev/deploy_environment
+# 這兩個變數的存不存在無關，day0-preseed.cfg.j2 永遠無條件把它併進
+# preseed_packages（見該檔案「聯集」那段說明），不值得為了命名一致性
+# 多動兩個消費點
 preseed_packages_dev_extra:
   - hyperv-daemons

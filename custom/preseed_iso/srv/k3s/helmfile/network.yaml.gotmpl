@@ -56,11 +56,19 @@
 # 這種邊界情況的明確說明，寧可明確宣告、不要賭它會不會報錯。stage 對應
 # 這個專案的本機 range VM（task range:build/range:deploy），不是叫
 # dev——跟使用者 2026-12-11 的要求一致，同時也跟參考專案的命名一致
-# （/var/projects/lg-laravel 本身也是叫 stage，不是 dev）。
+# （/var/projects/lg-laravel 本身也是叫 stage，不是 dev）。**2026-12-16
+# 補充**：VM 硬體層後來多了一個也叫 stage 的 deploy_environment（真實
+# ESXi 硬體，CPU/記憶體跟 production 一樣），使用者決定這個 Helmfile
+# 環境名稱維持原樣不要跟著拆成三個——range VM 跟那個新的 stage 硬體層
+# 在這裡共用同一個 "stage" 環境名稱、同一組 cilium values 覆寫，不是
+# 1:1 對應；哪裡真的需要分辨這兩者（目前只有 day1.yaml.gotmpl 的 ArgoCD
+# installed: 判斷），改靠另外傳的 deployEnvironment 這個三選一 state
+# value，不靠這個環境名稱，見 var/k3s.yaml、day1.yaml.gotmpl 開頭的
+# 說明。
 #
-# k3s_helmfile_environment（debian.yml 建置時依 is_dev 決定、寫進
-# var/k3s.yaml 的字面值）就是 day0/install.yml 傳給這裡 -e 的那個名稱，見
-# var/k3s.yaml 自己的說明。
+# k3s_helmfile_environment（debian.yml 建置時依 deploy_environment 決定、
+# 寫進 var/k3s.yaml 的字面值）就是 day0/install.yml 傳給這裡 -e 的那個
+# 名稱，見 var/k3s.yaml 自己的說明。
 environments:
   stage: {}
   production: {}

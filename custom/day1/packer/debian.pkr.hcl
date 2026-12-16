@@ -66,7 +66,7 @@ variable "wireguard_basic_conf_path" {
 }
 variable "firewall_day0_path" {
   type        = string
-  description = "firewall-day0.sh 的最終（真正 is_basic_host/is_dev 值，不是 day0 image 裡那份安全預設值版本）渲染結果路徑"
+  description = "firewall-day0.sh 的最終（真正 is_basic_host/deploy_environment 值，不是 day0 image 裡那份安全預設值版本）渲染結果路徑"
 }
 variable "format_extra_disks_script_path" {
   type    = string

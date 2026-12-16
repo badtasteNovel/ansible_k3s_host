@@ -161,7 +161,7 @@ ln -sf /etc/wireguard/basic/wg-basic.conf /srv/network/basic/wg-basic.conf
 
 ### firewall-day1——day-0 的 firewall-day0.sh 已經在 day0 建置時跑過一次
 ### （這次 Stage 2 的 Packer shell provisioner 也會用真正的
-### is_basic_host/is_dev 重新渲染、restart 一次，見 debian.pkr.hcl 自己
+### is_basic_host/deploy_environment 重新渲染、restart 一次，見 debian.pkr.hcl 自己
 ### 的說明），這裡接著套用 day-1 的規則（caddy-proxy/ci-daemon/openbao
 ### 的埠、NAT redirect）——firewall-day1.sh 本身就在這個套件的 srv/init/
 ### 底下（day1_payload 的一部分，渲染時機跟這支 postinst 一樣是

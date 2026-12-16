@@ -364,7 +364,7 @@
     # 裝好的，這支 playbook 不再檢查/安裝它們——跟 task/gum/yq/rc 一樣
     # 當作這台 VM 既有的基礎設施直接用，見該腳本開頭的說明。
     # -e {{ k3s_helmfile_environment }} 選 network.yaml.gotmpl 自己的 stage/
-    # production 環境（值是 debian.yml 建置時依 is_dev 決定好、寫進
+    # production 環境（值是 debian.yml 建置時依 deploy_environment 決定好、寫進
     # var/k3s.yaml 的字面值——見該檔案 k3s_helmfile_environment 自己的
     # 說明），讓 values/network/cilium-{{ .Environment.Name }}.yaml 這組
     # 依環境覆寫的檔案能選到正確的那一份，見 network.yaml.gotmpl 開頭的

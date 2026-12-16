@@ -24,16 +24,36 @@ k3s_version: "v1.37.2+k3s1"
 # deploy/helm/infra/cilium/values-stage.yaml、values-production.yaml
 # 同一個慣例，見 bootstrap-infra.yaml 自己怎麼用 go-task 的 ENV 這個變數
 # 選檔案）。叫 stage、不是 dev——2026-12-11 使用者明確要求，跟參考專案
-# 的命名一致（那邊本身也是 stage/production，不是 dev/production）。跟
-# var/global/wireguard.yaml 的 wireguard_cluster_vm_address 同一個理由：
-# is_dev 這個變數只在 debian.yml/day0.yml 自己的建置階段才有定義，VM 端
-# 從頭到尾不知道 is_dev 是什麼，所以這裡只能在建置時就把這個 Jinja 運算式
-# 解析成寫死的字面值——這代表這份檔案不能再跟其他 var/*.yaml 一樣用
-# ansible.builtin.copy 整批複製，debian.yml 改成跟 wireguard.yaml 同一個
-# 模式，單獨用 ansible.builtin.template 渲染這份檔案進 day1_payload_dir。
+# 的命名一致（那邊本身也是 stage/production，不是 dev/production）。
+#
+# **2026-12-16 跟 deploy_environment 三環境化同一批更新**：VM 這一層
+# 的 deploy_environment 是 range/stage/production 三選一（取代原本的
+# is_dev 布林值 + hardware_profile 字串，見 CLAUDE.md/debian.yml 開頭的
+# 說明），但 Helmfile 這一層（k3s_helmfile_environment，也就是
+# .Environment.Name）使用者明確決定維持只有 stage/production 兩個值
+# 不變——range VM 必定對應 stage 這個 Helmfile 環境，跟新的 stage 硬體
+# 層共用同一組 cilium values 覆寫（兩者都是「資源沒有特別調校」這個
+# 語意，不需要為 range 另外切一個 cilium-range.yaml）。這代表 Helmfile
+# 的 Environment.Name 這個內建欄位本身沒辦法分辨「現在是 range 還是
+# stage 硬體層」——day1.yaml.gotmpl 的 ArgoCD installed: 判斷需要這個
+# 分辨能力（production 跟 range 裝、stage 不裝，見該檔案開頭的完整
+# 說明），所以下面另外多存一份三選一的原始字面值
+# （deploy_environment，不經過 stage/production 這層收斂），
+# day1.yml 會額外用 --state-values-set 把它也傳進 helmfile，讓 ArgoCD
+# 那個判斷式直接讀 .Values.deployEnvironment，不是靠
+# .Environment.Name。
+#
+# 跟 var/global/wireguard.yaml 的 wireguard_cluster_vm_address 同一個
+# 理由：deploy_environment 這個變數只在 debian.yml/day0.yml 自己的建置
+# 階段才有定義，VM 端從頭到尾不知道 deploy_environment 是什麼，所以這裡
+# 只能在建置時就把這兩個 Jinja 運算式解析成寫死的字面值——這代表這份
+# 檔案不能再跟其他 var/*.yaml 一樣用 ansible.builtin.copy 整批複製，
+# debian.yml 改成跟 wireguard.yaml 同一個模式，單獨用
+# ansible.builtin.template 渲染這份檔案進 day1_payload_dir。
 # **注意**：既然這份檔案本身是 Jinja template 的輸入（不是輸出），往這個
 # 檔案（或任何同樣會被 template 渲染的 var/*.yaml）的註解裡貼真的雙大括號
 # 語法是不安全的——Ansible 會把整份檔案的原始文字全部當 Jinja2 template
 # 渲染過一次才解析成 YAML，連 "#" 開頭的註解行也不例外，上面這段說明因此
 # 刻意不把任何變數名稱包進雙大括號裡，這段提醒本身也是。
-k3s_helmfile_environment: "{{ 'stage' if is_dev else 'production' }}"
+k3s_helmfile_environment: "{{ 'production' if deploy_environment == 'production' else 'stage' }}"
+deploy_environment: "{{ deploy_environment }}" # 原始三選一字面值，給 day1.yml 的 ArgoCD installed: 判斷用，見上面的完整說明

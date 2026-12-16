@@ -1,10 +1,16 @@
 ---
-# Debian VM 的硬體規格——dev 檔，給平常開發/測試用的 VM。數值沿用這支
-# playbook 原本寫死在 vars: 裡的舊預設值，沒有刻意調整。跟 production
-# 檔（debian-production.yml）唯一的差異是這幾個數字（CPU/記憶體/系統碟/
-# 資料碟），其他變數不受 hardware_profile 影響。由 debian.yml 的
-# vars_files: 依 hardware_profile（task build:debian 的 gum choose 現場
-# 問，預設 dev，經 --extra-vars 傳入）動態載入其中一份，兩份檔案不會同時
+# Debian VM 的硬體規格——range 檔，給本機 QEMU 靶場（task range:build/
+# range:deploy）用的 VM，規格刻意壓到最小。原名 debian-dev.yml（2026-12-16
+# 隨 deploy_environment 三環境化改名——詳見 CLAUDE.md/debian.yml 開頭的
+# 說明：原本的 is_dev 布林值 + hardware_profile 字串兩條線合併成單一的
+# deploy_environment 三選一變數 range/stage/production，這份檔案原本的
+# 「dev」语意其實一直是「這台 VM 是本機 range VM」，跟真正在 ESXi 上跑的
+# VM 從來沒有共用過，所以直接改名成 range，不是單純換個檔名而已）。跟
+# stage/production 兩份檔案（debian-stage.yml/debian-production.yml，
+# 這兩份內容完全一樣）的差異是這幾個數字（CPU/記憶體/系統碟/資料碟），
+# 其他變數不受 deploy_environment 影響。由 debian.yml 的 vars_files: 依
+# deploy_environment（range:build 固定傳 range，build:debian 的 gum
+# choose 現場問 stage/production）動態載入其中一份，三份檔案不會同時
 # 生效。
 #
 # vm_extra_disks——除了系統碟（vm_disk_system_gb，走 partman 引導式安裝，
@@ -13,10 +19,11 @@
 # RustFS），不要散落在 debian.yml 裡一個一個手動加 vmkfstools task、
 # 散落在 debian.vmx.j2 裡一個一個手動加 scsi0:N 區塊、散落在
 # preseed.cfg.j2 裡一個一個手動加 parted/mkfs/mount 區塊——這三個檔案現在
-# 全部改成讀這份清單用迴圈產生，以後再加一顆碟，只要在這裡（dev 跟
-# production 兩份都要加）多一個項目，不用回去改那三支檔案的程式碼。
-# Harbor/RustFS 這兩顆碟 dev/production 兩份檔案的 size_gb 不一樣——跟
-# data 碟同一個理由（dev 給小一點），不是遺漏。
+# 全部改成讀這份清單用迴圈產生，以後再加一顆碟，只要在這裡（range/stage/
+# production 三份都要加）多一個項目，不用回去改那三支檔案的程式碼。
+# Harbor/RustFS 這兩顆碟 range 檔跟 stage/production 兩份檔案的 size_gb
+# 不一樣——跟 data 碟同一個理由（range 給小一點，撐得住本機 QEMU 的資源
+# 限制），不是遺漏。
 #
 # 每個項目的欄位：
 #   name         - vmdk/vmkfstools 的檔名字尾（{{ vm_name }}-<name>.vmdk），
@@ -54,21 +61,21 @@
 # forgejo_volumes（lookup('file')）同一個道理，只要不是循環依賴就沒問題。
 
 vm_cpus: 2
-vm_memory_mb: 2048
+vm_memory_mb: 4096
 vm_disk_system_gb: 30 # 系統碟：/、swap、/home 用 partman 的 home 配方切，不用動
 
 vm_extra_disks:
   - name: data
-    size_gb: 10 # 跟 production 檔的差異之一：dev 給小一點
+    size_gb: 10 # 跟 stage/production 檔的差異之一：range 給小一點
     partitions:
       - mount_path: "{{ vm_data_mount_path }}" # 拿來存檔案/測試用，沒有特定 owner，維持 root
   - name: harbor
-    size_gb: 50 # dev 給小一點（production 150GB）——9 個 project（8 個 proxy-cache + 1 個自製 image 用的 local）的 quota 在小規格 VM 上用不滿，沒必要跟 production 一樣大
+    size_gb: 50 # range 給小一點（stage/production 150GB）——9 個 project（8 個 proxy-cache + 1 個自製 image 用的 local）的 quota 在小規格 VM 上用不滿，沒必要跟 stage/production 一樣大
     partitions:
       - mount_path: "{{ vm_harbor_mount_path }}"
         owner: "{{ harbor_user }}"
   - name: rustfs
-    size_gb: 20 # dev 給小一點（production 400GB），都還是起點猜測，還沒有實際用量資料佐證
+    size_gb: 20 # range 給小一點（stage/production 400GB），都還是起點猜測，還沒有實際用量資料佐證
     partitions:
       - mount_path: "{{ vm_rustfs_storage_mount_path }}" # RustFS 實際寫入的 bucket 資料本體
         owner: "{{ rustfs_user }}"
@@ -76,6 +83,6 @@ vm_extra_disks:
       - mount_path: "{{ vm_rustfs_endpoint_mount_path }}" # rclone 本機備份目的地——這一項只在 use_nas=false 時才會真的被切出來（preseed.cfg.j2 的 effective_partitions 動態濾掉，見該段說明），use_nas=true 時這顆碟只有上面 storage 一個分割區、吃滿 100% 容量
         owner: "{{ rustfs_user }}" # trigger-rustfs-backup.sh 現在改成 rustfs 自己的 systemd --user unit 執行（見 rustfs-install.yml 開頭的說明），要寫進這個分割區；原本沒設 owner、預設 root:root，rustfs 寫不進去
   - name: etcd
-    size_gb: 50 # dev/production 兩份檔案刻意給同一個數字——不是像 Harbor/RustFS 那樣隨流量/用量成長的資料碟，etcd 本身對一個單節點 control-panel VM 來說資料量極小（這顆叢集的 etcd 只存這一台 VM 自己的 K8s 物件狀態），50GB 單純是給夠大的安全邊際，沒有必要跟著 hardware_profile 升降
+    size_gb: 50 # range/stage/production 三份檔案刻意給同一個數字——不是像 Harbor/RustFS 那樣隨流量/用量成長的資料碟，etcd 本身對一個單節點 control-panel VM 來說資料量極小（這顆叢集的 etcd 只存這一台 VM 自己的 K8s 物件狀態），50GB 單純是給夠大的安全邊際，沒有必要跟著 deploy_environment 升降
     partitions:
       - mount_path: /var/lib/rancher/k3s/server/db/etcd # k3s 內建 etcd（--cluster-init 的單節點 server，見 CLAUDE.md debian-vm IS k3s control plane 那段）實際寫資料的路徑——etcd 對磁碟 fsync 延遲極度敏感，獨立一顆碟、不跟系統碟共用 I/O，是這類單節點 control-plane 部署的標準做法，不是這個專案自己發明的講究。owner 維持預設 root（k3s 本身是 root 身份跑的系統服務，不是哪個 rootless 服務使用者）。沒有特別早於 k3s 安裝就會被用到的問題：這個分割區在真正的 VM 第一次開機時就會被 format-extra-disks.sh mkfs+掛好，k3s 本身是操作者之後才手動跑 bootstrap/k3s/day0/install.sh 裝的（見該腳本開頭的說明），順序上一定後於這一步。

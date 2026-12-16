@@ -3,18 +3,19 @@
 # 用的是 build 時（control-panel/debian/debian.yml）就已經固定產生好的那組「wsl」
 # 身分（見 custom/scripts/tasks/ansible/wireguard_keys/wsl_peer.yml）。
 #
-# 這支 playbook 只有正式環境需要跑——靶場（is_dev=true）的 sshd 本來就開放
-# lan_subnet，WSL2 不需要先接通任何隧道就能直接 SSH 進 VM（見
-# playbook/windows/add-peer.yml 開頭的完整說明），所以這支檔案完全不處理 is_dev，
-# keys_dir 直接寫死指到 custom/generated/keys/，不是給靶場用的。
+# 這支 playbook 只有 stage/production 需要跑——靶場（deploy_environment=range）的
+# sshd 本來就開放 lan_subnet，WSL2 不需要先接通任何隧道就能直接 SSH 進 VM（見
+# playbook/windows/add-peer.yml 開頭的完整說明），所以這支檔案完全不處理
+# deploy_environment，keys_dir 直接寫死指到 custom/generated/keys/，不是給靶場用的。
 #
 # 刻意從 playbook/windows/add-peer.yml 拆出來成獨立檔案：「接通 WSL2 自己的隧道」
 # 跟「幫原生 Windows 動態註冊一個新 peer」是兩件完全獨立的事——前者是一次性的
 # （VM 重開機、金鑰沒變的話，重跑也只是 idempotent 地確認隧道還通），後者每次都
 # 可能要再做一次（例如 Windows 那把 WireGuard key 要重新產生）。混在同一支
-# playbook 裡、靠 is_dev 的 when: 條件切換，會讓同一份「幫 Windows 註冊」的邏輯
-# 在兩個環境裡長得不一樣；拆開之後 playbook/windows/add-peer.yml 不再需要知道
-# is_dev 是什麼，兩邊呼叫的是逐字相同的檔案，只是 Taskfile 層面決定要不要先跑
+# playbook 裡、靠 deploy_environment 的 when: 條件切換，會讓同一份「幫 Windows
+# 註冊」的邏輯在不同環境裡長得不一樣；拆開之後 playbook/windows/add-peer.yml
+# 不再需要知道 deploy_environment 是什麼，各環境呼叫的是逐字相同的檔案，只是
+# Taskfile 層面決定要不要先跑
 # 這支 connect.yml、以及要傳哪個 driving_ssh_target 進去。
 #
 # 需要用 --extra-vars "vm_endpoint_ip=<VM的IP>" "vm_name=<vm_name>" 指定——理由
@@ -30,7 +31,7 @@
 
   vars:
     vm_ssh_port: 52222
-    keys_dir: "{{ playbook_dir }}/../../custom/generated/keys" # 只給正式環境用，不是 is_dev 分流的——見本檔開頭說明
+    keys_dir: "{{ playbook_dir }}/../../custom/generated/keys" # 只給 stage/production 用，不是 deploy_environment 分流的——見本檔開頭說明
     wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
     wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers"
     # wireguard_cluster_vm_address 不再是寫死的 production 固定值——網段

@@ -38,25 +38,29 @@
 #
 # 下面的 default 只給「沒有表單」的執行路徑用：day0.yml（共用映像，本來
 # 就不該帶任何一台 VM 的網段，只拿這個值渲染之後一定會被 Stage 2 覆寫的
-# firewall-day0.sh 安全預設版）、本機直接 ansible-playbook 測試。is_dev
-# 分流維持原本的理由：production 跟 range 共用同一個控制端（WSL2）的
-# known_hosts/wg0.conf，撞同一個網段會互相污染（實機撞過：WSL2 的 wg0
-# 指向過 range 之後，known_hosts 裡那行留的是 range 的 host key，之後
-# task add-peer 連 production 直接被 SSH 判定 REMOTE HOST IDENTIFICATION
-# HAS CHANGED）——表單自由填之後，「兩邊要錯開」變成操作者自己的責任，
-# 表單的題目說明有寫。
+# firewall-day0.sh 安全預設版）、本機直接 ansible-playbook 測試。
+# deploy_environment 分流維持原本 is_dev 的理由：production/stage 跟
+# range 共用同一個控制端（WSL2）的 known_hosts/wg0.conf，撞同一個網段會
+# 互相污染（實機撞過：WSL2 的 wg0 指向過 range 之後，known_hosts 裡那行
+# 留的是 range 的 host key，之後 task add-peer 連 production 直接被 SSH
+# 判定 REMOTE HOST IDENTIFICATION HAS CHANGED）——表單自由填之後，「要
+# 跟其他環境錯開」變成操作者自己的責任，表單的題目說明有寫。stage 跟
+# production 刻意共用同一個預設網段（不是各自一個）：2026-12-16 使用者
+# 決定 stage 在 VM 硬體/網路這一層就是 production 的原樣，見
+# var/hardware/debian-stage.yml 開頭的說明，真要同時建兩台也是操作者
+# 自己在表單填不同網段的責任，跟 range vs. 其他兩者同一個道理。
 #
 # 這個檔案會 render 進 day1_payload_dir（見 debian.yml 把這個檔案從 copy
-# 改成 template 的那個 task），is_dev/wireguard_cluster_cidr 在 VM 端的
-# *-install.yml 裡都不存在，所以這些運算式只能在 debian.yml/day0.yml 自己
-# 的 render 階段解析完、寫成已經決定好的字面值出去。（VM 端真正用到
-# vm_address/peer_subnet 的 playbook，實際上是 config.sh 的 run_navigator()
-# 從活的 wg-cluster 介面現場查、用 --extra-vars 蓋進去的值，這份檔案裡的
-# 字面值只是備援/紀錄。）
-wireguard_cluster_cidr_default: "{{ '10.105.0.0/24' if is_dev else '10.106.0.0/24' }}"
+# 改成 template 的那個 task），deploy_environment/wireguard_cluster_cidr
+# 在 VM 端的 *-install.yml 裡都不存在，所以這些運算式只能在
+# debian.yml/day0.yml 自己的 render 階段解析完、寫成已經決定好的字面值
+# 出去。（VM 端真正用到 vm_address/peer_subnet 的 playbook，實際上是
+# config.sh 的 run_navigator() 從活的 wg-cluster 介面現場查、用
+# --extra-vars 蓋進去的值，這份檔案裡的字面值只是備援/紀錄。）
+wireguard_cluster_cidr_default: "{{ '10.105.0.0/24' if deploy_environment == 'range' else '10.106.0.0/24' }}"
 wireguard_cluster_peer_subnet: "{{ wireguard_cluster_cidr | default(wireguard_cluster_cidr_default, true) }}" # charlie 的 authorized_keys 用這個限制 from=，只接受從任一合法 WireGuard peer 連進來
 wireguard_cluster_vm_address: "{{ (wireguard_cluster_peer_subnet.split('/')[0]).rsplit('.', 1)[0] ~ '.1' }}" # 網段的 .1 固定是 VM 自己——這是這個專案的慣例（跟 Docker 預設 bridge 永遠是 172.17.0.1 同一個道理）
-wireguard_cluster_wsl_address: "{{ (wireguard_cluster_peer_subnet.split('/')[0]).rsplit('.', 1)[0] ~ '.2' }}" # .2 固定配給 WSL2 的 bootstrap peer（見 wireguard_keys/wsl_peer.yml）——跟 .1 一樣從選定的網段推導，不再是 is_dev 分流的寫死值
+wireguard_cluster_wsl_address: "{{ (wireguard_cluster_peer_subnet.split('/')[0]).rsplit('.', 1)[0] ~ '.2' }}" # .2 固定配給 WSL2 的 bootstrap peer（見 wireguard_keys/wsl_peer.yml）——跟 .1 一樣從選定的網段推導，不再是 deploy_environment 分流的寫死值
 wireguard_cluster_listen_port: 51820
 wireguard_basic_vm_address: "10.104.0.1"
 wireguard_basic_peer_subnet: "10.104.0.0/24"
@@ -92,9 +96,10 @@ is_basic_host: false
 # 這個旗標時，sshd 的 ListenAddress 鎖定／ssh.service 對
 # wg-cluster.service 的依賴都跳過，authorized_keys 的 from= 限制跟
 # firewall.sh.j2 的 ufw SSH 規則額外放行 lan_subnet（見 preseed.cfg.j2/
-# firewall.sh.j2 各自的 is_dev 分支）。WireGuard 本身仍然無條件裝、
-# 無條件啟用——這個旗標只放寬 SSH 的可達性，不是讓 WireGuard 變成
-# 選用功能（見本檔案開頭「WireGuard 不是選用功能」的說明）。預設
-# false，正式建置完全不受影響。
-is_dev: false
+# firewall.sh.j2 各自的 deploy_environment=='range' 分支）。WireGuard
+# 本身仍然無條件裝、無條件啟用——這個旗標只放寬 SSH 的可達性，不是讓
+# WireGuard 變成選用功能（見本檔案開頭「WireGuard 不是選用功能」的
+# 說明）。預設 production（代表「不是 range」的安全基準），正式建置
+# 完全不受影響。
+deploy_environment: production
 lan_subnet: "192.168.0.0/24" # 實體 LAN 網段（ESXi host、控制端本機都在這個網段，見 custom/.env.example 的 HYPERVISOR_HOSTNAME=192.168.1.10）——ufw 拿這個限制 WireGuard 監聽埠本身只接受內網來源的 handshake，不開放給整個網際網路

@@ -13,7 +13,7 @@
 # WSL2 自己（VM 自己是 .1、WSL2 固定是 .2）——只有這一組，不需要用編號
 # 推算位址。位址本身是 wireguard_cluster_wsl_address（選定網段的 .2，見
 # var/global/wireguard.yaml——網段現在是 build 表單現場填的，不再是
-# is_dev 分流的寫死值），呼叫前要在 vars_files 裡載好 wireguard.yaml
+# deploy_environment 分流的寫死值），呼叫前要在 vars_files 裡載好 wireguard.yaml
 # （debian.yml 呼叫時本來就在範圍內）。
 #
 # 金鑰/PresharedKey 靠 creates: 做 idempotent，重複跑 build:debian 不會

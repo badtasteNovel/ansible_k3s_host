@@ -82,31 +82,39 @@
 # image-updater 的 git write-back 憑證一樣是綁一個實際存在的 repo，
 # 同理也先不做，真的有專案要用 ArgoCD 管的時候再另外補。
 #
-# 最終設計是只在 production 裝（stage 是快速驗證用的環境，不會真的
-# 透過 ArgoCD 管理部署），用 Helmfile 的 installed: 欄位依
-# .Environment.Name 切換。**2026-12-15 使用者決定先暫時拿掉這個條件**
-# ——下面兩個 release 目前兩個環境都裝，沒有 installed: 這一行：
-# range VM（task range:build/range:deploy）固定是 stage 環境
-# （k3s_helmfile_environment 由 is_dev 決定，range 一律 is_dev=true），
-# 如果現在就接上 installed: production-only 這個條件，range 上永遠測
-# 不到 ArgoCD 真的裝起來是什麼樣子；使用者想先把 stage/production 這整
-# 個環境旗標的設計定案，再回頭決定 ArgoCD 要怎麼依環境切換，不想讓兩個
-# 還沒驗證過的東西（installed: 這個欄位本身的行為、整條環境切換邏輯）
-# 綁在一起去混淆這次先在 range 上試跑的結果。等環境旗標定案後，要在
-# argocd/argocd-image-updater 這兩個 release 上各自補回一行 installed:
-# 欄位，值是「用 eq 比較 .Environment.Name 是不是 production」這個
-# Go template 布林運算式（跟 cert-manager 判斷 CRD Established 同一招
-# 的 eq 用法）——這段說明文字故意不把它的字面雙大括號語法寫出來，連在
-# 註解裡描述都一樣會被 Helmfile 自己的 Go template pass 求值，跟
-# CLAUDE.md 的 Template-render comment trap 同一個雙大括號衝突，連
-# 這份文字本身都曾經犯過這個錯（2026-12-15 寫完才發現，一起修掉）。
-# 要加回去時，比照本檔案上面被拿掉的那兩行原樣重寫即可。installed:
-# false 代表「這個 release 在這次 apply 之後應該不存在」：原本沒裝就
-# 維持不裝，萬一已經裝過則會被解除安裝，不是單純「跳過不處理」；這是
-# Helmfile 官方文件描述的既有欄位行為，沒有在這個專案的真實叢集上
-# 實測過。installed: false 時這個 release 的 hooks 也不會執行（整個
-# release 那次 apply 根本不處理），下面 image-updater 的 ExternalSecret
-# hook 因此不需要額外包 production 判斷。
+# **2026-12-16 定案**（跟 deploy_environment 三環境化同一批）：production
+# 跟 range 裝，stage（新的真實 ESXi 硬體層，CPU/記憶體/磁碟跟 production
+# 完全一樣，見 var/hardware/debian-stage.yml 開頭的說明）不裝——stage
+# 是給操作者在真的推上 production 之前，用真實硬體快速驗證其他東西
+# （k3s 本身、CI pipeline……）的環境，不透過 ArgoCD 管理部署，避免
+# GitOps 把 stage 上測試性質的操作也同步寫回 Git repo。range 則是反過來
+# ——它是這個專案目前唯一能實際跑起來驗證 ArgoCD 安裝流程本身的地方
+# （stage/production 都是真實 ESXi 硬體，操作成本高很多），所以要裝。
+#
+# 用 Helmfile 的 installed: 欄位切換，但**不能**用它原生的
+# .Environment.Name（下面 environments: 區塊宣告的 stage/production 這
+# 兩個值）來判斷：k3s_helmfile_environment 這個值（也就是 -e 帶的
+# Environment.Name）使用者明確決定維持只有 stage/production 兩種，
+# range VM 固定對應 stage 這個 Helmfile 環境（跟新的 stage 硬體層共用
+# 同一組 cilium values 覆寫），所以 Environment.Name 本身沒辦法分辨
+# 「現在是 range 還是 stage 硬體層」——兩者在這個欄位上的值完全一樣。
+# 解法是另外用 --state-values-set 多傳一個三選一的原始字面值
+# （deployEnvironment=range|stage|production，見 day1.yml 自己的
+# task、var/k3s.yaml 裡 deploy_environment 這個 key 的說明），installed:
+# 判斷直接讀這個 state value，不靠 Environment.Name——下面 argocd/
+# argocd-image-updater 兩個 release 各自用「比較
+# .Values.deployEnvironment 是不是 stage」這個 Go template 布林運算式
+# （ne，不是 eq：要排除的是 stage 這一個值，裝的是另外兩個）——這段
+# 說明文字故意不把它的字面雙大括號語法寫出來，連在註解裡描述都一樣會
+# 被 Helmfile 自己的 Go template pass 求值，跟 CLAUDE.md 的
+# Template-render comment trap 同一個雙大括號衝突，連這份文字本身都
+# 曾經犯過這個錯（2026-12-15 寫完才發現，一起修掉，這次改寫一併留意）。
+# installed: false 代表「這個 release 在這次 apply 之後應該不存在」：
+# 原本沒裝就維持不裝，萬一已經裝過則會被解除安裝，不是單純「跳過不
+# 處理」；這是 Helmfile 官方文件描述的既有欄位行為，沒有在這個專案的
+# 真實叢集上實測過。installed: false 時這個 release 的 hooks 也不會
+# 執行（整個 release 那次 apply 根本不處理），下面 image-updater 的
+# ExternalSecret hook 因此不需要額外包判斷。
 #
 # ── argocd-image-updater 查 Harbor registry digest 需要的認證/CA ──
 # image-updater 查新 digest 跟 containerd 在 host 上拉 image 是兩條
@@ -574,8 +582,10 @@ releases:
     createNamespace: true
     chart: argo/argo-cd
     version: "9.7.1"
-    # 2026-12-15 暫時拿掉 installed: production-only 的條件——兩個環境
-    # 都先裝，見本檔開頭的完整說明。
+    # 2026-12-16 定案：production/range 裝、stage 不裝，靠
+    # .Values.deployEnvironment（--state-values-set 帶進來的三選一原始
+    # 字面值），不是 .Environment.Name——見本檔開頭的完整說明。
+    installed: '{{ ne .Values.deployEnvironment "stage" }}'
     wait: true
     timeout: 300
     values:
@@ -631,8 +641,9 @@ releases:
     # invocation，單一 apply、靠 needs 排序即可。
     needs:
       - argocd
-    # 2026-12-15 暫時拿掉 installed: production-only 的條件——兩個環境
-    # 都先裝，見本檔開頭的完整說明。
+    # 2026-12-16 定案：跟上面 argocd release 同一個條件、同一個理由，見
+    # 本檔開頭的完整說明。
+    installed: '{{ ne .Values.deployEnvironment "stage" }}'
     wait: true
     timeout: 120
     values:
@@ -672,10 +683,11 @@ releases:
     # 內容見該 playbook 自己的任務。
 
 # Unverified：
-#   - installed: 欄位依 .Environment.Name 切換安裝/解除安裝——目前這個
-#     條件整個拿掉了（見 ArgoCD 那段的說明），但之後要加回來時這個
-#     欄位本身的行為（false 會解除安裝既有 release，不是單純跳過）還是
-#     沒有在真實叢集上驗證過。
+#   - installed: 欄位依 .Values.deployEnvironment 切換安裝/解除安裝
+#     （見 ArgoCD 那段的說明）——這個欄位本身的行為（false 會解除安裝
+#     既有 release，不是單純跳過）、--state-values-set 傳進來的值在
+#     installed: 這種求值時機能不能正確讀到，都還沒有在真實叢集上
+#     驗證過。
 #   - argo-cd 9.7.1 / argocd-image-updater 1.4.0 這兩個版本號是照抄
 #     /var/projects/lg-laravel 的 deploy/dependencies/Chart.yaml 當下
 #     釕住的版本，沒有在這個全新叢集上實際裝過一次。

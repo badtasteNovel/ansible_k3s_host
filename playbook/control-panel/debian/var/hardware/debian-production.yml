@@ -1,30 +1,40 @@
 ---
 # Debian VM 的硬體規格——production 檔，給正式環境用的 VM，規格比
-# debian-dev.yml 高一級（CPU/記憶體加大、資料碟加大，系統碟維持
-# 不變）。由 debian.yml 的 vars_files: 依 hardware_profile（task
-# build:debian 的 gum choose 現場問，預設 dev，經 --extra-vars 傳入）
-# 動態載入其中一份，兩份檔案不會同時生效。
+# debian-range.yml 高一級（CPU/記憶體加大、資料碟加大，系統碟維持
+# 不變）。由 debian.yml 的 vars_files: 依 deploy_environment（task
+# build:debian 的 gum choose 現場問 stage/production；task range:build
+# 固定傳 range）動態載入其中一份，三份檔案（連同 debian-stage.yml）不會
+# 同時生效。
+#
+# debian-stage.yml 跟這份檔案的數值完全一樣（2026-12-16 使用者決定：
+# stage 這個環境在 VM 硬體規格上就是正式環境，不是縮水版——stage/
+# production 唯一的差異在 k3s 那一層用哪個 Helmfile environment/ArgoCD
+# 裝不裝，見 var/k3s.yaml、custom/preseed_iso/srv/k3s/helmfile/
+# day1.yaml.gotmpl 開頭的說明，不是這裡的事），所以沒有另外寫一份
+# debian-stage.yml 自己的數字理由——這份檔案的理由同時也是那份檔案的
+# 理由。
 #
 # vm_extra_disks 的欄位說明、為什麼集中在 hardware 檔案這裡，見
-# debian-dev.yml 開頭的完整說明。Harbor/RustFS 這兩顆碟 dev/production
-# 兩份檔案的 size_gb 不一樣（production 給大一點），跟 data 碟同一個理由。
+# debian-range.yml 開頭的完整說明。Harbor/RustFS 這兩顆碟 range 檔跟
+# stage/production 兩份檔案的 size_gb 不一樣（stage/production 給大
+# 一點），跟 data 碟同一個理由。
 
 vm_cpus: 4
-vm_memory_mb: 4096
+vm_memory_mb: 32768
 vm_disk_system_gb: 30 # 系統碟：/、swap、/home 用 partman 的 home 配方切，不用動
 
 vm_extra_disks:
   - name: data
-    size_gb: 20 # 跟 dev 檔的差異之一：production 給大一點
+    size_gb: 20 # 跟 range 檔的差異之一：stage/production 給大一點
     partitions:
       - mount_path: "{{ vm_data_mount_path }}"
   - name: harbor
-    size_gb: 150 # dev 是 50GB——9 個 project（8 個 proxy-cache + 1 個自製 image 用的 local）× 15GiB quota + postgres/redis/trivy + 邊際，正式環境要撐住實際流量
+    size_gb: 150 # range 是 50GB——9 個 project（8 個 proxy-cache + 1 個自製 image 用的 local）× 15GiB quota + postgres/redis/trivy + 邊際，stage/production 要撐住實際流量
     partitions:
       - mount_path: "{{ vm_harbor_mount_path }}"
         owner: "{{ harbor_user }}"
   - name: rustfs
-    size_gb: 400 # dev 是 20GB——還是起點猜測，還沒有實際用量資料佐證
+    size_gb: 400 # range 是 20GB——還是起點猜測，還沒有實際用量資料佐證
     partitions:
       - mount_path: "{{ vm_rustfs_storage_mount_path }}"
         owner: "{{ rustfs_user }}"
@@ -32,6 +42,6 @@ vm_extra_disks:
       - mount_path: "{{ vm_rustfs_endpoint_mount_path }}" # rclone 本機備份目的地——這一項只在 use_nas=false 時才會真的被切出來（preseed.cfg.j2 的 effective_partitions 動態濾掉，見該段說明），use_nas=true 時這顆碟只有上面 storage 一個分割區、吃滿 100% 容量
         owner: "{{ rustfs_user }}" # trigger-rustfs-backup.sh 現在改成 rustfs 自己的 systemd --user unit 執行（見 rustfs-install.yml 開頭的說明），要寫進這個分割區；原本沒設 owner、預設 root:root，rustfs 寫不進去
   - name: etcd
-    size_gb: 50 # 跟 dev 檔同一個數字——完整理由見 debian-dev.yml 的 etcd 項目自己的說明，不是漏了調整，是這顆碟本質上不隨 hardware_profile 升降
+    size_gb: 50 # 跟 range 檔同一個數字——完整理由見 debian-range.yml 的 etcd 項目自己的說明，不是漏了調整，是這顆碟本質上不隨 deploy_environment 升降
     partitions:
       - mount_path: /var/lib/rancher/k3s/server/db/etcd

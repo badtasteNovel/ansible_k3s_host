@@ -87,13 +87,19 @@ tasks:
         # Endpoint（真實 IP），但這個當下 VM 根本還沒開機，不可能知道 IP。
         # 等 VM 建好、開機、查到 IP 之後，另外跑 task add-peer。
 
-        # 硬體規格（CPU/記憶體/磁碟）拆成 dev/production 兩份檔案（見
+        # 部署環境（deploy_environment，2026-12-16 把原本獨立的 is_dev
+        # 布林值 + hardware_profile 字串兩條線合併成這一個三選一變數，
+        # 見 CLAUDE.md/debian.yml 開頭的說明）這裡只問 stage/production
+        # 兩個——這支 task 走的是真的上傳到 ESXi hypervisor 的流程，
+        # range 是本機 QEMU 專用的另一條路（task range:build，不會跑到
+        # 這裡，固定傳 deploy_environment=range，不經過這個互動問答）。
+        # stage/production 兩份硬體規格檔案（見
         # playbook/control-panel/debian/var/hardware/ 底下兩份檔案開頭
-        # 的說明），這裡現場問要用哪一份——--selected dev 明列預設值，
-        # 不是靜默選清單第一個選項。
-        hardware_profile=$(gum choose --header "選擇硬體規格設定（CPU/記憶體/磁碟）" --selected dev dev production)
-        if [ -z "$hardware_profile" ]; then
-          echo "錯誤：沒有選擇硬體規格" >&2
+        # 的說明，內容完全一樣，差異在 k3s 那一層）——--selected stage
+        # 明列預設值，不是靜默選清單第一個選項。
+        deploy_environment=$(gum choose --header "選擇部署環境（決定硬體規格、k3s/ArgoCD 設定）" --selected stage stage production)
+        if [ -z "$deploy_environment" ]; then
+          echo "錯誤：沒有選擇部署環境" >&2
           exit 1
         fi
 
@@ -128,7 +134,7 @@ tasks:
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "wireguard_cluster_cidr=${wireguard_cluster_cidr}" \
           --extra-vars "is_basic_host=${is_basic_host}" \
-          --extra-vars "hardware_profile=${hardware_profile}" \
+          --extra-vars "deploy_environment=${deploy_environment}" \
           --extra-vars "use_nas=${use_nas}" \
           --extra-vars "nas_path=${nas_path}"
 

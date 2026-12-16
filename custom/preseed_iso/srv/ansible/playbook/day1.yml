@@ -132,11 +132,23 @@
     # 理由。perses_hostname 不需要用同樣方式餵——Perses 的 Ingress 完全是
     # 下面 kubernetes.core.k8s task 自己的事，不是任何 release 的 Helm
     # values 要吃的東西。
+    #
+    # --state-values-set deployEnvironment={{ deploy_environment }}——
+    # 2026-12-16 跟 deploy_environment 三環境化同一批加入，給 ArgoCD/
+    # argocd-image-updater 的 installed: 判斷用（production 跟 range
+    # 裝，stage 不裝）。不能只靠 -e 帶的 k3s_helmfile_environment/
+    # .Environment.Name：那個值只分 stage/production 兩種，range 跟
+    # 新的 stage 硬體層在這個欄位上是同一個值（都是 "stage"），沒辦法
+    # 用它分辨「現在到底是不是 range」，完整理由見 var/k3s.yaml、
+    # day1.yaml.gotmpl 開頭的說明。deploy_environment 是從
+    # /srv/ansible/var/k3s.yaml（上面 vars_files 已經載入）讀到的字面值
+    # （range/stage/production 三選一），不是這支 playbook 自己決定的。
     - name: '部署 day1 層（helmfile -f /srv/k3s/helmfile/day1.yaml.gotmpl -e <stage|production> --concurrency 1 apply，冪等——沒有變動時 helm-diff 判斷沒有要做的事，直接跳過）'
       ansible.builtin.command: >-
         helmfile -f /srv/k3s/helmfile/day1.yaml.gotmpl -e {{ k3s_helmfile_environment }}
         --state-values-set argoWorkflowHostname={{ argo_workflow_hostname }}
         --state-values-set argocdHostname={{ argocd_hostname }}
+        --state-values-set deployEnvironment={{ deploy_environment }}
         --concurrency 1
         apply
       environment:

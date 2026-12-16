@@ -205,7 +205,7 @@
       ansible.builtin.fail:
         msg: >-
           找不到 {{ pristine_file_prefix }}{{ item.item.name }}.qcow2——meta.json 說這台 VM 該有一顆叫 {{ item.item.name }} 的額外磁碟，但
-          {{ ('這個快照（' + (snapshot_name | default('')) + '）沒有對應的檔案，可能存快照時中斷過，重新存一次') if using_snapshot else 'task range:build 沒有產出對應的檔案，先確認 debian.yml 是不是真的跑過那個 is_dev 專用的 qemu-img create 任務' }}
+          {{ ('這個快照（' + (snapshot_name | default('')) + '）沒有對應的檔案，可能存快照時中斷過，重新存一次') if using_snapshot else 'task range:build 沒有產出對應的檔案，先確認 debian.yml 是不是真的跑過那個 range 專用的 qemu-img create 任務' }}
       loop: "{{ extra_disk_stat.results }}"
       loop_control:
         label: "{{ item.item.name }}"

@@ -123,7 +123,7 @@ tasks:
 
         # 這裡才真正呼叫「幫 Windows 動態註冊」的那支 playbook——跟
         # task range:add-peer 呼叫的是逐字相同的檔案（playbook/windows/
-        # add-peer.yml 本身完全不知道 is_dev 是什麼），差異只在這裡傳的
+        # add-peer.yml 本身完全不知道 deploy_environment 是什麼），差異只在這裡傳的
         # keys_dir/driving_ssh_target/driving_known_hosts_path/
         # wireguard_cluster_vm_address 四個值：正式環境走剛剛接通的隧道
         # （VM 的位址是上面從每 VM 網段檔推導的 ${vm_wg_address}，不再是

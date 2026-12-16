@@ -1,0 +1,45 @@
+---
+# Debian VM 的硬體規格——stage 檔，2026-12-16 跟 deploy_environment
+# 三環境化（range/stage/production，取代原本 is_dev 布林值 +
+# hardware_profile 字串兩條線，見 CLAUDE.md/debian.yml 開頭的說明）同一批
+# 新增。使用者明確決定：stage 這個環境在 VM 硬體規格上就是 production
+# 的原樣（不是縮水版，也不是 range 那種本機 QEMU 限制下的規格）——
+# stage/production 真正的差異只在 k3s 那一層用哪個 Helmfile
+# environment（兩者的 k3s_helmfile_environment 都是算出來的 "stage"，
+# 跟 cilium 的 values 覆寫無關）、ArgoCD 裝不裝（production 跟 range
+# 裝，stage 不裝，靠另外傳進 Helmfile 的 deployEnvironment 這個三選一
+# state value 判斷，不是靠 Environment.Name——因為 range 跟 stage 在
+# Environment.Name 這個層面都是 "stage"，無法用它分辨），完整理由見
+# var/k3s.yaml、custom/preseed_iso/srv/k3s/helmfile/day1.yaml.gotmpl
+# 開頭的說明，都不是這份檔案的事。所以這裡的每一個數字都直接照抄
+# debian-production.yml，不是重新推算一次——兩份檔案要加/改磁碟規格時
+# 一定要一起動，不會只改其中一份。
+#
+# vm_extra_disks 的欄位說明，見 debian-range.yml 開頭的完整說明。
+
+vm_cpus: 4
+vm_memory_mb: 32768
+vm_disk_system_gb: 30 # 系統碟：/、swap、/home 用 partman 的 home 配方切，不用動
+
+vm_extra_disks:
+  - name: data
+    size_gb: 20 # 跟 debian-production.yml 完全一樣，見本檔開頭的說明
+    partitions:
+      - mount_path: "{{ vm_data_mount_path }}"
+  - name: harbor
+    size_gb: 150 # 跟 debian-production.yml 完全一樣——9 個 project（8 個 proxy-cache + 1 個自製 image 用的 local）× 15GiB quota + postgres/redis/trivy + 邊際
+    partitions:
+      - mount_path: "{{ vm_harbor_mount_path }}"
+        owner: "{{ harbor_user }}"
+  - name: rustfs
+    size_gb: 400 # 跟 debian-production.yml 完全一樣，都還是起點猜測，還沒有實際用量資料佐證
+    partitions:
+      - mount_path: "{{ vm_rustfs_storage_mount_path }}"
+        owner: "{{ rustfs_user }}"
+        bucket_names: "{{ vm_rustfs_bucket_names }}"
+      - mount_path: "{{ vm_rustfs_endpoint_mount_path }}" # rclone 本機備份目的地——這一項只在 use_nas=false 時才會真的被切出來（preseed.cfg.j2 的 effective_partitions 動態濾掉，見該段說明），use_nas=true 時這顆碟只有上面 storage 一個分割區、吃滿 100% 容量
+        owner: "{{ rustfs_user }}" # trigger-rustfs-backup.sh 現在改成 rustfs 自己的 systemd --user unit 執行（見 rustfs-install.yml 開頭的說明），要寫進這個分割區；原本沒設 owner、預設 root:root，rustfs 寫不進去
+  - name: etcd
+    size_gb: 50 # 跟 range/production 兩份檔案同一個數字——完整理由見 debian-range.yml 的 etcd 項目自己的說明，這顆碟本質上不隨 deploy_environment 升降
+    partitions:
+      - mount_path: /var/lib/rancher/k3s/server/db/etcd

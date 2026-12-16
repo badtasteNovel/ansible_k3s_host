@@ -161,7 +161,7 @@
     - /srv/ansible/var/caddy-proxy.yaml
     - /srv/ansible/var/images.yaml # caddy_proxy_image
     # wireguard_cluster_vm_address 不再從 var/global/wireguard.yaml 讀——
-    # 那份檔案裡的值是 build time 依 is_dev 猜好的字面值，config.sh 的
+    # 那份檔案裡的值是 build time 依 deploy_environment 猜好的字面值，config.sh 的
     # run_navigator() 現在對每一支 playbook 無條件用 --extra-vars 蓋這個
     # 值（現場查這台 VM 自己的 wg-cluster 介面，永遠正確），不需要再掛這份
     # vars_files，見 config.sh 裡 wg_gateway_ip() 自己的完整說明

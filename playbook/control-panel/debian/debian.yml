@@ -65,13 +65,13 @@
     - var/global/wireguard.yaml
     - var/global/k3s-ingress.yaml # k3s_traefik_web_node_port——catch-all.caddy.j2/traefik-config.yaml.j2 都要在 debian.yml 自己的 build time 渲染，見這兩個檔案開頭的說明
     - var/images.yaml
-    - "var/hardware/debian-{{ hardware_profile | default('dev') }}.yml"
+    - "var/hardware/debian-{{ deploy_environment | default('range') }}.yml"
 
   vars:
     vm_user: charlie
     vm_data_mount_path: "/data"
     vm_ssh_port: 52222
-    range_qemu_gateway: "10.0.2.2" # 只給 is_dev 用：task range:deploy 開機時，QEMU 這一側的使用者空間網路後端（原本是 QEMU 內建的 -netdev user/SLIRP，實機撞到 WireGuard handshake 用 127.0.0.1 當 Endpoint 一直失敗——VM 核心把「從外部網卡 ens3 收到、來源卻是 127.0.0.0/8」的封包當 martian packet 直接丟棄，跟 UFW 規則無關——後來換成 passt，見 playbook/range/deploy.yml 自己的完整說明）固定的 gateway 位址，兩種後端刻意都用同一個值。VM 看到的任何從 host 轉發進來的連線（SSH、WireGuard 的 UDP handshake），來源位址一律會被改寫成這個固定值，不是真正的 LAN 來源位址，所以 is_dev 原本「額外放行 lan_subnet」的規則對這個模式沒用，要額外放行這個位址才行（見 firewall-day0.sh.j2、下面的 authorized_keys from=）
+    range_qemu_gateway: "10.0.2.2" # 只給 deploy_environment=range 用：task range:deploy 開機時，QEMU 這一側的使用者空間網路後端（原本是 QEMU 內建的 -netdev user/SLIRP，實機撞到 WireGuard handshake 用 127.0.0.1 當 Endpoint 一直失敗——VM 核心把「從外部網卡 ens3 收到、來源卻是 127.0.0.0/8」的封包當 martian packet 直接丟棄，跟 UFW 規則無關——後來換成 passt，見 playbook/range/deploy.yml 自己的完整說明）固定的 gateway 位址，兩種後端刻意都用同一個值。VM 看到的任何從 host 轉發進來的連線（SSH、WireGuard 的 UDP handshake），來源位址一律會被改寫成這個固定值，不是真正的 LAN 來源位址，所以 range 原本「額外放行 lan_subnet」的規則對這個模式沒用，要額外放行這個位址才行（見 firewall-day0.sh.j2、下面的 authorized_keys from=）
 
     # /home 的 XFS Project Quota——實機撞過：8 個 day-1 服務共用同一顆
     # /home，podman storage 總量逼近/超過固定配額，perses 的 podman pull
@@ -119,7 +119,7 @@
       - { project_id: 1010, user: "{{ dex_user }}", size_gb: 1 }
       - { project_id: 1011, user: "{{ vm_user }}", size_gb: 4 }
 
-    keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}/keys"
+    keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if deploy_environment == 'range' else 'generated' }}/keys"
     wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
     wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers"
     ssh_key_path: "{{ keys_dir }}/ssh/{{ vm_user }}_ed25519"
@@ -127,8 +127,8 @@
     ansible_runner_key_path: "{{ keys_dir }}/ssh/ansible_runner_ed25519"
     hypervisor_known_hosts_path: "{{ keys_dir }}/known-hosts/hypervisor_known_hosts"
 
-    generated_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if is_dev else 'generated' }}"
-    day0_qcow2_path: "{{ playbook_dir }}/../../../custom/generated/day0/debian/disk.qcow2" # day0 跟 is_dev 無關，range 跟正式 build:debian 共用同一份；字面值跟 day0.yml 自己各自獨立宣告，見該檔案開頭的說明
+    generated_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if deploy_environment == 'range' else 'generated' }}"
+    day0_qcow2_path: "{{ playbook_dir }}/../../../custom/generated/day0/debian/disk.qcow2" # day0 跟 deploy_environment 無關，range/stage/production 共用同一份；字面值跟 day0.yml 自己各自獨立宣告，見該檔案開頭的說明
 
     stage2_build_dir: "{{ generated_dir }}/stage2/{{ vm_name }}" # 這次 build 的暫存：day0 的 COW 工作副本、day1.deb 的 staging、Packer 的輸出，上傳完就整個清掉
     day1_payload_dir: "{{ stage2_build_dir }}/day1-payload" # day1.deb 的檔案樹本身（含 DEBIAN/ 控制資訊），dpkg-deb --build 直接對這個目錄打包
@@ -144,7 +144,7 @@
 
     iso_output_dir: "{{ generated_dir }}/iso/{{ vm_name }}" # 這次 build 真正的交付物（.vmx、轉檔好的最終磁碟），沿用舊設計的路徑慣例
     vmx_output_path: "{{ iso_output_dir }}/{{ vm_name }}.vmx"
-    system_disk_format: "{{ 'qcow2' if is_dev else 'vmdk' }}" # production 走 ESXi 吃的 vmdk；range 現在直接在 WSL2 本機用 QEMU 開機（task range:deploy，不碰 Windows/Hyper-V），保持 qcow2 原樣就好，不需要轉檔——這個變數對 range 來說只影響下面那份輸出檔名的副檔名
+    system_disk_format: "{{ 'qcow2' if deploy_environment == 'range' else 'vmdk' }}" # stage/production 走 ESXi 吃的 vmdk；range 現在直接在 WSL2 本機用 QEMU 開機（task range:deploy，不碰 Windows/Hyper-V），保持 qcow2 原樣就好，不需要轉檔——這個變數對 range 來說只影響下面那份輸出檔名的副檔名
     system_disk_converted_path: "{{ iso_output_dir }}/{{ vm_name }}-system.{{ system_disk_format }}"
 
     datastore_vm_dir: "/vmfs/volumes/{{ hypervisor_datastore }}/{{ vm_name }}"
@@ -190,7 +190,7 @@
           - day0_qcow2_stat.stat.exists
         fail_msg: "{{ day0_qcow2_path }} 不存在——請先跑 task day0:build（久久才需要跑一次，不是每次建 VM 都要做）"
 
-    - name: '確認 hypervisor 連線資訊都有值——is_dev 的本機靶場不會跑到後面上傳 hypervisor 的那幾步，不需要這些值'
+    - name: '確認 hypervisor 連線資訊都有值——range 的本機靶場不會跑到後面上傳 hypervisor 的那幾步，不需要這些值'
       ansible.builtin.assert:
         that:
           - hypervisor_hostname | length > 0
@@ -201,7 +201,7 @@
         fail_msg: >-
           請確認 custom/.env 已填好必要連線資訊——正常透過 task build:debian
           跑就不用自己管這個，Taskfile 會自動 source .env
-      when: not is_dev
+      when: deploy_environment != 'range'
 
     - name: '確認 use_nas=true 時 NAS 連線資訊/路徑都有值'
       ansible.builtin.assert:
@@ -398,13 +398,13 @@
         mode: "0600"
       when: not (is_basic_host | bool)
 
-    - name: '渲染 firewall-day0.sh（這次是真正的 is_basic_host/is_dev 值，取代 day0 image 裡那份安全預設值版本）'
+    - name: '渲染 firewall-day0.sh（這次是真正的 is_basic_host/deploy_environment 值，取代 day0 image 裡那份安全預設值版本）'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/init/firewall-day0.sh.j2"
         dest: "{{ stage2_firewall_day0_path }}"
         mode: "0700"
 
-    - name: '渲染 format-extra-disks.sh（真正要分割格式化哪些磁碟，依這次 build 的 hardware_profile/use_nas 決定——只有這台 VM 在真正 hypervisor 上開機、這些磁碟真的被接上去的那一次才會真的執行，見該樣板自己的說明）'
+    - name: '渲染 format-extra-disks.sh（真正要分割格式化哪些磁碟，依這次 build 的 deploy_environment/use_nas 決定——只有這台 VM 在真正 hypervisor 上開機、這些磁碟真的被接上去的那一次才會真的執行，見該樣板自己的說明）'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/day1/packer/format-extra-disks.sh.j2"
         dest: "{{ stage2_format_extra_disks_path }}"
@@ -578,13 +578,13 @@
         - otel-collector.yaml
         - dex.yaml # 這份現在也有對應的 dex-install.yml 了，一起複製進 VM 端——之前暫時不複製，是因為還沒有安裝 playbook 需要讀它，只有這支 debian.yml 自己的 vm_home_quotas 需要（控制端求值，不需要跟著進 VM），現在 dex-install.yml 透過 vars_files 讀取，必須跟其他服務一樣複製過去
 
-    - name: 渲染 var/global/wireguard.yaml 進 day1_payload_dir/srv/ansible/var/global/（不能跟上面那批一樣直接 copy：wireguard_cluster_vm_address/wireguard_cluster_peer_subnet 是從表單的 wireguard_cluster_cidr extra-var（沒傳時退回依 is_dev 決定的預設）推導出來的 Jinja 運算式，不是純字面值，wireguard_cluster_cidr/is_dev 這兩個變數只在 debian.yml/day0.yml 自己的建置階段才有定義，VM 端的 install playbook 從來不知道它們是什麼，如果直接把原始檔案的位元組複製過去，VM 上留著的會是還沒解析的那段 Jinja 運算式文字本身，caddy-proxy-install.yml/forgejo-install.yml 等拿這個值去用時會直接噴 undefined。用 template 在這裡先把它解析成這次建置真正決定好的字面值再寫出去，就不會有這個問題
+    - name: 渲染 var/global/wireguard.yaml 進 day1_payload_dir/srv/ansible/var/global/（不能跟上面那批一樣直接 copy：wireguard_cluster_vm_address/wireguard_cluster_peer_subnet 是從表單的 wireguard_cluster_cidr extra-var（沒傳時退回依 deploy_environment 決定的預設）推導出來的 Jinja 運算式，不是純字面值，wireguard_cluster_cidr/deploy_environment 這兩個變數只在 debian.yml/day0.yml 自己的建置階段才有定義，VM 端的 install playbook 從來不知道它們是什麼，如果直接把原始檔案的位元組複製過去，VM 上留著的會是還沒解析的那段 Jinja 運算式文字本身，caddy-proxy-install.yml/forgejo-install.yml 等拿這個值去用時會直接噴 undefined。用 template 在這裡先把它解析成這次建置真正決定好的字面值再寫出去，就不會有這個問題
       ansible.builtin.template:
         src: "{{ playbook_dir }}/var/global/wireguard.yaml"
         dest: "{{ day1_payload_dir }}/srv/ansible/var/global/wireguard.yaml"
         mode: "0600"
 
-    - name: 渲染 var/k3s.yaml 進 day1_payload_dir/srv/ansible/var/（跟 wireguard.yaml 同一個理由不能用 ansible.builtin.copy：k3s_helmfile_environment 是依 is_dev 決定的 Jinja 運算式，day0/install.yml 跑 helmfile -e 要用的是這次建置真正決定好的字面值 "stage"/"production"，不是還沒解析的運算式文字本身）
+    - name: 渲染 var/k3s.yaml 進 day1_payload_dir/srv/ansible/var/（跟 wireguard.yaml 同一個理由不能用 ansible.builtin.copy：k3s_helmfile_environment 直接等於 deploy_environment 這個 Jinja 運算式，day0/install.yml 跑 helmfile -e 要用的是這次建置真正決定好的字面值 "range"/"stage"/"production"，不是還沒解析的運算式文字本身）
       ansible.builtin.template:
         src: "{{ playbook_dir }}/var/k3s.yaml"
         dest: "{{ day1_payload_dir }}/srv/ansible/var/k3s.yaml"
@@ -748,7 +748,7 @@
           - "-var"
           - "vm_hostname={{ vm_name }}"
           - "-var"
-          - "charlie_authorized_keys_content=from=\"{{ wireguard_cluster_peer_subnet }}{{ ',' + lan_subnet + ',' + range_qemu_gateway if is_dev else '' }}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ssh_public_key_raw.content | b64decode).strip() }}"
+          - "charlie_authorized_keys_content=from=\"{{ wireguard_cluster_peer_subnet }}{{ ',' + lan_subnet + ',' + range_qemu_gateway if deploy_environment == 'range' else '' }}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ssh_public_key_raw.content | b64decode).strip() }}"
           - "-var"
           - "ansible_runner_authorized_keys_content=from=\"127.0.0.1,10.90.0.0/24\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ansible_runner_public_key_raw.content | b64decode).strip() }}"
           - "-var"
@@ -756,7 +756,7 @@
           - "-var"
           - "is_basic_host={{ is_basic_host | bool | lower }}" # | bool 只是把值轉成 Ansible 的布林型別，Jinja 渲染成字串時還是會印成 Python 風格的 True/False（大寫）——HCL2 的布林字面值只認小寫 true/false，大寫會被 Packer 誤判成「引用一個叫 True 的變數」，報 "Variables not allowed"。這裡要跟 debian.yml 自己寫 meta.json 那個任務（is_basic_host | bool | lower）用同一招，不能只靠 | bool
           - "-var"
-          - "memory_mb={{ [[vm_memory_mb, 2048] | max, 3072] | min }}" # 這裡夾限在 2048~3072MB 之間，不是直接照抄 vm_memory_mb 真正的值——這個數字只影響 Packer 這次暫時開機做 provisioning（SCP 上傳 day1.deb、跑 postinst）用多少記憶體，不是這台 VM 最終部署後真正拿到的記憶體（正式環境的 4096MB/靶場的 2048MB 是分別在 .vmx/range:deploy 那邊套用的，跟這裡完全無關）。下限 2048 是修掉真正的 bug（沒有這個值會退回 qemu builder 自己的 512MB 預設值，is_basic_host=true 時 751MB 的 day1.deb 上傳到 tmpfs 掛載的 /tmp 會因為空間不夠失敗，見 debian.pkr.hcl 這個變數自己的說明）；上限 3072 純粹是不想讓正式環境（vm_memory_mb=4096）這個只是暫時用途的建置步驟，浪費掉比實際需要更多的建置機資源
+          - "memory_mb={{ [[vm_memory_mb, 2048] | max, 3072] | min }}" # 這裡夾限在 2048~3072MB 之間，不是直接照抄 vm_memory_mb 真正的值——這個數字只影響 Packer 這次暫時開機做 provisioning（SCP 上傳 day1.deb、跑 postinst）用多少記憶體，不是這台 VM 最終部署後真正拿到的記憶體（正式環境/靶場實際的 vm_memory_mb 是分別在 .vmx/range:deploy 那邊套用的，跟這裡完全無關）。下限 2048 是修掉真正的 bug（沒有這個值會退回 qemu builder 自己的 512MB 預設值，is_basic_host=true 時 751MB 的 day1.deb 上傳到 tmpfs 掛載的 /tmp 會因為空間不夠失敗，見 debian.pkr.hcl 這個變數自己的說明）；上限 3072 純粹是不想讓正式環境這個只是暫時用途的建置步驟，浪費掉比實際需要更多的建置機資源（即使 vm_memory_mb 之後調更大，這個暫時建置步驟也不需要跟著變大）
           - "-var"
           - "cpus={{ vm_cpus }}"
           - "{{ stage2_packer_template }}"
@@ -778,7 +778,7 @@
       environment:
         SSHPASS: "{{ hypervisor_password }}"
       changed_when: true
-      when: not is_dev
+      when: deploy_environment != 'range'
 
     - name: '把轉好格式的系統碟上傳到 datastore（暫存名稱，還不是最終答案）'
       ansible.builtin.command:
@@ -789,7 +789,7 @@
       environment:
         SSHPASS: "{{ hypervisor_password }}"
       changed_when: true
-      when: not is_dev
+      when: deploy_environment != 'range'
 
     - name: '用 vmkfstools -i 把上傳的系統碟匯入成 ESXi 原生格式（thin provision）'
       ansible.builtin.command:
@@ -800,7 +800,7 @@
       environment:
         SSHPASS: "{{ hypervisor_password }}"
       changed_when: true
-      when: not is_dev
+      when: deploy_environment != 'range'
 
     - name: '刪掉匯入用的暫存檔'
       ansible.builtin.command:
@@ -811,7 +811,7 @@
       environment:
         SSHPASS: "{{ hypervisor_password }}"
       changed_when: true
-      when: not is_dev
+      when: deploy_environment != 'range'
 
     - name: '渲染 .vmx'
       ansible.builtin.template:
@@ -828,7 +828,7 @@
       environment:
         SSHPASS: "{{ hypervisor_password }}"
       changed_when: true
-      when: not is_dev
+      when: deploy_environment != 'range'
 
     - name: '用 vmkfstools 建立額外資料碟（空碟——分割/格式化留給 format-extra-disks.service 在這台 VM 真正開機、磁碟真的接上去的那一次自動處理，見該 unit 自己的說明）'
       ansible.builtin.command:
@@ -839,16 +839,16 @@
       environment:
         SSHPASS: "{{ hypervisor_password }}"
       changed_when: true
-      when: not is_dev
+      when: deploy_environment != 'range'
       loop: "{{ vm_extra_disks }}"
       loop_control:
         label: "{{ item.name }}"
 
-    - name: '用 qemu-img 建立額外資料碟（空碟，is_dev 專用——跟上面 vmkfstools 那個任務做同一件事，格式換成 qcow2；一樣不分割/格式化，交給 format-extra-disks.service 在 task range:deploy 真正開機、磁碟真的接上去的那一次自動處理）'
+    - name: '用 qemu-img 建立額外資料碟（空碟，range 專用——跟上面 vmkfstools 那個任務做同一件事，格式換成 qcow2；一樣不分割/格式化，交給 format-extra-disks.service 在 task range:deploy 真正開機、磁碟真的接上去的那一次自動處理）'
       ansible.builtin.command:
         cmd: "qemu-img create -f qcow2 {{ iso_output_dir }}/{{ vm_name }}-{{ item.name }}.qcow2 {{ item.size_gb }}G"
         creates: "{{ iso_output_dir }}/{{ vm_name }}-{{ item.name }}.qcow2"
-      when: is_dev
+      when: deploy_environment == 'range'
       loop: "{{ vm_extra_disks }}"
       loop_control:
         label: "{{ item.name }}"
@@ -868,7 +868,7 @@
           - "4. 跑 task add-peer——把目前這台機器加進 WireGuard、接通隧道"
           - "5. 接通之後，SSH 連線固定走 WireGuard 位址 {{ wireguard_cluster_vm_address }}，不是 VM 的 LAN IP"
           - "6. SSH 進去之後跑 sudo ~/bootstrap/bootstrap-services——Harbor 裝不裝已經由這次 build 表單的「要不要當 Harbor 伺服器」決定，offline installer tgz 已經隨著 day1.deb 一起裝進去了，不需要再手動搬"
-      when: not is_dev
+      when: deploy_environment != 'range'
 
     - name: '寫這台 VM 的 meta.json（vm_cpus/vm_memory_mb/is_basic_host/vm_extra_disks）——task range:deploy 要用這幾個值在 WSL2 本機組出對應規格的 QEMU 指令列（-smp/-m、要不要多轉發 wg-basic 的 UDP 埠、對上面建好的每顆額外磁碟各自建一張 COW overlay 掛上去），debian.yml 自己已經讀到這些值，不需要讓 Taskfile 另外去解析 YAML，直接讓這支 playbook 寫出來最簡單。vm_extra_disks 直接把整份清單（name/size_gb/partitions……）塞進去，不特地精簡成只留 name/size_gb——range:deploy 那邊用 jq 挑自己要的欄位就好，這裡不需要為了省幾個 bytes 多包一層篩選邏輯'
       ansible.builtin.copy:
@@ -881,11 +881,11 @@
             "is_basic_host": {{ is_basic_host | bool | lower }},
             "vm_extra_disks": {{ vm_extra_disks | to_json }}
           }
-      when: is_dev
+      when: deploy_environment == 'range'
 
-    - name: '印出 is_dev 本機靶場後續手動步驟需要的資訊'
+    - name: '印出 range 本機靶場後續手動步驟需要的資訊'
       ansible.builtin.debug:
         msg:
-          - "is_dev=true，最終系統碟（{{ system_disk_converted_path }}）已經在本機備好（已經裝好 day-0+day-1 全部內容）。"
+          - "deploy_environment=range，最終系統碟（{{ system_disk_converted_path }}）已經在本機備好（已經裝好 day-0+day-1 全部內容）。"
           - "接下來跑 task range:up ——會直接在 WSL2 本機用 QEMU 開機（passt 當使用者空間網路後端 + port-forward 轉發 SSH/WireGuard 埠，見 playbook/range/deploy.yml 的說明），不碰 Windows/Hyper-V，不需要再跑 Packer/Vagrant 裝機（day0/day1 都已經在這份磁碟裡做完了）。"
-      when: is_dev
+      when: deploy_environment == 'range'

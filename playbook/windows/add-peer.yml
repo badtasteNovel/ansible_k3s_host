@@ -2,7 +2,7 @@
 # 把原生 Windows 動態加入某台 VM 的 WireGuard 點對點網路（VM 用 --extra-vars
 # "vm_name=..." 指定，task add-peer/task range:add-peer 會從已經 build 過的 VM
 # 裡讓你選）。這支 playbook 刻意做得非常單純、不分 production/靶場兩套邏輯：
-# 完全不知道 is_dev 是什麼，只單純接受幾個外部參數——要連哪裡（driving_ssh_target/
+# 完全不知道 deploy_environment 是什麼，只單純接受幾個外部參數——要連哪裡（driving_ssh_target/
 # driving_known_hosts_path）、要讀哪份金鑰目錄（keys_dir）——兩邊呼叫的是逐字
 # 相同的檔案，差異全部收斂在呼叫端（Taskfile）決定要傳什麼值進來。
 #
@@ -24,14 +24,14 @@
 #   是 build 表單現場填的，見 var/global/wireguard.yaml 的說明），
 #   driving_known_hosts_path 傳 connect.yml 寫好的那份持久化 known_hosts。
 # - task range:add-peer（本機 QEMU 靶場）：sshd 本來就開放
-#   lan_subnet（is_dev=true，見 preseed.cfg.j2），不需要接通任何隧道，
+#   lan_subnet（deploy_environment=range，見 preseed.cfg.j2），不需要接通任何隧道，
 #   driving_ssh_target 直接傳 vm_endpoint_ip（LAN IP），driving_known_hosts_path
 #   傳 /dev/null（靶場 VM 是拋棄式的，host key 常換，現場 accept-new，不持久化
 #   ——跟 task ssh:range 的作法一致），wireguard_cluster_vm_address 一樣由
 #   呼叫端從 range 自己那份網段檔推導。
 # wg-cluster 的網段是每次 build 的表單輸入（production 跟 range 要刻意填
 # 不同網段，見 var/global/wireguard.yaml 的說明），這支檔案本身刻意不知道
-# is_dev、也不知道網段檔在哪，所以 wireguard_cluster_vm_address 不能寫死
+# deploy_environment、也不知道網段檔在哪，所以 wireguard_cluster_vm_address 不能寫死
 # 在這裡，跟 driving_ssh_target 一樣由呼叫端決定。
 # 這支 playbook 本身完全不關心「為什麼」會拿到這些值，純粹照給定的值連過去。
 #

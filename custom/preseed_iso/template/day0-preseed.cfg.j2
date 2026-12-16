@@ -14,7 +14,7 @@
 ### caddy/ 的 site 設定、各服務自己的資料目錄……）、bootstrap-sudo/
 ### bootstrap-services（整支程式的工作就是驅動 day-1 服務的安裝）。
 ### 這些全部交給 Stage 2 處理，這份檔案完全不知道、也不需要知道
-### is_basic_host/use_nas/hardware_profile 這些只有在「要建哪一台真正
+### is_basic_host/use_nas/deploy_environment 這些只有在「要建哪一台真正
 ### 的 VM」那一刻才會決定的值。
 ###
 ### ansible-runner 這個帳號（連同 podman-svc 這個群組，群組成員現在是
@@ -93,7 +93,7 @@ d-i clock-setup/ntp boolean true
 
 ### Partitioning——day0 只有系統碟，引導式整顆磁碟 + LVM，分 /、swap、
 ### /home。額外磁碟（Harbor/RustFS 那些）完全不在這裡——哪台 VM 需要
-### 哪些額外磁碟（vm_extra_disks，依 hardware_profile/use_nas 而定）要
+### 哪些額外磁碟（vm_extra_disks，依 deploy_environment/use_nas 而定）要
 ### 等 Stage 2 真正知道這是哪一台 VM 才能決定，day0 階段連「這顆磁碟
 ### 以後會被 clone 給誰用」都不知道，不可能預先分割。
 ###
@@ -129,9 +129,9 @@ d-i partman-lvm/confirm_nooverwrite boolean true
 ### 沒格式化/沒掛上，内容只能先寫到系統碟的 /srv 資料夾，等真正開機那
 ### 一刻這顆磁碟才格式化掛上去，會直接蓋住（shadow）剛剛裝好的那堆東西
 ### ——還得另外寫一段「先把系統碟上現有內容搬到新磁碟」的遷移邏輯，
-### 徒增複雜度。range 跟 production 的 /srv 體積需求本來就不會差太多
-### （都是同一組固定服務的設定檔/腳本，不像 Harbor/RustFS 那樣兩邊差了
-### 好幾倍），所以不需要讓 /srv 的大小跟著 hardware_profile 變——直接在
+### 徒增複雜度。range/stage/production 的 /srv 體積需求本來就不會差太多
+### （都是同一組固定服務的設定檔/腳本，不像 Harbor/RustFS 那樣差了
+### 好幾倍），所以不需要讓 /srv 的大小跟著 deploy_environment 變——直接在
 ### day0 切成系統碟自己底下一塊固定大小的 LVM 邏輯磁區（跟 /、swap、
 ### /home 同一層級），Stage 2 裝 day1.deb 時這塊空間本來就已經存在、
 ### 已經掛好，完全不會有「空機 vs 真機開機」時機對不上、也不需要任何
@@ -223,7 +223,7 @@ d-i partman/confirm_nooverwrite boolean true
 d-i base-installer/kernel/image string linux-image-amd64
 
 ### Package selection——preseed_packages/preseed_packages_dev_extra 兩份
-### 清單的聯集（不是只挑 is_dev 或只挑 production 其中一邊）：這顆
+### 清單的聯集（不是只挑 range 或只挑 stage/production 其中一邊）：這顆
 ### day0 是 range 跟正式 build:debian 共用的同一份，不是兩份
 ### 各自獨立的 image，所以兩邊可能用到的套件全部無條件裝好，哪個環境
 ### 用不到某個套件純粹是多裝、不是錯誤（例如 hyperv-daemons 在 ESXi

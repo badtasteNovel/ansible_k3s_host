@@ -65,6 +65,15 @@ set -euo pipefail
 # root 跑——這支腳本本身被 sudo 拉到 root 之後，讀 init.json 不需要再多一層
 # sudo。
 
+# OpenBao 容器重啟後一律回到 sealed，這是這個專案故意的安全預設，不是
+# 待修的缺陷——責任落在每個要打 KV API 的呼叫端自己身上，統一做法是
+# source 這份 openbao/ 家族共用的 config.sh（一 source 就自動做
+# seal-status 檢查 + 需要時 unseal + 等 health 轉 active），跟
+# encode/openbao.sh、decode/openbao.sh 等其他家族成員一致。這支一開始
+# 漏掉這一步，裸 curl 打 sealed 的 OpenBao 會收到 503，是
+# rclone-backup.service 無人值守時實際撞過的真實案例。
+source /srv/scripts/openbao/config.sh
+
 if [ "$#" -ne 3 ]; then
   echo "用法：$0 copy <source-path> <dest-path-on-share>" >&2
   echo "      $0 prune <dest-path-on-share> <keep-count>" >&2
@@ -72,8 +81,8 @@ if [ "$#" -ne 3 ]; then
 fi
 action="$1"
 
-root_token=$(jq -r '.root_token' /srv/openbao/secrets/init.json)
-nas_secret=$(curl -fsS -H "X-Vault-Token: ${root_token}" "http://127.0.0.1:{{ openbao_api_port }}/v1/secret/data/nas/rclone" | jq -r '.data.data')
+root_token=$(openbao_root_token)
+nas_secret=$(curl -fsS -H "X-Vault-Token: ${root_token}" "${BAO_ADDR}/v1/secret/data/nas/rclone" | jq -r '.data.data')
 nas_host=$(jq -r '.host' <<<"$nas_secret")
 nas_username=$(jq -r '.username' <<<"$nas_secret")
 nas_password=$(jq -r '.password' <<<"$nas_secret")

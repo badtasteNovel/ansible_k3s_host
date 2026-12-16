@@ -374,4 +374,4 @@
         msg:
           - "basic 層已部署完成（kyverno、cnpg、plugin-barman-cloud、cert-manager、reloader、external-secrets）。"
           - "ESO 的 ClusterSecretStore 應該已經是 Ready——openbao-k3s-token/caddy-local-ca 這兩個 Secret 由這支 playbook 自動建立，不需要任何手動步驟。"
-          - "下一步：/srv/k3s/helmfile/ 底下只剩 monitor 這層還是手動的（用 helmfile -f /srv/k3s/helmfile/monitor.yaml -e {{ k3s_helmfile_environment }} apply，記得先照 environments/default.yaml 開頭的說明填好 tld），day1 層用 ~/bootstrap/k3s/day1.sh（root 執行，會自己做前提檢查、讀 -e 環境名稱）。"
+          - "下一步：day1 層（含 2026-12-16 併入的 monitor：kube-prometheus-stack + perses-operator）用 ~/bootstrap/k3s/day1/apply.sh（root 執行，會先問 Perses/argo-workflows 要用的 hostname，再自己做前提檢查、讀 -e 環境名稱）。"

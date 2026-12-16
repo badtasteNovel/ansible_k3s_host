@@ -188,8 +188,10 @@ releases:
   # plugin-barman-cloud（翻過 chart 0.8.1 的 tgz 確認：templates/ 直接建
   # cert-manager 的 Issuer + client/server Certificate，給 CNPG operator ↔
   # plugin 的 gRPC mTLS 用，砍掉 cert-manager 等於砍掉資料庫備份）、
-  # monitor 層的 perses-operator admission webhook、kube-prometheus-stack
-  # 的 admission webhook（見 monitor.yaml）。
+  # monitor 相關的 perses-operator admission webhook、kube-prometheus-stack
+  # 的 admission webhook（2026-12-16 起這兩個 release 併進 day1.yaml.gotmpl，
+  # 見該檔案的完整說明——monitor 不再是獨立一層，但依賴 cert-manager 這件
+  # 事沒有變）。
   #
   # 它**不是**給 app 流量的 PKI：任何 hostname 流量的 TLS 一律由
   # caddy-proxy 終止（catch-all.caddy.j2 的 tls internal + on_demand 對

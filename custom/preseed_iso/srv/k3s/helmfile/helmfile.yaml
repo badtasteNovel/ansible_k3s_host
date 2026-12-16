@@ -1,12 +1,14 @@
 # k3s 叢集的 helmfile 套件入口——分層（原本是使用者指定的五層，
-# 2026-12-15/16 兩次合併後剩四層：workflow 層先併進 day1，ci 層接著也
-# 併進 day1——CI 跟 CD 本來就該一起完成，見 day1.yaml.gotmpl 開頭的
-# 完整說明）：
+# 2026-12-16 當天三次合併後剩三層：workflow 層先併進 day1，ci 層接著
+# 也併進 day1——CI 跟 CD 本來就該一起完成，monitor 層最後也併進
+# day1——跟 network/basic 是裝 k3s 本體用的基礎設施不同,
+# monitor/CI/CD/dapr 都是「叢集裝好之後,給真正要跑的工作負載用」的
+# 東西,見 day1.yaml.gotmpl 開頭的完整說明）：
 #   network（cilium、node-local-dns——初次安裝已經不靠這份檔案了，見下面
 #   單獨一段的說明）
 #   basic（kyverno、cnpg、cert-manager、reloader、eso）
-#   monitor（kube-prometheus-stack、perses）
-#   day1（CI：argo-workflows + argo-events——hook with forgejo；
+#   day1（monitor：kube-prometheus-stack + perses-operator；
+#   CI：argo-workflows + argo-events——hook with forgejo；
 #   CD：argo-cd + argocd-image-updater；dapr）
 #
 # **2026-12-11：network/basic 等層改成 .gotmpl 副檔名**——這個專案釕住
@@ -22,8 +24,7 @@
 # Template-render comment trap 同一件事,所以這整段只用散文描述,不寫
 # 字面語法）。network/basic/day1 三個子檔案自己的內容裡真的有引用
 # Environment.Name/Values 這類要被求值的語法,改成 .gotmpl 才會生效,見
-# 下面 helmfiles: 清單裡的路徑。monitor.yaml 沒有這類語法,維持純 .yaml
-# 即可。
+# 下面 helmfiles: 清單裡的路徑。
 # 這份資料夾本身是 day1.deb 既有的「custom/preseed_iso/srv/ → /srv/」
 # 整棵複製任務順手帶過去的（不是額外寫的 task），VM 上的路徑是
 # /srv/k3s/helmfile/。k3s 本身是用 custom/preseed_iso/bootstrap/k3s/
@@ -31,12 +32,14 @@
 # 見該腳本開頭的說明：跟 apply.sh 那條 day-1 bootstrap 鏈無關）——
 # network 這一層是例外，day0/install.yml 自己會直接跑 `helmfile -f
 # /srv/k3s/helmfile/network.yaml.gotmpl apply`（見 network.yaml.gotmpl
-# 開頭的說明），basic/monitor/day1 這三層還是操作者裝好 k3s 之後自己
-# 手動跑 helmfile apply 的範圍——basic/day1 兩層各自有一支包裝腳本
-# （~/bootstrap/k3s/day0/1.sh、~/bootstrap/k3s/day1.sh，本體還是同一句
-# helmfile apply，只是多了前提檢查、-e 環境名稱的自動讀取、跟 pod→這台
-# VM 自己位址的 ufw 放行規則，見各自腳本/playbook 開頭的說明），monitor
-# 目前還是唯一直接下 helmfile 指令的一層。
+# 開頭的說明），basic/day1 這兩層還是操作者裝好 k3s 之後自己手動跑
+# helmfile apply 的範圍——各自有一支包裝腳本（~/bootstrap/k3s/day0/1.sh、
+# ~/bootstrap/k3s/day1/apply.sh，本體還是同一句 helmfile apply，只是多
+# 了前提檢查、-e 環境名稱的自動讀取、pod→這台 VM 自己位址的 ufw 放行
+# 規則，day1 這支 2026-12-16 起還多了問 Perses/argo-workflows hostname
+# 的表單，見各自腳本/playbook 開頭的說明）。monitor 層原本是唯一沒有
+# 包裝腳本的層，併進 day1 之後這個缺口也一併補齊，整個專案已經沒有
+# 任何一層是裸的 helmfile 指令了。
 #
 # 內容大多是從 /var/projects/lg-laravel/scripts/tasks/bootstrap-infra.yaml
 # 整理出來的,借用它已經驗證過的 chart 版本組合（見
@@ -56,10 +59,10 @@
 # （這套 helmfile 沒有 meta.json 可以自動讀,跟這個 ansible 專案一路以來
 # 「跨邊界的值要手動接」的慣例一致）。
 #
-# 可以整套一次跑（這個檔案），也可以只跑某一層（例如只想重裝 monitor
-# 時 `helmfile -f monitor.yaml -e stage apply`——不管哪種跑法都要帶
-# -e stage|production，理由見下面 environments 區塊的說明。每個子檔案
-# 自己都帶著完整的
+# 可以整套一次跑（這個檔案），也可以只跑某一層（例如只想重裝 basic
+# 時 `helmfile -f basic.yaml.gotmpl -e stage apply`——不管哪種跑法都要
+# 帶 -e stage|production，理由見下面 environments 區塊的說明。每個子
+# 檔案自己都帶著完整的
 # repositories:,不靠這個根檔案才能單獨執行）。
 #
 # network.yaml.gotmpl 是例外：Cilium/node-local-dns 的*初次*安裝現在直接
@@ -111,5 +114,4 @@ environments:
 helmfiles:
   - path: ./network.yaml.gotmpl
   - path: ./basic.yaml.gotmpl
-  - path: ./monitor.yaml
   - path: ./day1.yaml.gotmpl

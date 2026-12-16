@@ -496,10 +496,32 @@
       loop:
         - { src: "bootstrap/services/", dest: "home/{{ vm_user }}/bootstrap/services/" }
         - { src: "bootstrap/dns-apply.sh", dest: "home/{{ vm_user }}/bootstrap/dns-apply.sh" }
-        - { src: "bootstrap/k3s/", dest: "home/{{ vm_user }}/bootstrap/k3s/" } # day0/install.sh + day0/1.sh + day1.sh（2026-12-16 從 k3s-install.sh/basic-install.sh/k3s-day1.sh 改名，install.sh/1.sh 一起收進 day0/ 子資料夾——network/basic 兩層是基礎設施，day1.sh 刻意留在外層，見各腳本開頭的說明；曾短暫有過 k3s-ci.sh，同一天 ci 層併進 day1 後刪除）——2026-12-14 從單一檔案收進自己的資料夾，跟 services/ 同一個目錄整包複製待遇，整棵目錄複製，day0/ 子資料夾不需要額外處理
-
+        - { src: "bootstrap/k3s/", dest: "home/{{ vm_user }}/bootstrap/k3s/" } # day0/install.sh + day0/1.sh + day1/apply.sh + day1/day1.sh（2026-12-16 從 k3s-install.sh/basic-install.sh/k3s-day1.sh 改名重組，install.sh/1.sh 收進 day0/ 子資料夾，day1.sh 進一步拆成 day1/ 資料夾底下的 apply.sh【操作者入口，先問 k3s-form 表單】+ day1.sh【內部邏輯本體】——network/basic 兩層是基礎設施，day1 這層刻意不跟著收進 day0/，見各腳本開頭的說明；曾短暫有過 k3s-ci.sh，同一天 ci 層併進 day1 後刪除）——2026-12-14 從單一檔案收進自己的資料夾，跟 services/ 同一個目錄整包複製待遇，整棵目錄複製，day0//day1/ 子資料夾不需要額外處理
         - { src: "home/scripts/", dest: "home/{{ vm_user }}/scripts/" }
         - { src: "etc/", dest: "etc/" }
+
+    # k3s-form 要排在上面複製 bootstrap/k3s/ 整個目錄的 task 之後——
+    # go build -o 不會像 ansible.builtin.copy 複製目錄那樣自動建好目的地
+    # 的上層目錄，目的地目錄不存在就直接失敗（跟 CLAUDE.md 最上面檢查
+    # 清單同一類 bug，這裡用「排在複製之後」解決，不是另外加一個
+    # ansible.builtin.file state=directory 的 task）：day1_payload_dir
+    # 一開始只建好自己本身,.../bootstrap/k3s/ 這層要等上面那個 copy task
+    # 把來源目錄整棵複製過去才會存在。輸出路徑是 .../bootstrap/k3s/
+    # 底下（不是扁平的 .../bootstrap/），因為它是 bootstrap/k3s/ 底下那幾支
+    # wrapper 腳本專用的共用工具，不是像 bootstrap-sudo/bootstrap-services
+    # 那種跨整個 VM 的頂層程式——見該程式自己開頭的說明：它跟
+    # dns-apply.sh（.../bootstrap/ 底下）是「上下兩層」的相對關係，不是
+    # 平級，放錯資料夾會讓它自己 filepath.Join(...,"..", "dns-apply.sh")
+    # 這個相對路徑假設失效。
+    - name: "編譯 k3s-form，放進 day1_payload_dir/home/{{ vm_user }}/bootstrap/k3s/"
+      ansible.builtin.command:
+        cmd: "go build -o {{ day1_payload_dir }}/home/{{ vm_user }}/bootstrap/k3s/k3s-form ."
+        chdir: "{{ playbook_dir }}/../../../custom/scripts/k3s-form"
+      environment:
+        CGO_ENABLED: "0"
+        GOOS: linux
+        GOARCH: amd64
+      changed_when: true
 
     # real bug（2026-12-15 撞到）：上面那個迴圈任務統一用 mode: "0700"
     # （理由見該任務自己的說明，是為了 bootstrap/ 底下的 shell script 保留

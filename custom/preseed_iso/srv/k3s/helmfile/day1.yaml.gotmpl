@@ -24,6 +24,44 @@
 # 註冊/ArgoCD Application CR 跟著專案走（/var/projects/lg-laravel 的
 # argo-ci chart），見 CLAUDE.md day1 段的完整說明。
 #
+# 2026-12-16 同一天再決定：原本獨立的 monitor 層（monitor.yaml——
+# kube-prometheus-stack + perses-operator）也併進這份檔案，monitor.yaml
+# 整支刪除——理由跟 workflow/ci 併進 day1 同一個判斷：network/basic 兩層
+# 是裝 k3s 本體用的基礎設施，monitor（給 Pod/Node/Deployment/PVC 這些
+# k8s 物件本身的狀態用的監控）、CI/CD、dapr 這幾個共通點是「叢集裝好之後
+# 給真正要跑的工作負載用的東西」，才是這個專案一路以來 day0/day1 比喻裡
+# 「day1」真正指的範圍，不該被切成好幾個操作者要分別手動跑的獨立層。
+# monitor 本身在獨立成一層的那段時間,從來沒有自己的包裝腳本/playbook
+# （CLAUDE.md 一直點名它是「唯一還沒包裝」的層）,併過來之後直接補齊這個
+# 缺口,不是先補好包裝再合併。
+#
+# 同一批順便把 Perses（k3s 這套，不是 control-panel VM 上 podman 那套，
+# 兩者刻意獨立，一套監測 host、一套監測 k3s）、argo-workflows 的 Web UI
+# 接上真正的 hostname/Ingress——這兩個服務現在要透過 caddy-proxy 的
+# catch-all→k3s 內建 Traefik 這條既有但從沒被用過的路對外曝露（見
+# CLAUDE.md day1 段「argo-workflow-ui-nginx」那條待辦、k3s-ingress.yaml
+# 開頭的完整說明），操作者在 bootstrap/k3s/day1/apply.sh 問表單
+# （k3s-form，見該程式自己的說明）決定真正的值,不是像這之前那樣用
+# .Values.tld 猜一個 argo-workflow.<tld> 佔位、或完全沒有對外路徑
+# （Perses 原本只活在 monitor namespace 裡,沒有任何 Ingress）。這兩個
+# hostname 透過 day1.yml 的 helmfile apply 用 --state-values-set
+# argoWorkflowHostname=... 帶進來（給下面 argo-workflows release 自己的
+# redirectUrl 用——跟 basic.yaml.gotmpl 的 openbao_service_alias 同一招，
+# 這裡不另外宣告進 environments/default.yaml,因為這個值不是「每台 VM
+# 固定、要手填」的常數,是每次重跑表單都可能改變的值）；Perses 的
+# hostname 不需要用同樣方式餵進 helmfile,因為 Perses 的 Ingress 完全是
+# day1.yml 自己的 kubernetes.core.k8s task,不是任何 release 的 Helm
+# values 要吃的東西。
+#
+# Dex 的 redirectURI（目前還是字面值 "PLACEHOLDER"）、
+# argo-workflow-ui-nginx 那層 SSE/dark-mode 代理不在這次範圍內——前者是
+# 操作者手動接的既有設計（見 CLAUDE.md Dex 段的說明，這次只是讓
+# argo-workflows 自己這一側的 redirectUrl 用上真正的值，Dex 那一側的
+# callback 允許清單還是要等真的確定要用哪個值才手動改,兩邊在這次之後
+# 仍然不一致,SSO 流程仍然跑不通,是刻意留到下一步的已知缺口）、後者是
+# 參考專案自己疊的加工層,這個全新叢集還沒有理由照抄,見 CLAUDE.md
+# 同一段的完整說明。
+#
 # ── Dapr：只裝 control plane，不含 workflow-database ──
 # 抄自 /var/projects/lg-laravel/scripts/tasks/bootstrap-infra.yaml 第
 # 1530 行 dapr task 自己的註解——同一個邊界：不含任何 workflow-database
@@ -116,6 +154,11 @@ repositories:
     url: https://dapr.github.io/helm-charts/
   - name: argo
     url: https://argoproj.github.io/argo-helm
+  # 2026-12-16 從併進來的 monitor.yaml 一起搬過來
+  - name: prometheus-community
+    url: https://prometheus-community.github.io/helm-charts
+  - name: perses
+    url: https://perses.github.io/helm-charts
 
 releases:
   - name: dapr
@@ -180,12 +223,15 @@ releases:
             # build 就在這一行炸 "map has no entry for key"。CLAUDE.md
             # 的 Template-render comment trap 講的就是這件事。）
             issuer: "https://dex.svc.internal"
-            # argo-workflow-ui 目前還沒有自己的 hostname 表單問題（跟
-            # harbor_hostname/forgejo_hostname 不是同一批）——這裡先用
-            # argo-workflow 這個猜測值佔位,真的要用之前記得先確認
-            # caddy-proxy 後面真的有幫這個 hostname 建 vhost、Dex 的
-            # redirectURI 也要跟著改成同一個值（目前是 PLACEHOLDER）。
-            redirectUrl: "https://argo-workflow.{{ .Values.tld }}/oauth2/callback"
+            # 2026-12-16 起不再用 .Values.tld 猜一個 argo-workflow.<tld>
+            # 佔位——argoWorkflowHostname 是操作者在 day1/apply.sh 透過
+            # k3s-form 表單真正填的值，day1.yml 的 helmfile apply 用
+            # --state-values-set 帶進來，見本檔開頭的完整說明。Dex 的
+            # redirectURI 目前還是字面值 "PLACEHOLDER"，這次沒有一起改
+            # （操作者手動接的既有設計，見 CLAUDE.md Dex 段），所以就算
+            # 這裡填的值是真的，SSO 流程這次之後還是跑不通，是已知、
+            # 刻意留下的缺口。
+            redirectUrl: "https://{{ .Values.argoWorkflowHostname }}/oauth2/callback"
             clientId:
               name: dex-argo-workflow-client
               key: client_id
@@ -228,6 +274,277 @@ releases:
     # Secret + ansible.builtin.uri 發 POST，FORGEJO_REPO_PATH 沒帶一樣
     # 跳過，完整內容（含「為什麼 Sensor 故意不在這裡建」「Forgejo 管理員
     # 帳密為什麼不是走 OpenBao」那兩段說明）見該 playbook 自己的任務。
+
+  # ────────────────── monitor：kube-prometheus-stack + perses-operator ──────────────────
+  # （2026-12-16 從獨立的 monitor.yaml 併進來，理由見本檔開頭的說明。）
+  #
+  # 這是 k3s 叢集自己這層的監控（Pod/Node/Deployment 這些 k8s 物件本身
+  # 的狀態，含下面新增的 PVC 用量），跟 control-panel VM 本身已經跑的
+  # 那套 Prometheus/Perses（podman 服務，CLAUDE.md「Prometheus + Perses
+  # 加為第 7/8 個 podman 服務」那段，只看這台 VM 自己的主機資源）是兩個
+  # 完全獨立的範圍、兩套獨立的實例,不是同一套、也不是其中一套取代另
+  # 一套——k3s 叢集起來之前,VM 自己的那套早就在跑,兩者刻意不互相依賴,
+  # 一套監測 host、一套監測 k3s。
+  #
+  # Grafana 停用，跟參考專案（bootstrap-infra.yaml 的 monitoring task
+  # 自己的註解「Grafana 停用改用 Perses」）一樣的理由，同一套監控不需要
+  # 兩個 dashboard 前端。版本號抄自 /var/projects/lg-laravel/deploy/
+  # dependencies/Chart.yaml 當下釘住的版本。
+  - name: kube-prometheus-stack
+    namespace: monitor
+    createNamespace: true
+    chart: prometheus-community/kube-prometheus-stack
+    version: "88.5.3"
+    wait: true
+    timeout: 300
+    values:
+      - grafana:
+          enabled: false
+        prometheusOperator:
+          # admission webhook 的 TLS 憑證，chart 預設是用一組
+          # pre/post-install hook Job（kube-webhook-certgen）產生並 patch
+          # caBundle——參考專案實戰撞過這組 Job 在 apiserver 瞬間抖動時讓
+          # 整個 helm upgrade 失敗、重跑再踩的 failure mode，改用
+          # cert-manager 簽發 + cainjector 注入後 hook Job 完全不存在
+          # （lg-laravel deploy/values/monitor/values.yaml 的原始說明）。
+          # cert-manager 反正因為 plugin-barman-cloud 一定會裝（見
+          # basic.yaml.gotmpl cert-manager release 的說明），照抄這個已
+          # 驗證過的 fix。這也代表這個 release 依賴 basic 層（day0/1.yml）
+          # 先裝好。
+          admissionWebhooks:
+            certManager:
+              enabled: true
+        # ── PVC 真實用量收集：local-path-pvc-usage DaemonSet ──
+        # local-path 的 PVC 沒有任何「實際用量」指標——kubelet_volume_stats_*
+        # （used/capacity/available/inodes）對 local-path volume 一律
+        # 回報底層檔案系統整體（整個 /），不是 PVC 目錄本身，本叢集幾乎
+        # 全是 local-path，這些指標拿來算單一 PVC 用量全是錯的。唯一拿
+        # 得到每個 PVC 真實 bytes 的方法是自己 du——下面 extraManifests
+        # 的 DaemonSet 每 10 分鐘 du 一次 /var/lib/rancher/k3s/storage/
+        # pvc-*，寫進 node-exporter 的 textfile collector，變成
+        # node_local_path_pvc_used_bytes 這個自訂指標（label:
+        # namespace, persistentvolumeclaim，可直接跟
+        # kube_persistentvolumeclaim_* join）。整套抄自參考專案
+        # deploy/values/monitor/values.yaml，只搬這一塊——原檔案另外還有
+        # 3 個 ServiceMonitor（minio-cluster/otel-collector/
+        # rustfs-bucket-exporter）不搬：那是參考專案自己在 k3s 裡面跑
+        # MinIO/RustFS/otel-collector 才需要的消費者，這個叢集的
+        # RustFS/otel-collector 是 podman 服務，不在 k3s 裡面，沒有對應
+        # 的東西可以被這些 ServiceMonitor 選到。
+        prometheus-node-exporter:
+          prometheus:
+            monitor:
+              # instance label 預設是 pod IP:port，dashboard 上看不出來
+              #是哪一台主機——把 K8s 排程到的節點名稱複製一份到
+              # nodename 這個 label。
+              relabelings:
+                - sourceLabels: [__meta_kubernetes_pod_node_name]
+                  separator: ";"
+                  regex: ^(.*)$
+                  targetLabel: nodename
+                  replacement: $1
+                  action: replace
+              # local-path-pvc-usage 收集器暴露的
+              # node_local_path_pvc_used_bytes 自帶 namespace label，但
+              # 這版 node-exporter chart 的 ServiceMonitor template 沒
+              # render honorLabels（只有 PodMonitor 有），target 的
+              # namespace="monitor" 會蓋掉它、原值被丟到
+              # exported_namespace——用 metricRelabelings 寫回
+              # namespace，不然每個 PVC 都會變成 namespace="monitor"，
+              # 跟 kube_persistentvolumeclaim_* join 時撞成
+              # duplicate series。
+              metricRelabelings:
+                - sourceLabels: [__name__, exported_namespace]
+                  separator: ";"
+                  regex: node_local_path_pvc_used_bytes;(.+)
+                  targetLabel: namespace
+                  replacement: $1
+                  action: replace
+                - regex: exported_namespace
+                  action: labeldrop
+                # node_local_path_pvc_used_bytes 是節點層資料，pod
+                # label 沒意義，DaemonSet 滾動更新時舊/新 pod 會短暫各
+                # 報一條、只差 pod label，害 join query 撞 duplicate
+                # series，清掉 pod 讓兩條合成一條。
+                - sourceLabels: [__name__]
+                  regex: node_local_path_pvc_used_bytes
+                  targetLabel: pod
+                  replacement: ""
+                  action: replace
+          extraArgs:
+            - --collector.textfile.directory=/run/node-exporter/textfile
+          extraHostVolumeMounts:
+            - name: pvc-usage-textfile
+              hostPath: /var/lib/node-exporter/textfile
+              type: DirectoryOrCreate
+              mountPath: /run/node-exporter/textfile
+              readOnly: true
+        # node-exporter 本身跑非 root（runAsNonRoot），du 不進 postgres
+        # 那種 0700 目錄會嚴重低估，所以獨立成一個 root + DAC_READ_SEARCH
+        # 的 DaemonSet，只做 du 後寫 textfile，量測與 node-exporter 權限
+        # 完全解耦。
+        extraManifests:
+          - apiVersion: apps/v1
+            kind: DaemonSet
+            metadata:
+              name: local-path-pvc-usage
+              namespace: monitor
+              labels:
+                app.kubernetes.io/name: local-path-pvc-usage
+            spec:
+              selector:
+                matchLabels:
+                  app.kubernetes.io/name: local-path-pvc-usage
+              updateStrategy:
+                type: RollingUpdate
+              template:
+                metadata:
+                  labels:
+                    app.kubernetes.io/name: local-path-pvc-usage
+                spec:
+                  tolerations:
+                    - operator: Exists
+                  securityContext:
+                    runAsUser: 0
+                    runAsGroup: 0
+                  containers:
+                    - name: du
+                      image: docker.io/library/alpine:3.19
+                      imagePullPolicy: IfNotPresent
+                      command: [/bin/sh, -c]
+                      args:
+                        - |
+                          set -eu
+                          OUT=/textfile/local_path_pvc_usage.prom
+                          while :; do
+                            tmp="${OUT}.$$"
+                            for d in /storage/pvc-*; do
+                              [ -d "$d" ] || continue
+                              b=${d##*/}
+                              case "$b" in pvc-*_*_*) ;; *) continue ;; esac
+                              r=${b#pvc-}; r=${r#*_}
+                              ns=${r%%_*}; pvc=${r#*_}
+                              kb=$(du -sk "$d" 2>/dev/null | awk 'NR==1{print $1}')
+                              [ -n "${kb:-}" ] || continue
+                              echo "$ns $pvc $((kb * 1024))"
+                            done | awk '
+                              { bytes[$1 SUBSEP $2] += $3 }
+                              END {
+                                print "# HELP node_local_path_pvc_used_bytes Bytes used by a local-path PVC directory (du -sk * 1024)."
+                                print "# TYPE node_local_path_pvc_used_bytes gauge"
+                                for (k in bytes) {
+                                  split(k, a, SUBSEP)
+                                  printf "node_local_path_pvc_used_bytes{namespace=\"%s\",persistentvolumeclaim=\"%s\"} %.0f\n", a[1], a[2], bytes[k]
+                                }
+                              }
+                            ' > "$tmp"
+                            mv "$tmp" "$OUT"
+                            sleep 600
+                          done
+                      resources:
+                        requests:
+                          cpu: 10m
+                          memory: 16Mi
+                        limits:
+                          cpu: 500m
+                          memory: 64Mi
+                      securityContext:
+                        readOnlyRootFilesystem: true
+                        allowPrivilegeEscalation: false
+                        capabilities:
+                          drop: [ALL]
+                          add: [DAC_READ_SEARCH]
+                      volumeMounts:
+                        - name: storage
+                          mountPath: /storage
+                          readOnly: true
+                        - name: textfile
+                          mountPath: /textfile
+                  volumes:
+                    - name: storage
+                      hostPath:
+                        path: /var/lib/rancher/k3s/storage
+                        type: DirectoryOrCreate
+                    - name: textfile
+                      hostPath:
+                        path: /var/lib/node-exporter/textfile
+                        type: DirectoryOrCreate
+        # local-path 不強制 PVC 容量上限（k3s 內建 provisioner 就是純
+        # bind-mount，沒有 quota）——宣告 10Gi 的 PVC 可以一路寫到把整顆
+        # 後端碟塞爆。KubePersistentVolumeFillingUp 這條內建 alert 靠
+        # kubelet_volume_stats_available_bytes，對 local-path 看到的是
+        # 整顆碟的剩餘量、幾乎不會觸發，等於沒有保護。這條改用 du 出來的
+        # 真實用量比宣告容量。
+        #
+        # summary 裡的 $labels.xxx 是 Alertmanager 自己的模板語法（告警
+        # 真的觸發、渲染通知內容時才求值），不是 Helmfile 的 Go
+        # template——用一個 Go template 的 raw string literal action
+        # 包住整段，讓 Helmfile 自己的 Go template pass 原封不動跳過它
+        # （這段說明文字故意不把那個 action 本身的字面雙大括號語法寫
+        # 出來，連在註解裡描述都一樣會被求值，跟 CLAUDE.md
+        # Template-render comment trap 同一件事），跟本檔案（併入前）
+        # argocd-image-updater 那段處理 ESO sprig 語法同一招。
+        additionalPrometheusRulesMap:
+          pvc-local-path:
+            groups:
+              - name: pvc-local-path
+                rules:
+                  - alert: LocalPathPVCNearRequest
+                    expr: >-
+                      node_local_path_pvc_used_bytes
+                      / on(namespace, persistentvolumeclaim)
+                      kube_persistentvolumeclaim_resource_requests_storage_bytes > 0.9
+                    for: 30m
+                    labels:
+                      severity: warning
+                    annotations:
+                      summary: >-
+                        {{`PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} 用量已超過宣告容量 90%`}}
+                      description: "local-path 不擋容量，PVC 會繼續吃後端碟。擴容對應的 PVC / StatefulSet volumeClaimTemplate，或清理資料。"
+
+  - name: perses-operator
+    namespace: monitor
+    chart: perses/perses-operator
+    version: "0.5.0"
+    # operator 的 admission webhook 憑證由 cert-manager 簽發（跟參考
+    # 專案 perses task 自己的說明一致）——cert-manager 這個 release 住在
+    # basic.yaml.gotmpl（另一份 state 檔），helmfile 的 needs 只能引用
+    # 同一份 state 檔裡的 release，跨檔掛在這裡要嘛報 undefined release
+    # 要嘛沒作用（沒實測是哪一種），所以不列；真正的順序保證是
+    # day0/install.yml 必須先跑過。datasource 要連到
+    # kube-prometheus-stack 裝出來的 Prometheus service，所以要等它先
+    # 起來（同檔，用 needs）。
+    needs:
+      - kube-prometheus-stack
+    wait: true
+    timeout: 180
+    # 下面三個 CR（Perses 本體、PersesDatasource、PersesDashboard）
+    # 2026-12-16 起改由 day1.yml 的 kubernetes.core.k8s task 建立，不再
+    # 是這個 release 的 postsync hook——跟其餘所有層的 hook→playbook
+    # 遷移同一批決定，見 CLAUDE.md 跟該 playbook 自己的任務。這次順便
+    # 修正 monitor.yaml 舊版本裡的兩個真 bug（跟參考專案
+    # deploy/helm/infra/perses/ 比對才發現）：
+    #   1. apiVersion 應該是 perses.dev/v1alpha2，不是 v1alpha1——參考
+    #      專案同一個 perses-operator 版本（0.5.0）全部用 v1alpha2，
+    #      v1alpha1 是沒更新過的舊寫法。
+    #   2. 原本的 Perses CR 是 `spec: {}`（完全空）——查過
+    #      perses-operator 原始碼（deployment_controller.go 的
+    #      RequiresDeployment()、statefulset_controller.go 的
+    #      RequiresStatefulSet()）才知道：這兩個 sub-reconciler 只有在
+    #      spec.config.database 設了 sql 或 file 時才會建立
+    #      Deployment/StatefulSet，完全沒設的話兩邊都跳過（只有 Debug
+    #      log，預設 log level 看不到）——Service 建了但底下永遠沒有
+    #      實際的 server pod，這個 release 一直是「看起來裝成功、
+    #      實際上從來沒有真正跑起來」的狀態。這兩個欄位（連同
+    #      spec.storage.emptyDir）不可以省略，見該 task 自己的說明。
+    #   3.（這個不是 bug，是這次才開始需要注意的新情境）
+    #      PersesDatasource 改用 proxy 而不是 directUrl——directUrl 是
+    #      給瀏覽器直接打的，但這次起 Perses 要透過真正的 Ingress 給
+    #      外部瀏覽器用，瀏覽器在使用者自己的電腦上，根本解析不到
+    #      *.svc.cluster.local 這種叢集內部 DNS（參考專案自己的
+    #      datasource.yaml 就是因為撞到這個真實情境才改用 proxy 的）。
+    #      舊版 monitor.yaml 用 directUrl 的時候 Perses 本來就沒有對外
+    #      Ingress，問題還沒發作，這次一起修正。
 
   # ────────────────── CD：ArgoCD（argocd + argocd-image-updater） ──────────────────
   - name: argocd
@@ -288,9 +605,9 @@ releases:
     # template 語法（sprig 的 b64enc 等，在 ESO controller 同步時才求
     # 值）活過 Helmfile 的 Go template pass，這裡用了一個把整段包成
     # raw string literal 的跳脫技巧；現在這個 ExternalSecret 改由
-    # day1.yml 的 kubernetes.core.k8s task 建立，改用
-    # Ansible 原生的 !unsafe YAML tag 標記，不再需要那個土炮跳脫法，跟
-    # basic.yaml.gotmpl 的 kyverno ClusterPolicy 那個 task 同一招，完整
+    # day1.yml 的 kubernetes.core.k8s task 建立，改用 Jinja2
+    # 原生的 {% raw %}...{% endraw %} 區塊標記，不再需要那個土炮跳脫
+    # 法，跟 day0/1.yml 的 kyverno ClusterPolicy 那個 task 同一招，完整
     # 內容見該 playbook 自己的任務。
 
 # Unverified：
@@ -312,3 +629,22 @@ releases:
 #     等級（2026-12-16 起這些資源已經不是 Helmfile hook，是
 #     day1.yml 緊接在 helmfile apply 之後的 task，排序只會
 #     更早、不會更晚）。
+#   - kube-prometheus-stack 88.5.3 / perses-operator 0.5.0 這兩個版本號
+#     沿用原本 monitor.yaml 釘住的版本，跟 argo-cd 等其他版本號一樣沒有
+#     在這個全新叢集上實際裝過。
+#   - local-path-pvc-usage 這個 DaemonSet（du + awk 組出
+#     node_local_path_pvc_used_bytes）完全照抄參考專案，沒有在這個叢集
+#     真正的 /var/lib/rancher/k3s/storage/ 目錄結構上跑過一次——pvc-*
+#     目錄命名慣例（pvc-<uid>_<namespace>_<pvcname>）是不是在這個 k3s
+#     版本/local-path-provisioner 版本上仍然成立，沒有實測。
+#   - Perses CR 補 spec.config.database.file + spec.storage.emptyDir
+#     之後真的會生出 server pod（原本 spec: {} 不會，見 perses-operator
+#     release 自己的說明）、PersesDatasource 改用 proxy 之後瀏覽器真的
+#     查得到資料、Perses/argo-workflows 的 Ingress 透過 k3s 內建
+#     Traefik 真的能被 caddy-proxy 的 catch-all 轉送到——這整條鏈（表單
+#     填 hostname → dns-apply 寫 /etc/hosts → Ingress → Traefik →
+#     Service → Pod）沒有一段在真實叢集上跑過，是這次改動裡風險最高的
+#     部分，優先用真機驗證。
+#   - argo-workflows 的 redirectUrl 改吃 argoWorkflowHostname 之後，
+#     SSO 流程仍然跑不通（Dex 的 redirectURI 還是 "PLACEHOLDER"，這次
+#     刻意沒有一起改，見本檔開頭的說明），這是已知、不是遺漏。

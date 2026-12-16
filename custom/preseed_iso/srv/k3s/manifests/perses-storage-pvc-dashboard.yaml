@@ -1,0 +1,295 @@
+# 「叢集儲存 (PVC)」dashboard——2026-12-16 從 /var/projects/lg-laravel 的
+# deploy/helm/infra/perses/templates/dashboards/storage.yaml 抄過來，裁掉
+# 跟這個叢集無關的部分：原檔案多了 MinIO/RustFS 兩組 panel（minioUsagePanel/
+# minioObjectsPanel/rustfsUsagePanel/rustfsObjectsPanel + 對應的兩個
+# layout grid），抓的是參考專案自己 k3s 裡面跑的 MinIO/RustFS/otel-collector
+# 曝露出來的指標——這個專案的 RustFS/otel-collector 是 podman 服務，不在
+# k3s 裡面，沒有對應的 ServiceMonitor/消費者，照抄只會變成永遠 no data 的
+# 空板子，整組拿掉，只留跟 local-path PVC 本身、叢集層級儲存有關的 6 個
+# panel。
+#
+# 這是純靜態檔案，用 kubernetes.core.k8s 的 src: 讀取（不是 definition:
+# inline 字典）——裡面每個 panel 的 seriesNameFormat 用的是 Perses 自己的
+# 字面雙大括號模板語法（例如 {{persistentvolumeclaim}}，Perses server
+# 在渲染 dashboard 時才求值，不是 Ansible 的 Jinja2，也不是 Helmfile 的
+# Go template），用 src: 指到這份獨立檔案，完全不會經過 day1.yml 那支
+# playbook 自己的模板參數處理，不需要像 Ansible 那邊的 ESO dockerconfigjson
+# 一樣另外包 {% raw %}...{% endraw %}——見 day1.yml 建這個 CR 的那個
+# task 自己的說明。
+#
+# 跟 apiVersion: perses.dev/v1alpha1（這個專案原本 monitor.yaml 的舊版本）
+# 不一樣，這裡用 v1alpha2——參考專案同一個 perses-operator 版本（0.5.0）
+# 全部用 v1alpha2，v1alpha1 是沒更新過的舊寫法，見 day1.yaml.gotmpl 裡
+# Perses/PersesDatasource 兩個 CR 自己的說明，三個 CR 一起修正。
+#
+# Unverified：這份 dashboard 完整內容照抄參考專案,query 語法/panel 排版
+# 都沒有在這個叢集的真實資料上測過。
+apiVersion: perses.dev/v1alpha2
+kind: PersesDashboard
+metadata:
+  name: storage-pvc
+  namespace: monitor
+spec:
+  config:
+    display:
+      name: "叢集儲存 (PVC)"
+    duration: 1w
+    variables:
+      - kind: ListVariable
+        spec:
+          name: namespace
+          display:
+            name: "Namespace"
+          allowAllValue: false
+          allowMultiple: false
+          plugin:
+            kind: PrometheusLabelValuesVariable
+            spec:
+              labelName: namespace
+              matchers:
+                # 只列「有 local-path PVC」的 namespace。用 collector 的
+                # metric 當來源，不用 kube_persistentvolumeclaim_*（那個含
+                # SMB/NFS 等非 local-path 的 namespace，選了只會 no data）。
+                - node_local_path_pvc_used_bytes
+              datasource:
+                kind: PrometheusDatasource
+                name: prometheus
+    panels:
+      usagePctPanel:
+        kind: Panel
+        spec:
+          display:
+            name: "使用率 (% of request) — $namespace"
+            description: "du 出來的真實用量 ÷ PVC 宣告容量。100% 以上代表 PVC 已寫超過宣告值（local-path 不會擋）。"
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              yAxis:
+                min: 0
+              visual:
+                lineWidth: 2
+                palette:
+                  mode: categorical
+          queries:
+            - kind: TimeSeriesQuery
+              spec:
+                plugin:
+                  kind: PrometheusTimeSeriesQuery
+                  spec:
+                    query: max by (namespace, persistentvolumeclaim) (clamp_min(node_local_path_pvc_used_bytes{namespace="$namespace"}, 0)) / on(namespace, persistentvolumeclaim) max by (namespace, persistentvolumeclaim) (kube_persistentvolumeclaim_resource_requests_storage_bytes{namespace="$namespace"}) * 100
+                    seriesNameFormat: '{{persistentvolumeclaim}}'
+      usedBytesPanel:
+        kind: Panel
+        spec:
+          display:
+            name: "已用 / request — $namespace"
+            description: "實線 = du 真實用量；另一條 = PVC 宣告容量。"
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              yAxis:
+                format:
+                  unit: decbytes
+                  shortValues: true
+              visual:
+                lineWidth: 2
+                palette:
+                  mode: categorical
+          queries:
+            - kind: TimeSeriesQuery
+              spec:
+                plugin:
+                  kind: PrometheusTimeSeriesQuery
+                  spec:
+                    query: max by (namespace, persistentvolumeclaim) (clamp_min(node_local_path_pvc_used_bytes{namespace="$namespace"}, 0))
+                    seriesNameFormat: '{{persistentvolumeclaim}} 已用'
+            - kind: TimeSeriesQuery
+              spec:
+                plugin:
+                  kind: PrometheusTimeSeriesQuery
+                  spec:
+                    query: max by (namespace, persistentvolumeclaim) (kube_persistentvolumeclaim_resource_requests_storage_bytes{namespace="$namespace"})
+                    seriesNameFormat: '{{persistentvolumeclaim}} request'
+      daysToFullPanel:
+        kind: Panel
+        spec:
+          display:
+            name: "寫滿 request 預估（天）— $namespace"
+            description: "(宣告容量 − 已用) ÷ 近 6h 平均成長速率。沒在成長的 PVC 會顯示極大值（等於「不會滿」），不會是負數。"
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              yAxis:
+                min: 0
+              visual:
+                lineWidth: 2
+                palette:
+                  mode: categorical
+          queries:
+            - kind: TimeSeriesQuery
+              spec:
+                plugin:
+                  kind: PrometheusTimeSeriesQuery
+                  spec:
+                    query: clamp_min(max by (namespace, persistentvolumeclaim) (kube_persistentvolumeclaim_resource_requests_storage_bytes{namespace="$namespace"}) - on(namespace, persistentvolumeclaim) max by (namespace, persistentvolumeclaim) (clamp_min(node_local_path_pvc_used_bytes{namespace="$namespace"}, 0)), 0) / on(namespace, persistentvolumeclaim) clamp_min(deriv((max by (namespace, persistentvolumeclaim) (clamp_min(node_local_path_pvc_used_bytes{namespace="$namespace"}, 0)))[6h:]), 1) / 86400
+                    seriesNameFormat: '{{persistentvolumeclaim}}'
+      pvPhasePanel:
+        kind: Panel
+        spec:
+          display:
+            name: "PV 數量 by phase"
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                lineWidth: 2
+                palette:
+                  mode: categorical
+          queries:
+            - kind: TimeSeriesQuery
+              spec:
+                plugin:
+                  kind: PrometheusTimeSeriesQuery
+                  spec:
+                    query: sum by (phase) (kube_persistentvolume_status_phase)
+                    seriesNameFormat: '{{phase}}'
+      totalRequestedPanel:
+        kind: Panel
+        spec:
+          display:
+            name: "各 namespace PVC request 總量"
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              yAxis:
+                format:
+                  unit: decbytes
+                  shortValues: true
+              visual:
+                lineWidth: 2
+                palette:
+                  mode: categorical
+          queries:
+            - kind: TimeSeriesQuery
+              spec:
+                plugin:
+                  kind: PrometheusTimeSeriesQuery
+                  spec:
+                    query: sum by (namespace) (kube_persistentvolumeclaim_resource_requests_storage_bytes)
+                    seriesNameFormat: '{{namespace}}'
+      backendDiskPanel:
+        kind: Panel
+        spec:
+          display:
+            name: "local-path 後端碟水位"
+            description: "所有 local-path PVC 共用 /var/lib/rancher/k3s/storage 所在的那顆碟，且沒有配額。真正該盯的是這顆碟會不會被某個失控的 PVC 塞爆。"
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              yAxis:
+                format:
+                  unit: decbytes
+                  shortValues: true
+              visual:
+                lineWidth: 2
+                palette:
+                  mode: categorical
+          queries:
+            - kind: TimeSeriesQuery
+              spec:
+                plugin:
+                  kind: PrometheusTimeSeriesQuery
+                  spec:
+                    query: sum by (nodename) (max by (nodename, namespace, persistentvolumeclaim) (clamp_min(node_local_path_pvc_used_bytes, 0)))
+                    seriesNameFormat: '{{nodename}} — 全 PVC 實際用量'
+            - kind: TimeSeriesQuery
+              spec:
+                plugin:
+                  kind: PrometheusTimeSeriesQuery
+                  spec:
+                    query: max by (nodename) (node_filesystem_avail_bytes{mountpoint="/"})
+                    seriesNameFormat: '{{nodename}} — 後端碟剩餘'
+            - kind: TimeSeriesQuery
+              spec:
+                plugin:
+                  kind: PrometheusTimeSeriesQuery
+                  spec:
+                    query: max by (nodename) (node_filesystem_size_bytes{mountpoint="/"})
+                    seriesNameFormat: '{{nodename}} — 後端碟總量'
+    layouts:
+      - kind: Grid
+        spec:
+          display:
+            title: "使用率 (% of request)"
+            collapse:
+              open: true
+          items:
+            - x: 0
+              y: 0
+              width: 12
+              height: 7
+              content:
+                $ref: "#/spec/panels/usagePctPanel"
+              repeatVariable:
+                value: namespace
+                alignment: horizontal
+                maxPer: 2
+      - kind: Grid
+        spec:
+          display:
+            title: "已用 / request"
+            collapse:
+              open: false
+          items:
+            - x: 0
+              y: 0
+              width: 12
+              height: 7
+              content:
+                $ref: "#/spec/panels/usedBytesPanel"
+              repeatVariable:
+                value: namespace
+                alignment: horizontal
+                maxPer: 2
+      - kind: Grid
+        spec:
+          display:
+            title: "寫滿預估"
+            collapse:
+              open: false
+          items:
+            - x: 0
+              y: 0
+              width: 12
+              height: 7
+              content:
+                $ref: "#/spec/panels/daysToFullPanel"
+              repeatVariable:
+                value: namespace
+                alignment: horizontal
+                maxPer: 2
+      - kind: Grid
+        spec:
+          display:
+            title: "叢集總覽"
+            collapse:
+              open: false
+          items:
+            - x: 0
+              y: 0
+              width: 8
+              height: 6
+              content:
+                $ref: "#/spec/panels/totalRequestedPanel"
+            - x: 8
+              y: 0
+              width: 8
+              height: 6
+              content:
+                $ref: "#/spec/panels/backendDiskPanel"
+            - x: 16
+              y: 0
+              width: 8
+              height: 6
+              content:
+                $ref: "#/spec/panels/pvPhasePanel"

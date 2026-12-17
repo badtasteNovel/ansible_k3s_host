@@ -263,12 +263,24 @@ releases:
   # `cert-manager` 自己）也沒有在真實叢集上驗過；`secretTargets.enabled`/
   # `authorizedSecrets` 這兩個 values 欄位名稱是照官方文件推出來的，沒有
   # 實際裝過一次確認這個版本的 chart 真的支援。
+  # wave: rest（2026-12-17 真機 real bug，從 prereq 搬過來）：這個 chart
+  # 預設會為自己的 webhook render cert-manager 的 Certificate/Issuer CR，
+  # 跟 plugin-barman-cloud 是同一類「render 期就要吃 cert-manager CRD」的
+  # 消費者——放在跟 cert-manager 同一波的 prereq 裡，全新叢集第一次裝時
+  # helmfile 的 diff 預覽階段就會撞到 no matches for kind Certificate/
+  # Issuer，整波 apply 直接中止（diff 階段不等 needs 的依賴圖，完整分析
+  # 見 plugin-barman-cloud release 自己的說明——needs 在這裡一樣只是
+  # 自我文件）。已經裝過 cert-manager 的叢集重跑不會踩到（CRD 已存在），
+  # 所以這個 bug 直到真機全新叢集跑 day0/1.sh 才暴露。搬到 wave: rest
+  # 之後，輪到它 render 時 cert-manager 的 CRD 已經由 day0/1.yml 兩波
+  # invocation 之間的 Established 等待保證存在。day0/1.yml 裡「等 Bundle
+  # CRD」「建 Bundle CR」兩個 task 也同日跟著搬到 wave: rest apply 之後。
   - name: trust-manager
     namespace: cert-manager
     chart: oci://quay.io/jetstack/charts/trust-manager
     version: "v0.19.0"
     labels:
-      wave: prereq
+      wave: rest
     needs:
       - cert-manager
     wait: true

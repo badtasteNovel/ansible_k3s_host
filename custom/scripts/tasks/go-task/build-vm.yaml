@@ -131,7 +131,7 @@ tasks:
           echo "錯誤：gateway 格式不對，要是單純 IPv4（例如 192.168.1.1）" >&2
           exit 1
         fi
-        static_dns=$(gum input --header 'DNS 伺服器（逗號分隔可填多個，例如 192.168.1.1,1.1.1.1）——固定 IP 之後不會再有 DHCP 派發的 DNS，必填')
+        static_dns=$(gum input --header 'DNS 伺服器（逗號分隔可填多個；預設值可直接按 Enter 採用，或自行改寫）——固定 IP 之後不會再有 DHCP 派發的 DNS，必填' --value '168.95.1.1,1.1.1.1,8.8.8.8')
         IFS=',' read -ra static_dns_parts <<<"$static_dns"
         if [ "${#static_dns_parts[@]}" -eq 0 ]; then
           echo "錯誤：DNS 不能是空的" >&2

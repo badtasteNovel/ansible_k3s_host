@@ -23,8 +23,9 @@
 #
 # tls internal：跟其他 site 共用同一張 Caddy 自己內建的本地 CA——agent-node
 # 側的 S3 client 要連這個埠，得先信任同一張 CA（跟 k3s 側連 Harbor
-# registry、ESO 連 OpenBao 待遇一樣，caddy-local-ca 已經由 kyverno 的
-# generate policy 發到叢集每個 namespace，見 CLAUDE.md）。
+# registry、ESO 連 OpenBao 待遇一樣；叢集內由 trust-manager 的 Bundle 投射
+# 到每個 namespace，Secret 名字是 caddy-local-ca-bundle，見 day0/1.yml
+# 該 task 的說明——2026-12-17 取代了原本的 kyverno generate policy 方案）。
 #
 # reverse_proxy 目標是 127.0.0.1:{{ rustfs_s3_port }}——caddy-proxy 的
 # Network= 是 pasta:-T,...（精準轉送單一埠，見 caddy-proxy-install.yml

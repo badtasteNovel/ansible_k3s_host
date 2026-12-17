@@ -41,7 +41,8 @@ var reservedSubnets = []struct {
 }{
 	{"10.104.0.0/24", "wg-basic（var/global/wireguard.yaml 的 wireguard_basic_peer_subnet）"},
 	{"10.90.0.0/24", "ansible-builder-network（srv/init/podman-network.sh）"},
-	{"10.80.0.0/24", "caddy-services-network（srv/init/podman-network.sh）"},
+	{"10.89.0.0/24", "ee-build-network（srv/init/podman-network.sh）"},
+	{"10.88.0.0/16", "root podman 的預設 network「podman」（netavark 的出廠預設子網，實機 podman network inspect 確認過）"},
 	{"10.0.2.0/24", "QEMU user-mode/passt 的 guest 網段（playbook/range/deploy.yml、day0 的 SLIRP）"},
 	{"10.42.0.0/16", "k3s 的 pod CIDR（cilium clusterPoolIPv4PodCIDRList）"},
 	{"10.43.0.0/16", "k3s 的 service CIDR（k3s 預設值，node-local-dns 的 10.43.0.10 也在裡面）"},

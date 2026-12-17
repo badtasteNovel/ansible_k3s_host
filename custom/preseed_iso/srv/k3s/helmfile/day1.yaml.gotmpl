@@ -590,7 +590,25 @@ releases:
     # 2026-12-16 定案：production/range 裝、stage 不裝，靠
     # .Values.deployEnvironment（--state-values-set 帶進來的三選一原始
     # 字面值），不是 .Environment.Name——見本檔開頭的完整說明。
-    installed: '{{ ne .Values.deployEnvironment "stage" }}'
+    #
+    # real bug（2026-12-17 真機跑 day1/apply.sh 撞到，兩個 release 都
+    # 撞到同一個）：這個欄位原本用一對單引號把整段 Go template 表達式
+    # 包起來，等於把 Helmfile 的求值結果硬套成一個 YAML 字串字面量——
+    # Go template 的求值只替換雙大括號動作本身的文字，不會動外層那對
+    # 單引號，所以 render 完變成帶著單引號的字串形式的 "false"，不是
+    # YAML 的裸布林 false。Helmfile 自己解析 release schema 時直接噴
+    # "cannot unmarshal !!str `false` into bool"。拿掉外層那對單引號就
+    # 修好：求值結果變成沒有引號的裸詞，YAML 才會正確解析成布林。這正好
+    # 驗證了這份檔案結尾原本標的 Unverified（「installed: 這種求值
+    # 時機能不能正確讀到」那條）——不是讀不到值，是值讀到了但型別被
+    # 包錯。這一段說明文字也刻意不把雙大括號語法寫成字面——本檔開頭
+    # 已經講過 Helmfile 的 Go template pass 連 `#` 註解裡的雙大括號都
+    # 會嘗試求值，這裡的教訓是：連「空的」雙大括號動作（裡面只有空白）
+    # 都不合法、一樣會讓整個檔案的 template parsing 直接失敗，不是
+    # 求值失敗而已，是連 parse 都過不了——這個說明文字第一版就真的寫
+    # 成字面雙大括號、而且裡面是空的，當場把這份檔案的 template parsing
+    # 弄壞，是在修這個 bug 的過程中自己又踩了一次同一個坑。
+    installed: {{ ne .Values.deployEnvironment "stage" }}
     wait: true
     timeout: 300
     values:
@@ -639,16 +657,17 @@ releases:
     version: "1.4.0"
     # needs 單純記錄真正的依賴關係（image-updater 要連 argocd 的
     # repo-server/API，也要等 argocd release 的 createNamespace 先把
-    # argocd namespace 生出來，kyverno 的 generate policy 才有東西可以
-    # clone 進去）——跟 basic.yaml.gotmpl 的 wave: prereq/rest 不是同一
+    # argocd namespace 生出來，trust-manager 的 Bundle 才有東西可以
+    # 投射進去）——跟 basic.yaml.gotmpl 的 wave: prereq/rest 不是同一
     # 類問題：這裡的兩個 release 不互相內嵌 CRD，沒有 helmfile diff
     # 預覽階段搶先 render 就炸掉的風險，不需要拆成兩波 --selector
     # invocation，單一 apply、靠 needs 排序即可。
     needs:
       - argocd
     # 2026-12-16 定案：跟上面 argocd release 同一個條件、同一個理由，見
-    # 本檔開頭的完整說明。
-    installed: '{{ ne .Values.deployEnvironment "stage" }}'
+    # 本檔開頭的完整說明。單引號導致的 installed: 型別 bug 跟修法同上面
+    # argocd release 自己的說明，這裡不重複。
+    installed: {{ ne .Values.deployEnvironment "stage" }}
     wait: true
     timeout: 120
     values:
@@ -691,10 +710,14 @@ releases:
 
 # Unverified：
 #   - installed: 欄位依 .Values.deployEnvironment 切換安裝/解除安裝
-#     （見 ArgoCD 那段的說明）——這個欄位本身的行為（false 會解除安裝
-#     既有 release，不是單純跳過）、--state-values-set 傳進來的值在
-#     installed: 這種求值時機能不能正確讀到，都還沒有在真實叢集上
-#     驗證過。
+#     （見 ArgoCD 那段的說明）——`--state-values-set` 傳進來的值在
+#     installed: 這種求值時機能不能正確讀到這件事，2026-12-17 真機跑
+#     day1/apply.sh 已經驗證過：值讀得到，問題是原本外層多包了一層
+#     單引號，render 完變成 YAML 字串 "false" 而不是布林 false，
+#     Helmfile 直接噴 unmarshal 錯誤——拿掉單引號後修好，完整說明見
+#     ArgoCD release 自己的 real bug 註解。這個欄位本身「false 會解除
+#     安裝既有 release，不是單純跳過」這個行為，還沒有真機驗證過（還
+#     沒有在 installed 從 true 切到 false 的情境下真的跑過一次）。
 #   - argo-cd 9.7.1 / argocd-image-updater 1.4.0 這兩個版本號是照抄
 #     /var/projects/lg-laravel 的 deploy/dependencies/Chart.yaml 當下
 #     釕住的版本，沒有在這個全新叢集上實際裝過一次。

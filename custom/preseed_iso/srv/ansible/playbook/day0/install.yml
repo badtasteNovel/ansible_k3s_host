@@ -595,10 +595,32 @@
     # API 本身是不是已經活著），不是靠這份檔案存不存在當標記，所以這份
     # 檔案要留著，每次重跑 day0/install.sh 都還能再執行到這裡。
 
+    # cilium-cli（day0 的 software-install.sh 已經裝好執行檔本身，見
+    # CLAUDE.md）一樣得吃這份 kubeconfig 才能對這台 VM 的 cluster 跑
+    # `cilium status` 診斷——跟上面 kubectl 的說明同一個邊界：kubeconfig
+    # 不複製一份給 charlie，一律 sudo + 明寫路徑。這裡額外幫 charlie 的
+    # ~/.bashrc 加一個 shell function 省得每次手打一長串，function 名字
+    # 特意不是 `cilium` 本身——會跟 PATH 上真正的執行檔同名，使用者容易
+    # 搞混，取名 `scilium`（sudo+cilium）。永遠展開成含 sudo 跟完整
+    # --kubeconfig 的那一整串，不是把 KUBECONFIG 塞進環境變數：塞環境變數
+    # 治標不治本——charlie 本來就讀不到 root:root 0600 的檔案，而
+    # `sudo` 預設又會重置環境變數，bashrc 裡 export 的 KUBECONFIG 不會
+    # 跟著 sudo 過去，不改 /etc/sudoers 的 env_keep（等於另開一個安全
+    # 邊界的洞）就是沒用。blockinfile 冪等，重跑這支 playbook 不會
+    # 疊加出第二份。
+    - name: '幫 charlie 的 ~/.bashrc 加 scilium shell function（sudo cilium-cli + 這份 kubeconfig，方便對這台 VM 的 k3s/Cilium 做診斷）'
+      ansible.builtin.blockinfile:
+        path: /home/charlie/.bashrc
+        marker: "# {mark} ANSIBLE MANAGED BLOCK - scilium"
+        block: |
+          scilium() { sudo /usr/local/bin/cilium --kubeconfig={{ k3s_config_dir }}/k3s.yaml "$@"; }
+      delegate_to: ansible_runner_host
+      become: true
+
     - name: '印出結果'
       ansible.builtin.debug:
         msg:
-          - "k3s 已就緒：sudo kubectl --kubeconfig={{ k3s_config_dir }}/k3s.yaml get nodes（kubeconfig 維持 k3s 預設的 root:root 0600，charlie 要用一律經過 sudo，跟這台 VM 其他 root 級操作同一個邊界，2026-12-15 使用者定案不再額外複製一份給 charlie 用）"
+          - "k3s 已就緒：sudo kubectl --kubeconfig={{ k3s_config_dir }}/k3s.yaml get nodes（kubeconfig 維持 k3s 預設的 root:root 0600，charlie 要用一律經過 sudo，跟這台 VM 其他 root 級操作同一個邊界，2026-12-15 使用者定案不再額外複製一份給 charlie 用）；要用 cilium-cli 診斷的話重新登入 shell 後直接打 scilium status 就好（~/.bashrc 裡的 shell function，等效 sudo cilium status --kubeconfig=...）"
           - "憑證只對 {{ wireguard_cluster_vm_address }} 跟 127.0.0.1 這兩個位址合法（tls-san），但 apiserver 目前沒有設 bind-address，實際還是監聽 0.0.0.0:6443——pod network（{{ k3s_pod_cidr }}）連 6443 這條路已經在這支 playbook 最前面用 ufw 補好了（real bug，2026-12-14 range VM 撞到：沒這條規則每個 pod 連 apiserver 都會被 INPUT 鏈默默 DROP）；但「要不要把 6443 整個限制成只能從 wg-cluster 連（而不是現在這樣 0.0.0.0 都在聽）」是另一個更大的範圍問題，還沒處理，不是這支 playbook 這次要解決的"
           - "containerd 的 docker.io mirror 已指到 {{ harbor_registry }}（Harbor pull-through cache），登入帳密已接上（mirror-puller，向 OpenBao 的 secret/harbor/mirror-puller 現場要的）——containerd 透過 mirror 拉圖會真的帶認證，不會因為 proxy-cache project 是私有的而靜默 fallback 直連上游"
           - "network 層（Cilium + node-local-dns）已經由這支 playbook 自己裝好，不需要再手動跑任何東西"

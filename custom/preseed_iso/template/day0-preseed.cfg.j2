@@ -430,6 +430,7 @@ d-i preseed/late_command string \
   echo 'ExecStart=+/usr/bin/pipx install --global ansible-navigator' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/mv ${CACHE_DIRECTORY}/helm /usr/local/bin/helm' >> /target/etc/systemd/system/software-install.service; \
   echo 'ExecStart=+/usr/bin/mv ${CACHE_DIRECTORY}/helmfile /usr/local/bin/helmfile' >> /target/etc/systemd/system/software-install.service; \
+  echo 'ExecStart=+/usr/bin/mv ${CACHE_DIRECTORY}/cilium /usr/local/bin/cilium' >> /target/etc/systemd/system/software-install.service; \
 ### helm-diff 現在跟其他工具一樣是「rootless 階段下載＋驗 checksum 進
 ### staging、這裡 root 階段 mv 進系統路徑」——原本這行是 `helm plugin
 ### install <GitHub 網址>`，實機撞到 "Error: git is not installed"（helm

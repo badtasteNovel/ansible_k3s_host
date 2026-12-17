@@ -165,4 +165,24 @@ if [ ! -d /usr/local/share/helm/plugins/diff ]; then
   rm -f "$helm_diff_tarball"
 fi
 
-echo "software-install.sh（rootless 階段）完成：task/gum/yq/rc/helm/helmfile/helm-diff 已驗證、解壓到 $STAGE_DIR，等 unit 裡後續的 root 階段 mv/dpkg 進系統路徑"
+# cilium-cli（官方 CLI，用來對 k3s 上的 Cilium CNI 跑 `cilium status`
+# 診斷）——版本跟這個專案其他工具一樣寫死釘住（v0.20.3，撰寫這段時查
+# cilium-cli release 的 stable.txt 當下的最新穩定版，實際下載驗證過），
+# 不像使用者原本給的指令那樣在安裝當下動態抓 stable.txt：道理跟
+# task/gum/yq 一樣，可重現、不會因為上游發新版而悄悄改變行為。官方 tgz
+# 解開後頂層就是單一執行檔 cilium（跟 task/helmfile 同一種模式，不用先
+# 進子目錄），checksum 對照官方 release 自己發布的
+# cilium-linux-amd64.tar.gz.sha256sum。這支腳本只認 amd64（這個專案目前
+# 沒有在任何 arm64 環境建過這台 VM，使用者原本的指令裡那段 uname -m
+# 判斷架構的邏輯沒有實際用途，所以不跟著搬過來）。
+if ! command -v cilium >/dev/null 2>&1; then
+  echo "==> 裝 cilium-cli（v0.20.3）..."
+  cilium_tarball="$STAGE_DIR/cilium-linux-amd64.tar.gz"
+  curl -fsSL --retry 10 --retry-delay 3 --retry-all-errors -o "$cilium_tarball" \
+    https://github.com/cilium/cilium-cli/releases/download/v0.20.3/cilium-linux-amd64.tar.gz
+  echo "b987ad0d195310d3fc96553aa7bcd41d1e97b64713ecdfee3eb48dd27e1ec7d7  $cilium_tarball" | sha256sum -c -
+  tar -xzf "$cilium_tarball" -C "$STAGE_DIR" cilium
+  rm -f "$cilium_tarball"
+fi
+
+echo "software-install.sh（rootless 階段）完成：task/gum/yq/rc/helm/helmfile/helm-diff/cilium-cli 已驗證、解壓到 $STAGE_DIR，等 unit 裡後續的 root 階段 mv/dpkg 進系統路徑"

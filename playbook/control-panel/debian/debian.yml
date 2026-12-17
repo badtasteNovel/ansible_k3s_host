@@ -139,7 +139,9 @@
     stage2_packer_template: "{{ playbook_dir }}/../../../custom/day1/packer/debian.pkr.hcl"
     stage2_wg_cluster_conf_path: "{{ stage2_build_dir }}/wg-cluster.conf"
     stage2_wg_basic_conf_path: "{{ stage2_build_dir }}/wg-basic.conf" # is_basic_host=false 時這個檔案會是空檔案（Packer 的 file provisioner 需要一個真的存在的來源檔案，不能整個跳過這個 provisioner），見下面對應的 task
-    stage2_static_network_path: "{{ stage2_build_dir }}/static-network.nmconnection" # deploy_environment=range 時這個檔案會是空檔案，理由跟 stage2_wg_basic_conf_path 一樣
+    stage2_static_network_path: "{{ stage2_build_dir }}/static-lan.nmconnection" # deploy_environment=range 時這個檔案會是空檔案，理由跟 stage2_wg_basic_conf_path 一樣。檔名從渲染這一刻起就是最終名字（static-lan.nmconnection，也是 nm_managed_connection_profiles 清單裡的那一個），一路到 VM 上都不再改名
+    nm_managed_connection_profiles: # /etc/NetworkManager/system-connections/ 底下「允許存在」的 connection profile 檔名白名單（資料，不是散落在 Packer 樣板裡的常數——跟 vm_extra_disks 同一個「加東西改資料就好」的慣例）。debian.pkr.hcl 的 shell provisioner 在 static 分支（deploy_environment != range）會：(1) 依這份清單逐一把 /tmp 底下推上去的同名檔案安裝進該目錄；(2) 把目錄裡不在清單上的檔案逐一印出檔名後刪掉（主要目標是 NM 在 provisioning 開機時自動生成的預設 DHCP profile，完整前因後果見 debian.pkr.hcl 那段註解）。未來加第二張網卡：渲染/推送新 profile 檔案之外，檔名也要加進這份清單，不然會被清理邏輯刪掉
+      - "static-lan.nmconnection"
     stage2_firewall_day0_path: "{{ stage2_build_dir }}/firewall-day0.sh"
     stage2_format_extra_disks_path: "{{ stage2_build_dir }}/format-extra-disks.sh"
 
@@ -417,7 +419,7 @@
 
     - name: '渲染固定 IP 的 NetworkManager connection keyfile（只有 deploy_environment != range 才有真正內容）——只落地檔案，debian.pkr.hcl 自己的 shell provisioner 不會在 provisioning 期間套用/重啟網卡，真正的固定 IP 要等這台 VM 在 ESXi 上真的開機才生效（provisioning 當下這顆磁碟走的是 Packer qemu builder 自己的網路後端，現場切網卡只會把 provisioning 自己的 SSH 連線弄斷）'
       ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../../custom/template/network/static-network.nmconnection.j2"
+        src: "{{ playbook_dir }}/../../../custom/template/network/static-lan.nmconnection.j2"
         dest: "{{ stage2_static_network_path }}"
         mode: "0600"
       when: deploy_environment != 'range'
@@ -772,6 +774,8 @@
           - "wireguard_basic_conf_path={{ stage2_wg_basic_conf_path }}"
           - "-var"
           - "static_network_conf_path={{ stage2_static_network_path }}"
+          - "-var"
+          - "nm_managed_connection_profiles={{ nm_managed_connection_profiles | to_json }}" # HCL 的 list(string) 變數吃 JSON 陣列字面值；to_json 順便處理好引號
           - "-var"
           - "firewall_day0_path={{ stage2_firewall_day0_path }}"
           - "-var"

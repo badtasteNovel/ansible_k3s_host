@@ -110,7 +110,7 @@ tasks:
         # 這跟 WireGuard 的 wg-cluster 網段是完全不同的東西：wg-cluster 是
         # overlay 網段，這裡問的是這張網卡在真實 LAN 上的身分。
         # 渲染成 NetworkManager 的 connection keyfile（見 custom/template/
-        # network/static-network.nmconnection.j2），只在 build time 落地
+        # network/static-lan.nmconnection.j2），只在 build time 落地
         # 檔案，不在 Packer provisioning 期間套用/重啟網卡——provisioning
         # 當下這顆磁碟是透過 Packer qemu builder 自己的網路後端連線，真正
         # 的固定 IP 要等這台 VM 在 ESXi 上真的開機才生效，跟 WireGuard

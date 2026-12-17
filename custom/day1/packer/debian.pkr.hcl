@@ -68,6 +68,10 @@ variable "static_network_conf_path" {
   type    = string
   default = "" # 空字串代表 deploy_environment=range（range 不問固定 IP，見 build-vm.yaml/debian.yml 自己的說明）——下面 shell provisioner 用 [ -s ... ] 判斷要不要套用；有內容時也只是落地檔案，不會在這次 provisioning 期間重啟網卡（真正的固定 IP 要等這台 VM 在 ESXi 上真的開機才生效，provisioning 當下切網卡只會把這次 SSH 連線弄斷）
 }
+variable "nm_managed_connection_profiles" {
+  type        = list(string)
+  description = "/etc/NetworkManager/system-connections/ 底下「允許存在」的 connection profile 檔名清單，來源是 debian.yml 的同名變數（資料，不是寫死在 shell provisioner 裡的常數——跟 vm_extra_disks 同一個「加東西改資料就好」的慣例）。下面 shell provisioner 用這份清單做兩件事：(1) 安裝——逐一把 /tmp 底下推上去的同名檔案（有內容的才算，range 推上來的是空檔案）搬進該目錄；(2) 清理——有任何一個真的安裝了，就把目錄裡不在清單上的檔案逐一印出檔名後刪掉（主要目標是 NM 在這次 provisioning 開機時自動生成的預設 DHCP profile，完整前因後果見該段註解）。未來加第二張網卡：多推一個 file provisioner 之外，檔名也要加進 debian.yml 那份清單，不然會被清理邏輯刪掉"
+}
 variable "firewall_day0_path" {
   type        = string
   description = "firewall-day0.sh 的最終（真正 is_basic_host/deploy_environment 值，不是 day0 image 裡那份安全預設值版本）渲染結果路徑"
@@ -205,7 +209,7 @@ build {
     # 同一個「空檔案代表不需要」模式，下面 shell provisioner 用
     # [ -s ... ] 判斷。
     source      = var.static_network_conf_path
-    destination = "/tmp/static-network.nmconnection"
+    destination = "/tmp/static-lan.nmconnection"
   }
   provisioner "file" {
     source      = var.format_extra_disks_script_path
@@ -240,8 +244,30 @@ build {
       # nmcli/systemctl reload：這次 provisioning 走的是 Packer qemu
       # builder 自己的網路後端，現場套用會把這次 SSH 連線弄斷，而且真正
       # 的固定 IP 本來就是給之後在 ESXi 上真的開機那一次用的，day0 留下的
-      # managed=true 會在那次開機時直接讀到這個 keyfile。
-      "if [ -s /tmp/static-network.nmconnection ]; then sudo mv /tmp/static-network.nmconnection /etc/NetworkManager/system-connections/static-lan.nmconnection; sudo chmod 600 /etc/NetworkManager/system-connections/static-lan.nmconnection; sudo chown root:root /etc/NetworkManager/system-connections/static-lan.nmconnection; else rm -f /tmp/static-network.nmconnection; fi",
+      # managed=true 會在那次開機時直接讀到這個 keyfile。這次 provisioning
+      # 開機本身就會讓 NetworkManager 接管當下那張網卡，因為當下還沒有
+      # 任何 connection profile，NetworkManager 會自動生成一個預設 DHCP
+      # profile（真實發生過：取名 "Wired connection 1"，而且跟裝置直接
+      # 綁定）——這個自動產生的檔案會跟著磁碟一起交付出去，真正在 ESXi
+      # 開機時反而贏過我們刻意不綁裝置的 static-lan，固定 IP 就這樣被
+      # 蓋掉。兩段處置（NetworkManager.conf(5) 的官方做法）：
+      # 1. conf.d 放 no-auto-default=*（[main] 區段、99- 前綴讓它最後
+      #    讀、覆蓋一切）——治本，從此任何網卡（包含之後 ESXi 上那張
+      #    MAC 完全不同的 vmxnet3）都不會再被自動生成預設 DHCP profile。
+      #    光刪檔不夠：NM 只會把「被刪過」記進 /var/lib/NetworkManager/
+      #    no-auto-default.state，而那是按裝置記的，救不到 ESXi 那張卡。
+      # 2. 刪掉這次開機已經生出來的那個——清單（nm_managed_connection_profiles）
+      #    以外的檔案逐一印出檔名再刪（不用 find -delete 整批靜默刪除）：
+      #    萬一以後這個目錄被加進清單沒跟上的合法 profile，至少 Packer
+      #    build log 留得下被刪檔名的證據。
+      # 安裝跟清理都由同一份清單驅動：逐一檢查 /tmp/<檔名>，有內容的才
+      # 安裝（range 推上來的是空檔案，一個都不會安裝到）、沒內容的清掉
+      # /tmp 殘檔；有任何一個真的安裝了，才做 no-auto-default + 清理。
+      # 這兩段都只能在這裡（range 一個檔案都不會安裝，所以不會進到清理）、
+      # 而且只能在 Stage 2 做——放進 day0 共用映像的話，range 跟 Stage 2
+      # provisioning 自己都是靠這個自動 DHCP profile 才連得上網的，會直接
+      # 斷網起不來。
+      "keep=' ${join(" ", var.nm_managed_connection_profiles)} '; installed=0; for n in $keep; do if [ -s \"/tmp/$n\" ]; then sudo mv \"/tmp/$n\" \"/etc/NetworkManager/system-connections/$n\"; sudo chmod 600 \"/etc/NetworkManager/system-connections/$n\"; sudo chown root:root \"/etc/NetworkManager/system-connections/$n\"; installed=1; else rm -f \"/tmp/$n\"; fi; done; if [ \"$installed\" = 1 ]; then printf '[main]\\nno-auto-default=*\\n' | sudo tee /etc/NetworkManager/conf.d/99-no-auto-default.conf >/dev/null; for f in /etc/NetworkManager/system-connections/*; do n=\"$(basename \"$f\")\"; case \"$keep\" in *\" $n \"*) ;; *) echo \"刪除清單（nm_managed_connection_profiles）以外的 NetworkManager profile：$f\"; sudo rm -f \"$f\";; esac; done; fi",
       "sudo mv /tmp/firewall-day0.sh /srv/init/firewall-day0.sh",
       "sudo chmod 700 /srv/init/firewall-day0.sh",
       "sudo mv /tmp/ansible_runner_ed25519 /srv/podman/keys/ansible_runner_ed25519", # /srv/podman/keys 這個目錄（連同權限）day0-preseed.cfg.j2 自己的 late_command 已經建好了，不需要在這裡重複 mkdir -p

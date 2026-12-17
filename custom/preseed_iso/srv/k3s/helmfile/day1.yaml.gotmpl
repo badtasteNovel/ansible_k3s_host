@@ -122,12 +122,13 @@
 # 上怎麼拉 image，pod 裡的 image-updater 自己打 Harbor 的 HTTPS API
 # 不會自動繼承那份認證，也不會繼承 VM 系統信任庫。認證重用既有的
 # `secret/harbor/mirror-puller`（跟 containerd mirror 用同一組 pull-only
-# robot，不生新憑證），CA 重用 kyverno 剛分發到每個 namespace 的
-# caddy-local-ca（sync-caddy-local-ca 這個 generate policy，2026-12-16
-# 起改由 day0/1.yml 的 kubernetes.core.k8s task 建立，見該
+# robot，不生新憑證），CA 重用 trust-manager 剛分發到每個 namespace 的
+# caddy-local-ca ConfigMap（2026-12-17 起由 day0/1.yml 的
+# `Bundle` CR 建立，取代原本的 Kyverno generate policy——理由見該
 # playbook 自己的任務）——argocd namespace 一旦被 argocd release 的
-# createNamespace 建出來，kyverno 的 generate policy 就會把
-# caddy-local-ca 複製進去，不需要這裡再另外處理 CA 的分發。
+# createNamespace 建出來，trust-manager 的 Bundle 就會把
+# caddy-local-ca 這份 ConfigMap 投射進去，不需要這裡再另外處理 CA 的
+# 分發。
 #
 # Harbor 的位置寫死 harbor.svc.internal:8443（var/global/
 # service-aliases.yaml 的固定別名，不是操作者填的 harbor_hostname）——
@@ -660,10 +661,10 @@ releases:
             value: /etc/ssl/certs/harbor-ca.crt
         volumes:
           - name: harbor-ca
-            secret:
-              # kyverno 的 generate policy clone 進 argocd namespace 的
-              # 那份，見本檔開頭的說明——不是這裡另外建的。
-              secretName: caddy-local-ca
+            configMap:
+              # trust-manager 的 Bundle 投射進 argocd namespace 的那份
+              # ConfigMap，見本檔開頭的說明——不是這裡另外建的。
+              name: caddy-local-ca
         volumeMounts:
           - name: harbor-ca
             mountPath: /etc/ssl/certs/harbor-ca.crt
@@ -694,14 +695,13 @@ releases:
 #   - pod 直連 harbor.svc.internal:8443（繞過 443→8443 的 NAT 轉址）
 #     這條路徑，跟它需要的 ufw 規則（見 day1.yml），都沒有
 #     真機測過。
-#   - kyverno generate policy 真的把 caddy-local-ca clone 進 argocd
-#     namespace 的時機，有沒有搶在 image-updater pod 嘗試掛載這個
-#     Secret 之前完成——兩者理論上有一個短暫的競跑窗口，跟這個專案
-#     既有的「ExternalSecret/ConfigMap 在 chart 資源都已經套用之後才由
-#     playbook 的 task 建立，靠 kubelet 重試自癒」同一個已接受的風險
-#     等級（2026-12-16 起這些資源已經不是 Helmfile hook，是
-#     day1.yml 緊接在 helmfile apply 之後的 task，排序只會
-#     更早、不會更晚）。
+#   - trust-manager 的 Bundle（2026-12-17 起取代 kyverno generate
+#     policy，見 day0/1.yml 自己的任務）真的把 caddy-local-ca 投射進
+#     argocd namespace 的時機，有沒有搶在 image-updater pod 嘗試掛載
+#     這個 ConfigMap 之前完成——兩者理論上有一個短暫的競跑窗口，跟這個
+#     專案既有的「ExternalSecret/ConfigMap 在 chart 資源都已經套用之後
+#     才由 playbook 的 task 建立，靠 kubelet 重試自癒」同一個已接受的
+#     風險等級。
 #   - perses-operator 0.5.0 沿用原本 monitor.yaml 釘住的版本；
 #     kube-prometheus-stack 2026-12-16 從原本沿用的 88.5.3 升級到
 #     96.2.2（上游目前最新穩定版，見上面 release 自己的完整說明）——

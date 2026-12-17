@@ -79,18 +79,23 @@ releases:
       - admissionController:
           replicas: 1
           crdWatcher: true
-        # 2026-12-16 使用者定案：reports/cleanup 兩個 controller 整個關掉
-        # ——kyverno 完整版是 4 個 controller，這顆 cluster 對 kyverno 的
-        # 唯一消費者是 day0/1.yml 建的 sync-caddy-local-ca
-        # （generate policy，2026-12-16 起從這個 release 自己的 hook
-        # 搬過去，見下面該 release 自己的說明），只需要 admissionController
-        # （chart 核心、所有 policy
-        # 的 webhook 入口）+ backgroundController（generate/
-        # mutate-existing 類 policy 的執行者，generateExisting 回填也靠
-        # 它）。reportsController 服務的是 Audit 模式的違規報表
-        # （PolicyReport/ClusterPolicyReport），cleanupController 服務的
-        # 是 CleanupPolicy 定時刪資源——兩者這裡都沒有任何消費者；連參考
-        # 專案 lg-laravel 那三條 SA ValidatingPolicy（deny-agent-
+        # 2026-12-16 使用者定案（2026-12-17 補充）：reports/cleanup 兩個
+        # controller 整個關掉——kyverno 完整版是 4 個 controller。這顆
+        # cluster 對 kyverno 原本的唯一消費者是 sync-caddy-local-ca 這個
+        # generate policy，**2026-12-17 已經整個移除**（改用 trust-manager
+        # 的 Bundle 做同一件事，理由見下面 cert-manager release 前面那段
+        # 完整說明——Kyverno 自己驗證這種變數 namespace 的 generate policy
+        # 時的 RBAC 預檢，逼得 admission-controller 要拿到全叢集 Secret
+        # 的完整 CRUD 權限，風險偏高）。現在 kyverno 剩下的消費者只有下面
+        # 兩個 ValidatingPolicy，都是 admission 時期 Deny、
+        # `background.enabled: false`——**沒有任何 release/policy 還在用
+        # generate 或 mutate-existing**，backgroundController 理論上也可以
+        # 關掉了，但這次沒有一併動它（沒有被要求、也還沒有盤點清楚
+        # backgroundController 是不是真的完全沒有其他隱性消費者），留著
+        # 當作下次盤點的項目。reportsController 服務的是 Audit 模式的
+        # 違規報表（PolicyReport/ClusterPolicyReport），cleanupController
+        # 服務的是 CleanupPolicy 定時刪資源——兩者這裡都沒有任何消費者；
+        # 連參考專案 lg-laravel 那三條 SA ValidatingPolicy（deny-agent-
         # external-secrets 等）也全是 validationActions: [Deny] +
         # background.enabled: false 的 admission 時擋下模式，就算未來
         # 搬過來也不需要這兩個 controller。真機實測這兩個 Deployment
@@ -119,26 +124,10 @@ releases:
     # 這個版本——跟參考專案釘的是同一個版本——的 kubectl apply 寫法，
     # 不是舊的 kyverno.io/v1 ClusterPolicy；兩者差異、為什麼舊格式在
     # 這個版本被棄用，見參考專案 deploy/k8s/policies/ 底下三個檔案自己
-    # 的說明），跟 sync-caddy-local-ca 一樣由 day0/1.yml 的
-    # kubernetes.core.k8s task 建立，不在這份 Helmfile 檔案裡，見該
-    # playbook 自己的任務。
-    #
-    # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
-    # hook（用 kubectl apply 建 sync-caddy-local-ca 這個 ClusterPolicy，
-    # 全域分發 caddy-proxy 的本地 CA）——helmfile hook 裡塞 kubectl 指令
-    # 這件事，在這個專案已經有 day0/1.yml 這支 playbook 的
-    # 前提下，是相對不理想的實作（跟 CLAUDE.md「k8s 操作走
-    # kubernetes.core，不要 kubectl+shell」同一個原則；而且原本為了讓
-    # Kyverno 自己那段取得「觸發這個 policy 的 Namespace 物件名稱」的
-    # JMESPath 變數語法活過 Helmfile 的 Go template pass，還得發明一個
-    # raw string literal 的跳脫技巧，徒增複雜度——這段說明文字同樣故意
-    # 不把那段語法寫成字面雙大括號，理由跟它本身一樣：這份檔案是
-    # Helmfile 的 Go template 輸入，連註解都會被提前求值）。這個
-    # ClusterPolicy 現在改由
-    # day0/1.yml 的 wave: rest helmfile apply 之後接一個
-    # kubernetes.core.k8s task 建立，JMESPath 語法改用 Ansible 原生的
-    # `!unsafe` YAML tag 標記，不再需要那個土炮跳脫法，完整說明見該
-    # playbook 自己的任務。
+    # 的說明），由 day0/1.yml 的 kubernetes.core.k8s task 建立，不在這份
+    # Helmfile 檔案裡，見該 playbook 自己的任務。這是 kyverno 在這個
+    # 叢集上剩下的唯一兩個消費者（2026-12-17 起，sync-caddy-local-ca
+    # 移除之後）。
 
   - name: cnpg
     namespace: cnpg-system
@@ -213,13 +202,58 @@ releases:
   # 說明）。所以這裡刻意**不**建任何叢集層級的 root CA/
   # ClusterIssuer——2026-12-14 稍早曾建過一棵三層 PKI（root → intermediate
   # → leaf），同一天盤點後發現零消費者（上述 webhook 消費者全部自建
-  # selfSigned Issuer，不吃叢集層級的樹）就拆掉了。trust-manager 也在同
-  # 一次盤點中整個移除：它唯一的用途是把 caddy 的 ca.crt 發布成 ConfigMap，
-  # 現在只有 external-secrets/argo-workflow 兩個消費者，手動建 Secret 就夠
-  # （「跨邊界的值一律手動接」慣例）；day-2 真的有一堆 app pod 要信任
-  # caddy CA 時再把 trust-manager + Bundle 加回來——參考
-  # /var/projects/lg-laravel 的 local-ca-bundle 消費者名單（php-fpm、
-  # argo-ci workflow pods、argocd-image-updater…）就是那個未來的樣子。
+  # selfSigned Issuer，不吃叢集層級的樹）就拆掉了。
+  #
+  # **trust-manager 2026-12-17 重新裝回來**，取代原本 day0/1.yml 用
+  # Kyverno `generate` policy（sync-caddy-local-ca）土法煉鋼做的「把
+  # caddy 的 CA clone 到每個 namespace」。原因：那個 generate policy 的
+  # `generate.namespace` 是變數，Kyverno 自己驗證 policy 物件時的 RBAC
+  # 預檢求不出變數值，只能照字面字串去查權限，逼得 `kyverno-admission-
+  # controller` 這個 SA 要拿到對**整個叢集、所有 namespace 的 Secret**
+  # 的 get/list/watch/create/update/patch/delete（連 resourceNames 都
+  # 收斂不了，真機測過，見 day0/1.yml 原本那個 task 的完整說明，現在
+  # 整個 task 已經連同 ClusterPolicy 一起拿掉）——blast radius 疊加在
+  # Kyverno 這個本來就已經攔截全叢集 admission request 的元件上，風險
+  # 偏高。trust-manager 是專門做「跨 namespace 分發信任素材」這件事的
+  # 工具（同樣是 jetstack 的子專案），職責分離：它自己的 controller 一樣
+  # 需要跨 namespace 寫入權限（Kubernetes 沒有 cluster-scoped 的
+  # Secret/ConfigMap，這點改不掉），但只限 ConfigMap（公開 CA 本來就不是
+  # 機密，用 ConfigMap 語意上也更正確），而且讀來源的範圍收斂到
+  # `app.trust.namespace` 這一個 namespace，不會像 Kyverno 那樣連帶拿到
+  # 「能攔截/改寫任何其他資源」的能力。
+  #
+  # app.trust.namespace 設成 `external-secrets`（不是舊版設的
+  # `cert-manager`）——來源 Secret `caddy-local-ca` 本來就建在
+  # external-secrets namespace（day0/1.yml 那個既有 task，ESO 的
+  # ClusterSecretStore 也讀同一份），沒有理由為了 trust-manager 再複製
+  # 一份到別的 namespace。真正建立 `Bundle` CR（來源指到這個 Secret、
+  # target 指定 ConfigMap、namespaceSelector 排除 kube-system/kube-
+  # public/kube-node-lease/external-secrets）的 task 在 day0/1.yml，等
+  # 這個 release 的 CRD Established 之後才建。消費者（argocd-image-
+  # updater）跟著從掛載 Secret 改掛載同名 ConfigMap，見 day1.yaml.gotmpl
+  # 該 release 自己的說明。
+  #
+  # Unverified：版本沿用拆掉前釘住的 v0.19.0，沒有重新核對是否還是
+  # 跟 cert-manager v1.20.1 相容的建議組合；`app.trust.namespace` 這個
+  # 值可不可以是 `external-secrets`（而不是慣例上通常用的
+  # `cert-manager` 自己）也沒有在真實叢集上驗過。
+  - name: trust-manager
+    namespace: cert-manager
+    chart: oci://quay.io/jetstack/charts/trust-manager
+    version: "v0.19.0"
+    labels:
+      wave: prereq
+    needs:
+      - cert-manager
+    wait: true
+    timeout: 120
+    values:
+      - app:
+          trust:
+            namespace: external-secrets
+        crds:
+          enabled: true
+
   - name: cert-manager
     namespace: cert-manager
     createNamespace: true

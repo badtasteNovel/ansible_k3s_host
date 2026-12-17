@@ -64,6 +64,10 @@ variable "wireguard_basic_conf_path" {
   type    = string
   default = "" # 空字串代表這台 VM 不是 is_basic_host，下面 shell provisioner 用這個判斷要不要處理
 }
+variable "static_network_conf_path" {
+  type    = string
+  default = "" # 空字串代表 deploy_environment=range（range 不問固定 IP，見 build-vm.yaml/debian.yml 自己的說明）——下面 shell provisioner 用 [ -s ... ] 判斷要不要套用；有內容時也只是落地檔案，不會在這次 provisioning 期間重啟網卡（真正的固定 IP 要等這台 VM 在 ESXi 上真的開機才生效，provisioning 當下切網卡只會把這次 SSH 連線弄斷）
+}
 variable "firewall_day0_path" {
   type        = string
   description = "firewall-day0.sh 的最終（真正 is_basic_host/deploy_environment 值，不是 day0 image 裡那份安全預設值版本）渲染結果路徑"
@@ -197,6 +201,13 @@ build {
     destination = "/tmp/wg-basic.conf"
   }
   provisioner "file" {
+    # 固定 IP 的 NetworkManager connection keyfile——跟上面 wg-basic.conf
+    # 同一個「空檔案代表不需要」模式，下面 shell provisioner 用
+    # [ -s ... ] 判斷。
+    source      = var.static_network_conf_path
+    destination = "/tmp/static-network.nmconnection"
+  }
+  provisioner "file" {
     source      = var.format_extra_disks_script_path
     destination = "/tmp/format-extra-disks.sh"
   }
@@ -225,6 +236,12 @@ build {
       "sudo chown root:root /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub",
       "sudo mv /tmp/wg-cluster.conf /etc/wireguard/cluster/wg-cluster.conf", # /etc/wireguard/cluster/、/etc/wireguard/basic/ 這兩個子目錄現在是 day0-preseed.cfg.j2 建的（純靜態結構，跟 wg-cluster.service/wg-basic.service 這兩個 unit 定義一樣跟哪台 VM 無關，不該留在這裡——一開始誤放在這支 provisioner 裡，後來移回 day0 歸隊，見那份檔案自己的說明）
       "sudo chmod 600 /etc/wireguard/cluster/wg-cluster.conf",
+      # deploy_environment != range 時才有真正內容——只落地檔案，不
+      # nmcli/systemctl reload：這次 provisioning 走的是 Packer qemu
+      # builder 自己的網路後端，現場套用會把這次 SSH 連線弄斷，而且真正
+      # 的固定 IP 本來就是給之後在 ESXi 上真的開機那一次用的，day0 留下的
+      # managed=true 會在那次開機時直接讀到這個 keyfile。
+      "if [ -s /tmp/static-network.nmconnection ]; then sudo mv /tmp/static-network.nmconnection /etc/NetworkManager/system-connections/static-ens3.nmconnection; sudo chmod 600 /etc/NetworkManager/system-connections/static-ens3.nmconnection; sudo chown root:root /etc/NetworkManager/system-connections/static-ens3.nmconnection; else rm -f /tmp/static-network.nmconnection; fi",
       "sudo mv /tmp/firewall-day0.sh /srv/init/firewall-day0.sh",
       "sudo chmod 700 /srv/init/firewall-day0.sh",
       "sudo mv /tmp/ansible_runner_ed25519 /srv/podman/keys/ansible_runner_ed25519", # /srv/podman/keys 這個目錄（連同權限）day0-preseed.cfg.j2 自己的 late_command 已經建好了，不需要在這裡重複 mkdir -p

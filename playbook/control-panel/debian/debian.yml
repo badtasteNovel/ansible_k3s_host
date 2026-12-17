@@ -139,6 +139,7 @@
     stage2_packer_template: "{{ playbook_dir }}/../../../custom/day1/packer/debian.pkr.hcl"
     stage2_wg_cluster_conf_path: "{{ stage2_build_dir }}/wg-cluster.conf"
     stage2_wg_basic_conf_path: "{{ stage2_build_dir }}/wg-basic.conf" # is_basic_host=false 時這個檔案會是空檔案（Packer 的 file provisioner 需要一個真的存在的來源檔案，不能整個跳過這個 provisioner），見下面對應的 task
+    stage2_static_network_path: "{{ stage2_build_dir }}/static-network.nmconnection" # deploy_environment=range 時這個檔案會是空檔案，理由跟 stage2_wg_basic_conf_path 一樣
     stage2_firewall_day0_path: "{{ stage2_build_dir }}/firewall-day0.sh"
     stage2_format_extra_disks_path: "{{ stage2_build_dir }}/format-extra-disks.sh"
 
@@ -215,6 +216,22 @@
           use_nas=true 時，custom/.env 要先填好 NAS_HOST/NAS_USERNAME/
           NAS_PASSWORD，且表單問的 nas_path 要以 / 結尾
       when: use_nas | bool
+
+    - name: '確認 deploy_environment != range 時，固定 IP 的三個欄位都有值、格式正確——這台 VM 掛在真實 LAN 上，不能再用 DHCP；build-vm.yaml 用 gum input 現場問（不是 vm-form 的 huh 表單，理由見該檔案自己的說明），沒有 huh 的 Validate 機制，這裡是唯一真正擋格式的地方，照抄上面 wg-cluster 網段 assert 同一個「不透過表單、直接 ansible-playbook 也要守底線」的理由'
+      ansible.builtin.assert:
+        that:
+          - static_ip_cidr is defined
+          - static_ip_cidr is match('^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$')
+          - static_gateway is defined
+          - static_gateway is match('^([0-9]{1,3}\.){3}[0-9]{1,3}$')
+          - static_dns is defined
+          - static_dns | length > 0
+        fail_msg: >-
+          stage/production 必須透過 --extra-vars 傳入 static_ip_cidr（CIDR，
+          例如 192.168.1.50/24）、static_gateway（單純 IPv4）、static_dns
+          （至少一個 IPv4，可逗號分隔多個）——正常透過 task build:debian 跑
+          就不用自己管這個
+      when: deploy_environment != 'range'
 
     - name: 'use_nas=true 時，build time 先用 rclone 真的連一次 NAS，驗證 nas_path 的 share 名稱／連線資訊是對的'
       when: use_nas | bool
@@ -397,6 +414,20 @@
         content: ""
         mode: "0600"
       when: not (is_basic_host | bool)
+
+    - name: '渲染固定 IP 的 NetworkManager connection keyfile（只有 deploy_environment != range 才有真正內容）——只落地檔案，debian.pkr.hcl 自己的 shell provisioner 不會在 provisioning 期間套用/重啟網卡，真正的固定 IP 要等這台 VM 在 ESXi 上真的開機才生效（provisioning 當下這顆磁碟走的是 Packer qemu builder 自己的網路後端，現場切網卡只會把 provisioning 自己的 SSH 連線弄斷）'
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../../custom/template/network/static-network.nmconnection.j2"
+        dest: "{{ stage2_static_network_path }}"
+        mode: "0600"
+      when: deploy_environment != 'range'
+
+    - name: 'deploy_environment=range 時，放一個空檔案在同一個路徑——理由跟上面 wg-basic.conf 一樣，Packer file provisioner 需要一個真的存在的來源檔案'
+      ansible.builtin.copy:
+        dest: "{{ stage2_static_network_path }}"
+        content: ""
+        mode: "0600"
+      when: deploy_environment == 'range'
 
     - name: '渲染 firewall-day0.sh（這次是真正的 is_basic_host/deploy_environment 值，取代 day0 image 裡那份安全預設值版本）'
       ansible.builtin.template:
@@ -739,6 +770,8 @@
           - "wireguard_cluster_conf_path={{ stage2_wg_cluster_conf_path }}"
           - "-var"
           - "wireguard_basic_conf_path={{ stage2_wg_basic_conf_path }}"
+          - "-var"
+          - "static_network_conf_path={{ stage2_static_network_path }}"
           - "-var"
           - "firewall_day0_path={{ stage2_firewall_day0_path }}"
           - "-var"

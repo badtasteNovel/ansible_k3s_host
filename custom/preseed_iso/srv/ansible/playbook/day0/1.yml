@@ -127,6 +127,32 @@
       tags: [prereq]
       changed_when: false
 
+    # 2026-12-17 新增——trust-manager 這個 release 也在 wave: prereq
+    # 裡（basic.yaml.gotmpl 該 release 自己的說明），同一個理由：helm
+    # --wait 只保證它自己的 Deployment 健康，不保證 Bundle 這個 CRD
+    # 已經能被*下面這支 playbook 自己*的 kubernetes.core.k8s task 解析
+    # ——跟上面 cert-manager 那個等待是同一個 race class，只是這次等的
+    # 不是另一個 Helm release 的 render 階段，是這支 playbook 自己接下來
+    # 要建的 Bundle CR。
+    - name: '等待 trust-manager 的 Bundle CRD 進入 Established'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        name: bundles.trust.cert-manager.io
+      register: k3s_basic_trust_manager_crd
+      until: >-
+        k3s_basic_trust_manager_crd.resources[0].status.conditions
+        | selectattr('type', 'equalto', 'Established')
+        | selectattr('status', 'equalto', 'True')
+        | list | length > 0
+      retries: 12
+      delay: 5
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [prereq]
+      changed_when: false
+
     # ────────────────────────── eso 要用的兩個 Secret：自動建立 ──────────────────────────
     #
     # 2026-12-15 使用者要求：盡量不要有手動的部分。原本的設計是操作者
@@ -238,6 +264,73 @@
       become: true
       tags: [rest]
 
+    # ────────────────────────── caddy CA 全域分發：trust-manager Bundle ──────────────────────────
+    #
+    # 2026-12-17 取代原本用 Kyverno generate policy（sync-caddy-local-ca）
+    # 做的「把 caddy 的 CA clone 到每個 namespace」機制——那個做法逼得
+    # kyverno-admission-controller 要拿到全叢集所有 namespace 的 Secret
+    # 完整 CRUD 權限（真機實測連 resourceNames 都收斂不了：Kyverno 自己
+    # 驗證 policy 物件的 RBAC 預檢查詢完全不帶物件名稱，resourceNames
+    # 限定的規則天生比對不上，只能整個開放），風險疊加在 Kyverno 這個
+    # 本來就已經攔截全叢集 admission request 的元件上。改用 trust-manager
+    # 的 `Bundle` CR：職責分離（trust-manager 是專門做這件事的工具，不是
+    # 順便借用一個權限更大的元件）、target 是 ConfigMap 不是 Secret（公開
+    # CA 本來就不是機密，語意更正確）、讀來源的範圍收斂到
+    # basic.yaml.gotmpl 該 release 設的 app.trust.namespace（external-
+    # secrets，caddy-local-ca 這個來源 Secret 本來就建在那裡）——完整的
+    # 取捨說明見 basic.yaml.gotmpl 裡 trust-manager release 自己的註解。
+    #
+    # 排在這裡（caddy-local-ca Secret 已建好、wave: prereq 的 trust-
+    # manager 也已經裝完並等過 CRD Established，見上面兩個 task）而不是
+    # 等 wave: rest 跑完之後——跟 kyverno/eso 那些 CR 不同，這個 Bundle
+    # 不依賴 wave: rest 裡的任何 release，沒有理由晚建。
+    #
+    # Bundle 這個 CR 本身是 cluster-scoped（不是 namespace-scoped），
+    # 所以不需要、也不應該帶 delegate_to 以外的 namespace 參數；
+    # namespaceSelector 用 Kubernetes 從 1.21 起每個 namespace 都內建的
+    # `kubernetes.io/metadata.name` label 排除 kube-system/kube-public/
+    # kube-node-lease/external-secrets，跟原本 Kyverno policy 的
+    # exclude 清單一樣，不需要額外幫 namespace 打自訂 label。
+    #
+    # 消費者（argocd-image-updater）原本掛載的是 Kyverno clone 出來的
+    # Secret，現在跟著改掛載 trust-manager 投射出來的同名 ConfigMap，見
+    # day1.yaml.gotmpl 該 release 自己的說明。
+    #
+    # Unverified：trust-manager v0.19.0 這個版本的 Bundle CRD 欄位名稱
+    # （spec.sources[].secret.name/key、spec.target.configMap.key、
+    # spec.target.namespaceSelector）是照官方文件推出來的，沒有在這個
+    # 專案的真實叢集上實際 apply 過；ConfigMap target 預設 key 名稱是不是
+    # 真的可以跟來源 Secret 的 key（ca.crt）設成一樣也沒驗過。
+    - name: '建立 trust-manager Bundle：全域分發 caddy-proxy 的本地 CA（來源 external-secrets/caddy-local-ca，target 是每個 namespace 一份同名 ConfigMap）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: trust.cert-manager.io/v1alpha1
+          kind: Bundle
+          metadata:
+            name: caddy-local-ca
+          spec:
+            sources:
+              - secret:
+                  name: caddy-local-ca
+                  key: ca.crt
+            target:
+              configMap:
+                key: ca.crt
+              namespaceSelector:
+                matchExpressions:
+                  - key: kubernetes.io/metadata.name
+                    operator: NotIn
+                    values:
+                      - kube-system
+                      - kube-public
+                      - kube-node-lease
+                      - external-secrets
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [prereq]
+
     # ────────────────────────── wave: rest（其餘 release） ──────────────────────────
     #
     # 這時 cnpg/cert-manager 已經在前面的 task 真正裝完（含 CRD
@@ -258,82 +351,6 @@
       delegate_to: ansible_runner_host
       become: true
       changed_when: true
-
-    # ────────────────────────── kyverno/eso 建的 CR：自動建立 ──────────────────────────
-    #
-    # 2026-12-16 使用者定案：這兩個資源原本各自是 kyverno/external-secrets
-    # release 自己的 postsync hook（kubectl apply 塞一段 YAML 字串）——
-    # helmfile hook 裡寫 kubectl+shell，在這個專案已經有 playbook 的
-    # 前提下是相對不理想的實作，跟 CLAUDE.md「k8s 操作走
-    # kubernetes.core，不要自己手寫」同一個原則，見 basic.yaml.gotmpl
-    # 裡 kyverno/external-secrets 兩個 release 自己的說明。這兩個 task
-    # 要排在上面 wave: rest 這次 apply 之後——kyverno 的 ClusterPolicy
-    # 需要 kyverno 自己的 CRD 已經存在，eso 的 ClusterSecretStore 需要
-    # external-secrets 自己的 CRD 已經存在，兩者都是上面這次 apply
-    # 才會裝好的。
-    - name: '建立 Kyverno ClusterPolicy：全域分發 caddy-proxy 的本地 CA（sync-caddy-local-ca，generate policy，把 external-secrets namespace 那份既有的 caddy-local-ca Secret clone 到其他所有 namespace，給任何 namespace 的 pod 信任 caddy 終止的 TLS，例如 day1.yaml.gotmpl 的 argocd-image-updater 要查 Harbor 的 registry API；2026-12-15 使用者定案：不要走 OpenBao/ESO，那條路是給真正的機密用的，公開 CA 不是機密）'
-      kubernetes.core.k8s:
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        state: present
-        definition:
-          apiVersion: kyverno.io/v1
-          kind: ClusterPolicy
-          metadata:
-            name: sync-caddy-local-ca
-          spec:
-            # generateExisting: true——day0/install.yml 在這份檔案之前就
-            # 已經先建好 cnpg-system/cert-manager/reloader/
-            # external-secrets/monitor/dapr-system 這些 namespace（見該
-            # 檔案「先建好...會用到的 namespace」那個 task），這個
-            # policy 要能追溯套用到這些*已經存在*的 namespace，不是只
-            # 處理 policy 生效之後才新建的。Unverified：這個欄位名稱/
-            # 行為是照 kyverno 官方文件推出來的，沒有在這個專案的真實
-            # 叢集上測過 clone 真的會落地到既有 namespace。
-            generateExisting: true
-            rules:
-              - name: clone-caddy-local-ca
-                match:
-                  any:
-                    - resources:
-                        kinds:
-                          - Namespace
-                # exclude 掉 kube-system/kube-public/kube-node-lease
-                # （k8s 保留的系統 namespace，沒有任何工作負載，複製
-                # 過去純粹是垃圾）跟 external-secrets 自己（來源就在
-                # 那裡，不需要、也不應該複製給自己）。
-                exclude:
-                  any:
-                    - resources:
-                        namespaces:
-                          - kube-system
-                          - kube-public
-                          - kube-node-lease
-                          - external-secrets
-                generate:
-                  apiVersion: v1
-                  kind: Secret
-                  name: caddy-local-ca
-                  # Kyverno 自己的 JMESPath 變數語法（取觸發這個 policy
-                  # 的那個 Namespace 物件自己的名稱），不是 Ansible 的
-                  # Jinja2——用 Jinja2 原生的 {% raw %}...{% endraw %}
-                  # 區塊包住，模板引擎遇到 raw 區塊整段原封不動輸出，不會
-                  # 嘗試求值裡面的 {{ }}，原封不動留給 Kyverno 之後自己
-                  # 求值。跟 basic.yaml.gotmpl 原本為了同一件事發明的 Go
-                  # template raw string 跳脫技巧是同一個目的，但這是
-                  # Jinja2 語言本身的功能，不需要自己發明跳脫法（這裡原本
-                  # 用 Ansible 的 !unsafe YAML tag 做同一件事，改掉的原因
-                  # 單純是 !unsafe 這個名字容易讓人誤會成「關掉某種安全
-                  # 檢查」——它確實是關掉 Jinja2 求值沒錯，但關掉的對象是
-                  # 我們自己手寫的字面字串，不是外部輸入，本來就沒有風險；
-                  # raw 區塊效果完全一樣，只是不需要背這個嚇人的名字）。
-                  namespace: "{% raw %}{{ request.object.metadata.name }}{% endraw %}"
-                  synchronize: true
-                  clone:
-                    namespace: external-secrets
-                    name: caddy-local-ca
-      delegate_to: ansible_runner_host
-      become: true
-      tags: [rest]
 
     # ────────────── kyverno 的多租戶 ValidatingPolicy：提前備好，暫無消費者 ──────────────
     #

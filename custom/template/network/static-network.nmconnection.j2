@@ -1,0 +1,14 @@
+[connection]
+id=static-ens3
+type=ethernet
+interface-name=ens3
+autoconnect=true
+
+[ipv4]
+method=manual
+address1={{ static_ip_cidr }},{{ static_gateway }}
+dns={{ static_dns | replace(',', ';') }};
+may-fail=false
+
+[ipv6]
+method=disabled

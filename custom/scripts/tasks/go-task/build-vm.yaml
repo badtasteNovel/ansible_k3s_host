@@ -103,6 +103,47 @@ tasks:
           exit 1
         fi
 
+        # 固定 IP——這支 task 永遠是 stage/production（上面 gum choose 只給
+        # 這兩個選項；range 走另一條完全獨立的路徑，見 range.yaml，根本不會
+        # 跑到這支 task，更不會問這幾題），兩者都是真的掛在 ESXi LAN 上的
+        # 網卡，day0 留下的 DHCP 行為會讓位址隨時間漂移——這裡現場問必填。
+        # 這跟 WireGuard 的 wg-cluster 網段是完全不同的東西：wg-cluster 是
+        # overlay 網段，這裡問的是這張網卡在真實 LAN 上的身分。
+        # 渲染成 NetworkManager 的 connection keyfile（見 custom/template/
+        # network/static-network.nmconnection.j2），只在 build time 落地
+        # 檔案，不在 Packer provisioning 期間套用/重啟網卡——provisioning
+        # 當下這顆磁碟是透過 Packer qemu builder 自己的網路後端連線，真正
+        # 的固定 IP 要等這台 VM 在 ESXi 上真的開機才生效，跟 WireGuard
+        # confs／firewall-day1 同一個「build time 寫好、真正開機才套用」
+        # 的慣例。這裡用 gum input 問，不是走 vm-form 的 huh 表單——main.go
+        # 那支表單是 build:debian 跟 range:build 共用的同一支程式，加進去
+        # range 也會被問到，不符合「range 不問這題」的要求，所以格式驗證
+        # 用 bash 正則在這裡做一次（跟 huh 的 Validate 不一樣，問錯一次就
+        # 直接 exit 1，不會重問），debian.yml 的 assert 再守一次非表單路徑
+        # 的底線。
+        static_ip_cidr=$(gum input --header '這台 VM 在 LAN 上的固定 IP（CIDR 格式，例如 192.168.1.50/24）')
+        if ! [[ "$static_ip_cidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]]; then
+          echo "錯誤：固定 IP 格式不對，要是 CIDR（例如 192.168.1.50/24）" >&2
+          exit 1
+        fi
+        static_gateway=$(gum input --header '這台 VM 的預設閘道（gateway）IP')
+        if ! [[ "$static_gateway" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+          echo "錯誤：gateway 格式不對，要是單純 IPv4（例如 192.168.1.1）" >&2
+          exit 1
+        fi
+        static_dns=$(gum input --header 'DNS 伺服器（逗號分隔可填多個，例如 192.168.1.1,1.1.1.1）——固定 IP 之後不會再有 DHCP 派發的 DNS，必填')
+        IFS=',' read -ra static_dns_parts <<<"$static_dns"
+        if [ "${#static_dns_parts[@]}" -eq 0 ]; then
+          echo "錯誤：DNS 不能是空的" >&2
+          exit 1
+        fi
+        for dns_part in "${static_dns_parts[@]}"; do
+          if ! [[ "$dns_part" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+            echo "錯誤：DNS 裡的 ${dns_part} 不是合法的 IPv4" >&2
+            exit 1
+          fi
+        done
+
         # 上傳到 datastore 那幾步（scp ISO、scp .vmx、vmkfstools 建磁碟）全部
         # 都是無條件覆蓋，所以上傳之前要先確認遠端資料夾是否已經存在過，避免
         # 在使用者沒注意到的情況下，直接把已經在用的 VM 檔案蓋掉。這裡只用
@@ -136,7 +177,10 @@ tasks:
           --extra-vars "is_basic_host=${is_basic_host}" \
           --extra-vars "deploy_environment=${deploy_environment}" \
           --extra-vars "use_nas=${use_nas}" \
-          --extra-vars "nas_path=${nas_path}"
+          --extra-vars "nas_path=${nas_path}" \
+          --extra-vars "static_ip_cidr=${static_ip_cidr}" \
+          --extra-vars "static_gateway=${static_gateway}" \
+          --extra-vars "static_dns=${static_dns}"
 
         echo "" >&2
         echo "這份磁碟已經在建置期間裝好 day-0+day-1 全部內容（含 Harbor offline installer，如果這次選了要當 Harbor 伺服器）——VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services 就會自動偵測、接著裝 caddy-proxy。" >&2

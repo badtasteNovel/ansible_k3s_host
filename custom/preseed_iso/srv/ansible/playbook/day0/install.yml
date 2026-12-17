@@ -340,6 +340,32 @@
         - argo-events # day1 層（原 ci 層）——forgejo-admin 這個手動 Secret 要放這裡
         - dapr-system # day1 層
 
+    # ────────────────────────── firewall：pod → Hubble Relay 的 peer-service（4244） ──────────────────────────
+    #
+    # real bug（2026-12-17 debian-vm-6f3cc2d6 撞到，跟最上面 pod → 6443
+    # 完全同一個 bug class，這次換成 Cilium 自己的 hubble-relay）：
+    # hubble-relay 連 hubble-peer 這個 Service（10.43.x.x:443，
+    # internalTrafficPolicy: Local）時，Cilium 的 eBPF 把它 DNAT 成
+    # cilium-agent 自己的 hostNetwork 位址（也就是這台 VM 的 wg-cluster
+    # 位址）:4244——跟 kube-apiserver 那條一樣，封包目的地變成「主機自己
+    # 的位址」，會走一般核心的 netfilter INPUT 鏈，不是純靠 BPF 就會通。
+    # 這台 VM 的 ufw 白名單原本沒有任何一條規則放行過 pod CIDR 連 4244，
+    # 結果 hubble-relay 每次都卡在 `dial tcp ...:443: i/o timeout`、
+    # CrashLoopBackOff，不會自己好（`ss -tlnp` 確認 cilium-agent 早就在
+    # 監聽 `*:4244`，問題從頭到尾都在 ufw 這一層，不是服務沒啟動）。
+    #
+    # 放在裝完 k3s（apiserver 就緒）之後、network 層 helmfile apply（會把
+    # hubble-relay 裝起來）之前——跟 6443 那條規則同一個理由，孤兒窗口愈
+    # 短愈好。pod CIDR 直接複用上面已經讀過的 k3s_pod_cidr fact，不重複
+    # 讀一次 cilium.yaml。
+    - name: '放行 pod network（{{ k3s_pod_cidr }}）連這台 VM 自己的 hubble-peer（{{ wireguard_cluster_vm_address }}:4244）——ufw 對同一條規則本身是冪等的，重跑只會印 Skipping，不會疊加規則'
+      ansible.builtin.command: >-
+        ufw allow proto tcp from {{ k3s_pod_cidr }} to {{ wireguard_cluster_vm_address }} port 4244
+      register: k3s_hubble_firewall_rule
+      changed_when: "'Skipping' not in k3s_hubble_firewall_rule.stdout"
+      delegate_to: ansible_runner_host
+      become: true
+
     # ────────────────────────── network 層（Cilium + node-local-dns） ──────────────────────────
     #
     # 不是留給操作者之後自己想起來才跑——config.yaml 的 disable-kube-proxy/

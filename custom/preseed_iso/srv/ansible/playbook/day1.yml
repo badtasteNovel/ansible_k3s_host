@@ -166,10 +166,18 @@
     # k8s 操作慣例，不手刻 helm+shell）用預設值裝一次——helm 自己的
     # install 流程會先把 chart `crds/` 資料夾裡的 CRD 裝好，才 render
     # 其餘樣板，不像 helm-diff 那樣要求 CRD 在 render 前就已經存在，所以
-    # 這條路線不會卡住。裝完這一次只是讓 CRD 落地，用的是預設值，不是這次
-    # 真正想要的設定——下面緊接著的 helmfile apply 會用真正的 values
-    # 把這兩個 release upgrade 成最終想要的狀態，helm upgrade --install
-    # 本身就是收斂語意，不會留下這次用預設值裝出來的多餘東西。
+    # 這條路線不會卡住。裝完這一次只是讓 CRD 落地，不是這次真正想要的
+    # 設定——下面緊接著的 helmfile apply 會用真正的 values 把這兩個
+    # release upgrade 成最終想要的狀態，helm upgrade --install 本身就是
+    # 收斂語意，不會留下這次 bootstrap 裝出來的多餘東西。
+    #
+    # 2026-12-17 補充（使用者定案）：bootstrap 不再是全預設值——
+    # kube-prometheus-stack 的出廠預設會先生出一個綁主機 9100 的
+    # node-exporter（跟 podman 監控層撞埠、CrashLoopBackOff 到真值升級
+    # 才自癒），而且 prometheus/alertmanager/grafana 這些重元件用預設值
+    # 先建、被 wait: true 等到 ready、再被真值整批重設，白白拉長部署
+    # 時間。該 item 現在帶 bootstrap_values 把這些全部關掉（CRD 落地
+    # 不受影響），完整說明見 item 自己的註解。
     #
     # 用 CRD 存不存在當判斷（不是「release 存不存在」）：之後重跑這支
     # playbook，CRD 已經留在叢集裡，這整段直接跳過，不會每次都重新拿預設值
@@ -207,10 +215,41 @@
             chart_version: "96.2.2"
             namespace: monitor
             self_crd: prometheuses.monitoring.coreos.com
+            # bootstrap 安裝不能用全空值（2026-12-17 真機撞到，使用者
+            # 定案「既然一開始就知道會撞車，就不要先部署後升級」）：
+            # 空值＝chart 出廠預設，預設的 node-exporter 子 chart 是
+            # hostNetwork 直綁主機 9100——跟 podman 監控層 node-exporter
+            # 的 pasta（127.0.0.1:9100）撞埠，CrashLoopBackOff 到下面
+            # helmfile 用真值（9102 + 只留 textfile collector，見
+            # day1.yaml.gotmpl 該段的 real bug 說明）升級才自癒。這裡
+            # 直接不讓它出生；順便把其他幾個預設開啟的重元件一起關——
+            # bootstrap 的唯一目的是 CRD 落地，而 CRD 隨 chart 本體
+            # 安裝，完全不受這些元件開關影響；prometheus/alertmanager/
+            # grafana/kube-state-metrics 用預設值先建起來、被 wait: true
+            # 逐一等到 ready、再被 helmfile 真值整批重設，純粹是拉長
+            # 部署時間（grafana 在真值裡根本是 enabled: false，先建再刪
+            # 更冤枉）。真正的部署形態一律由 helmfile 的真值決定，這份
+            # values 只負責「bootstrap 時什麼都不要多建」。
+            # Unverified：這五個 enabled 開關是 chart Chart.yaml 裡各子
+            # chart 的標準 condition 欄位，但「帶著它們做首次 bootstrap
+            # 安裝、CRD 照常落地」這個組合還沒在全新叢集上實跑過——這台
+            # stage VM 的 CRD 已存在，這個 task 之後都會直接跳過，要等
+            # 下一次全新 build 才會真的走到。
+            bootstrap_values:
+              alertmanager:
+                enabled: false
+              grafana:
+                enabled: false
+              kubeStateMetrics:
+                enabled: false
+              nodeExporter:
+                enabled: false
+              prometheus:
+                enabled: false
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '只有第一次（CRD 還不存在）才用 kubernetes.core.helm 空值裝一次，純粹讓 CRD 落地'
+    - name: '只有第一次（CRD 還不存在）才用 kubernetes.core.helm 裝一次最小 bootstrap，純粹讓 CRD 落地（kube-prometheus-stack 帶 bootstrap_values 關掉所有重元件，理由見該 item 自己的說明）'
       kubernetes.core.helm:
         name: "{{ item.item.name }}"
         chart_ref: "{{ item.item.chart_ref }}"
@@ -220,6 +259,9 @@
         create_namespace: true
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         wait: true
+        # 沒定義 bootstrap_values 的 item（dapr）維持空值＝出廠預設，
+        # 它的預設沒有撞主機任何東西，不需要特別收斂。
+        values: "{{ item.item.bootstrap_values | default({}) }}"
       loop: "{{ k3s_day1_self_crd_bootstrap_check.results }}"
       loop_control:
         label: "{{ item.item.name }}"

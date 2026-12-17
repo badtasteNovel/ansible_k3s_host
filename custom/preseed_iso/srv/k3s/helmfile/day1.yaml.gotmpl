@@ -394,10 +394,19 @@ releases:
           # 磁碟這些本來就是 podman node-exporter 的工作，不該在這裡
           # 重複收集），只用 --collector.textfile 把 textfile 這個收集器
           # 單獨點回來——這才是真正回應「不要讓它掃主機資訊」這個要求，
-          # 不是只換個埠位讓它活下來卻還在做重複的事。Unverified：
-          # --collector.disable-defaults/--collector.textfile 這兩個
-          # node_exporter 1.13.1 的旗標語法是照官方文件推出來的，沒有
-          # 在這個專案的真實叢集上跑過一次確認 pod 真的正常啟動。
+          # 不是只換個埠位讓它活下來卻還在做重複的事。
+          #
+          # 2026-12-17 稍晚真機驗證通過（原本的 Unverified 解除）：
+          # --collector.disable-defaults/--collector.textfile 這組旗標在
+          # node_exporter 1.13.1 上實際跑過，kube-prometheus-stack.v2
+          # 升級後 monitor namespace 全部 Running。同日補充：day1.yml 的
+          # CRD 落地 bootstrap 安裝原本用全空值（出廠預設），還是會先
+          # 生出一個綁 9100 的預設 node-exporter、CrashLoopBackOff 到
+          # 這裡的真值升級才自癒——bootstrap 那次現在帶
+          # nodeExporter.enabled: false（連同其他重元件一起關，見
+          # day1.yml 該 item 的 bootstrap_values 說明），撞埠視窗不再
+          # 存在；這裡的 9102 + disable-defaults 仍是真正部署形態的
+          # 唯一來源。
           service:
             port: 9102
             targetPort: 9102

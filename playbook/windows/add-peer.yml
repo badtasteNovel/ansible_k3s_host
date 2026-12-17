@@ -158,7 +158,7 @@
       changed_when: false
       no_log: true
 
-    - name: "查詢 VM 上 wg-cluster 目前的 peer 清單（找出 {{ windows_peer_address }} 這個使用者指定的位址之前有沒有被佔用——重跑 task add-peer、兩次指定同一個位址時，之前留下的舊 Windows peer 如果 VM 沒有重開機、還活著，要先移除才能換成新的一組，不然同一個位址會被兩組身分同時宣稱）"
+    - name: "Windows tunnel 正在嘗試，add-peer 之前請確認相同 CIDR 的 WireGuard tunnel 在 Windows 端已經斷開連結"
       ansible.builtin.command: >
         ssh -o UserKnownHostsFile={{ driving_known_hosts_path }}
         -o StrictHostKeyChecking=accept-new

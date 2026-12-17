@@ -241,7 +241,7 @@ build {
       # builder 自己的網路後端，現場套用會把這次 SSH 連線弄斷，而且真正
       # 的固定 IP 本來就是給之後在 ESXi 上真的開機那一次用的，day0 留下的
       # managed=true 會在那次開機時直接讀到這個 keyfile。
-      "if [ -s /tmp/static-network.nmconnection ]; then sudo mv /tmp/static-network.nmconnection /etc/NetworkManager/system-connections/static-ens3.nmconnection; sudo chmod 600 /etc/NetworkManager/system-connections/static-ens3.nmconnection; sudo chown root:root /etc/NetworkManager/system-connections/static-ens3.nmconnection; else rm -f /tmp/static-network.nmconnection; fi",
+      "if [ -s /tmp/static-network.nmconnection ]; then sudo mv /tmp/static-network.nmconnection /etc/NetworkManager/system-connections/static-lan.nmconnection; sudo chmod 600 /etc/NetworkManager/system-connections/static-lan.nmconnection; sudo chown root:root /etc/NetworkManager/system-connections/static-lan.nmconnection; else rm -f /tmp/static-network.nmconnection; fi",
       "sudo mv /tmp/firewall-day0.sh /srv/init/firewall-day0.sh",
       "sudo chmod 700 /srv/init/firewall-day0.sh",
       "sudo mv /tmp/ansible_runner_ed25519 /srv/podman/keys/ansible_runner_ed25519", # /srv/podman/keys 這個目錄（連同權限）day0-preseed.cfg.j2 自己的 late_command 已經建好了，不需要在這裡重複 mkdir -p

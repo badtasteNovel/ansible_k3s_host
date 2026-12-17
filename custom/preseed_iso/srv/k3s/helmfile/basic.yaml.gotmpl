@@ -217,8 +217,7 @@ releases:
   # 偏高。trust-manager 是專門做「跨 namespace 分發信任素材」這件事的
   # 工具（同樣是 jetstack 的子專案），職責分離：它自己的 controller 一樣
   # 需要跨 namespace 寫入權限（Kubernetes 沒有 cluster-scoped 的
-  # Secret/ConfigMap，這點改不掉），但只限 ConfigMap（公開 CA 本來就不是
-  # 機密，用 ConfigMap 語意上也更正確），而且讀來源的範圍收斂到
+  # Secret/ConfigMap，這點改不掉），而且讀來源的範圍收斂到
   # `app.trust.namespace` 這一個 namespace，不會像 Kyverno 那樣連帶拿到
   # 「能攔截/改寫任何其他資源」的能力。
   #
@@ -227,16 +226,43 @@ releases:
   # external-secrets namespace（day0/1.yml 那個既有 task，ESO 的
   # ClusterSecretStore 也讀同一份），沒有理由為了 trust-manager 再複製
   # 一份到別的 namespace。真正建立 `Bundle` CR（來源指到這個 Secret、
-  # target 指定 ConfigMap、namespaceSelector 排除 kube-system/kube-
-  # public/kube-node-lease/external-secrets）的 task 在 day0/1.yml，等
-  # 這個 release 的 CRD Established 之後才建。消費者（argocd-image-
-  # updater）跟著從掛載 Secret 改掛載同名 ConfigMap，見 day1.yaml.gotmpl
-  # 該 release 自己的說明。
+  # namespaceSelector 排除 kube-system/kube-public/kube-node-lease/
+  # external-secrets）的 task 在 day0/1.yml，等這個 release 的 CRD
+  # Established 之後才建。
+  #
+  # **target 是 Secret，不是 ConfigMap**（2026-12-17 使用者定案：每個
+  # namespace 底下要有一份真正的 Secret，不是 ConfigMap——原本選
+  # ConfigMap 是因為公開 CA 本來就不是機密、不需要走 helm chart 的
+  # secretTargets 這個額外開關，但使用者要的是 Secret 物件本身，改回去）。
+  # trust-manager 預設**不**允許 Bundle 投射成 Secret（Secret 的敏感度
+  # 假設比 ConfigMap 高，chart 刻意要求顯式開啟）：下面 values 開
+  # `secretTargets.enabled: true`，並用 `authorizedSecrets: [caddy-
+  # local-ca-bundle]`（allow-list，不是 `authorizedSecretsAll: true`
+  # 那種全開；名字是 `caddy-local-ca-bundle` 不是 `caddy-local-ca`——
+  # 真機實測發現 Bundle 的 metadata.name 不能跟它自己的 source 同名，
+  # 完整原因見 day0/1.yml 那個 task 自己的 real bug 說明，這裡的
+  # authorizedSecrets 要跟著 Bundle 改過的名字走，不是來源 Secret 的
+  # 名字）把授權範圍鎖死只能是這一個名字——這個 allow-list 檢查是 trust-manager
+  # controller 自己程式碼裡做的（寫入前先比對名字在不在清單內），不是
+  # 透過 Kubernetes 原生 RBAC 的 resourceNames 欄位去比對，所以不會撞到
+  # 前面 Kyverno 那個「RBAC 預檢查詢不帶物件名稱，resourceNames 天生
+  # 比對不上」的同一個坑——trust-manager 的 controller 本身就是發出這些
+  # API 呼叫的人，不是像 Kyverno 那樣透過另一層不帶名稱的權限自我檢查。
+  #
+  # 仍然補充一句誠實的話：即使有這個 allow-list，trust-manager 的 SA
+  # 要 reconcile（偵測既有 target 被手動改掉要不要修回去、偵測來源變動）
+  # 理論上還是需要對 Secret 這個 kind 做跨 namespace 的 list/watch——這
+  # 兩個 verb 原生 RBAC 一樣無法用物件名稱收斂，跟先前 Kyverno 那個
+  # list/watch/create 洞補不了是同一個已知、已接受的限制，只是現在疊加
+  # 在 trust-manager 這個單一用途元件上，不是 Kyverno 的 admission-
+  # controller。
   #
   # Unverified：版本沿用拆掉前釘住的 v0.19.0，沒有重新核對是否還是
   # 跟 cert-manager v1.20.1 相容的建議組合；`app.trust.namespace` 這個
   # 值可不可以是 `external-secrets`（而不是慣例上通常用的
-  # `cert-manager` 自己）也沒有在真實叢集上驗過。
+  # `cert-manager` 自己）也沒有在真實叢集上驗過；`secretTargets.enabled`/
+  # `authorizedSecrets` 這兩個 values 欄位名稱是照官方文件推出來的，沒有
+  # 實際裝過一次確認這個版本的 chart 真的支援。
   - name: trust-manager
     namespace: cert-manager
     chart: oci://quay.io/jetstack/charts/trust-manager
@@ -251,6 +277,10 @@ releases:
       - app:
           trust:
             namespace: external-secrets
+        secretTargets:
+          enabled: true
+          authorizedSecrets:
+            - caddy-local-ca-bundle
         crds:
           enabled: true
 

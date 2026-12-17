@@ -123,12 +123,16 @@
 # 不會自動繼承那份認證，也不會繼承 VM 系統信任庫。認證重用既有的
 # `secret/harbor/mirror-puller`（跟 containerd mirror 用同一組 pull-only
 # robot，不生新憑證），CA 重用 trust-manager 剛分發到每個 namespace 的
-# caddy-local-ca ConfigMap（2026-12-17 起由 day0/1.yml 的
+# caddy-local-ca-bundle Secret（2026-12-17 起由 day0/1.yml 的
 # `Bundle` CR 建立，取代原本的 Kyverno generate policy——理由見該
-# playbook 自己的任務）——argocd namespace 一旦被 argocd release 的
-# createNamespace 建出來，trust-manager 的 Bundle 就會把
-# caddy-local-ca 這份 ConfigMap 投射進去，不需要這裡再另外處理 CA 的
-# 分發。
+# playbook 自己的任務；target 是 Secret 不是 ConfigMap，所以下面這個
+# release 掛載的方式維持原本的 secret volume 寫法不變，只是名字從
+# `caddy-local-ca` 換成 `caddy-local-ca-bundle`——Bundle 自己的
+# metadata.name 不能跟它的 source 同名，真機實測撞到，完整原因見
+# day0/1.yml 那個 task 自己的 real bug 說明）——argocd namespace
+# 一旦被 argocd release 的 createNamespace 建出來，trust-manager 的
+# Bundle 就會把 caddy-local-ca-bundle 這份 Secret 投射進去，不需要這裡
+# 再另外處理 CA 的分發。
 #
 # Harbor 的位置寫死 harbor.svc.internal:8443（var/global/
 # service-aliases.yaml 的固定別名，不是操作者填的 harbor_hostname）——
@@ -661,10 +665,12 @@ releases:
             value: /etc/ssl/certs/harbor-ca.crt
         volumes:
           - name: harbor-ca
-            configMap:
+            secret:
               # trust-manager 的 Bundle 投射進 argocd namespace 的那份
-              # ConfigMap，見本檔開頭的說明——不是這裡另外建的。
-              name: caddy-local-ca
+              # Secret，見本檔開頭的說明——不是這裡另外建的。名字是
+              # caddy-local-ca-bundle，不是 caddy-local-ca（來源 Secret
+              # 的名字）。
+              secretName: caddy-local-ca-bundle
         volumeMounts:
           - name: harbor-ca
             mountPath: /etc/ssl/certs/harbor-ca.crt
@@ -696,9 +702,9 @@ releases:
 #     這條路徑，跟它需要的 ufw 規則（見 day1.yml），都沒有
 #     真機測過。
 #   - trust-manager 的 Bundle（2026-12-17 起取代 kyverno generate
-#     policy，見 day0/1.yml 自己的任務）真的把 caddy-local-ca 投射進
-#     argocd namespace 的時機，有沒有搶在 image-updater pod 嘗試掛載
-#     這個 ConfigMap 之前完成——兩者理論上有一個短暫的競跑窗口，跟這個
+#     policy，見 day0/1.yml 自己的任務）真的把 caddy-local-ca-bundle
+#     投射進 argocd namespace 的時機，有沒有搶在 image-updater pod 嘗試掛載
+#     這個 Secret 之前完成——兩者理論上有一個短暫的競跑窗口，跟這個
 #     專案既有的「ExternalSecret/ConfigMap 在 chart 資源都已經套用之後
 #     才由 playbook 的 task 建立，靠 kubelet 重試自癒」同一個已接受的
 #     風險等級。

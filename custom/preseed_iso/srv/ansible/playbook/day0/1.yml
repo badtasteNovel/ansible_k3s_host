@@ -274,11 +274,18 @@
     # 限定的規則天生比對不上，只能整個開放），風險疊加在 Kyverno 這個
     # 本來就已經攔截全叢集 admission request 的元件上。改用 trust-manager
     # 的 `Bundle` CR：職責分離（trust-manager 是專門做這件事的工具，不是
-    # 順便借用一個權限更大的元件）、target 是 ConfigMap 不是 Secret（公開
-    # CA 本來就不是機密，語意更正確）、讀來源的範圍收斂到
-    # basic.yaml.gotmpl 該 release 設的 app.trust.namespace（external-
-    # secrets，caddy-local-ca 這個來源 Secret 本來就建在那裡）——完整的
-    # 取捨說明見 basic.yaml.gotmpl 裡 trust-manager release 自己的註解。
+    # 順便借用一個權限更大的元件）、讀來源的範圍收斂到 basic.yaml.gotmpl
+    # 該 release 設的 app.trust.namespace（external-secrets，
+    # caddy-local-ca 這個來源 Secret 本來就建在那裡）——完整的取捨說明見
+    # basic.yaml.gotmpl 裡 trust-manager release 自己的註解。
+    #
+    # target 是 Secret，不是 ConfigMap（2026-12-17 使用者定案：每個
+    # namespace 底下要的是真正的 Secret 物件）——這個 target 類型要靠
+    # basic.yaml.gotmpl 那個 release 自己的 `secretTargets.enabled: true`
+    # + `authorizedSecrets: [caddy-local-ca-bundle]` 開關才會被允許（這個
+    # 名字是下面這個 Bundle 改過的 metadata.name，不是來源 Secret 的
+    # 名字——理由見下面 real bug 說明），不是這裡單方面決定；沒開那個
+    # 開關的話，這個 Bundle 送出去會被 trust-manager 自己的驗證拒絕。
     #
     # 排在這裡（caddy-local-ca Secret 已建好、wave: prereq 的 trust-
     # manager 也已經裝完並等過 CRD Established，見上面兩個 task）而不是
@@ -292,16 +299,35 @@
     # kube-node-lease/external-secrets，跟原本 Kyverno policy 的
     # exclude 清單一樣，不需要額外幫 namespace 打自訂 label。
     #
-    # 消費者（argocd-image-updater）原本掛載的是 Kyverno clone 出來的
-    # Secret，現在跟著改掛載 trust-manager 投射出來的同名 ConfigMap，見
-    # day1.yaml.gotmpl 該 release 自己的說明。
+    # 消費者（argocd-image-updater）掛載的 Secret 名稱跟著改成
+    # `caddy-local-ca-bundle`（見下面這個 real bug 的說明），見
+    # day1.yaml.gotmpl 該 release 自己的 volume 定義。
+    #
+    # real bug（2026-12-17 真機跑 day0/1.sh 撞到）：Bundle 的 `metadata.
+    # name` 原本也叫 `caddy-local-ca`——trust-manager 的 target.secret
+    # **沒有獨立的名稱欄位**，每個 namespace 投射出來的 Secret 名稱固定
+    # 跟著 Bundle 自己的 `metadata.name` 走，所以 target 的 (name, key)
+    # 跟 source 的 (name, key) 變成完全一樣（都是 caddy-local-ca /
+    # ca.crt）。trust-manager 自己的 validating webhook（`trust.cert-
+    # manager.io`）直接整個拒絕這種寫法：「cannot define the same
+    # source as target」——即使這裡的 namespaceSelector 已經把來源所在的
+    # external-secrets namespace 排除在 target 範圍外，webhook 這個檢查
+    # 看起來不會去評估 namespaceSelector 實際會不會落在來源 namespace
+    # 上，只要 (name, key) 這個 tuple 跟任何一個 source 完全相同就整個
+    # 擋下來——保守但安全的設計（防止來源跟目標在未來某次 namespaceSelector
+    # 改動後真的撞在一起形成循環）。修法：把 Bundle 自己的 metadata.name
+    # 改成 `caddy-local-ca-bundle`（跟來源的 `caddy-local-ca` 這個名字
+    # 錯開），target 的 (name, key) 因此變成
+    # (caddy-local-ca-bundle, ca.crt)，不再跟 source 的
+    # (caddy-local-ca, ca.crt) 重複，這個驗證就會過。
     #
     # Unverified：trust-manager v0.19.0 這個版本的 Bundle CRD 欄位名稱
-    # （spec.sources[].secret.name/key、spec.target.configMap.key、
-    # spec.target.namespaceSelector）是照官方文件推出來的，沒有在這個
-    # 專案的真實叢集上實際 apply 過；ConfigMap target 預設 key 名稱是不是
-    # 真的可以跟來源 Secret 的 key（ca.crt）設成一樣也沒驗過。
-    - name: '建立 trust-manager Bundle：全域分發 caddy-proxy 的本地 CA（來源 external-secrets/caddy-local-ca，target 是每個 namespace 一份同名 ConfigMap）'
+    # （spec.sources[].secret.name/key、spec.target.secret.key、
+    # spec.target.namespaceSelector）、`secretTargets`/`authorizedSecrets`
+    # 這組 chart values 欄位名稱，都是照官方文件推出來的，上面這個
+    # name/target 衝突是真機實測撞到、已經修正，其餘欄位還沒有真的走到
+    # 那一步驗證過。
+    - name: '建立 trust-manager Bundle：全域分發 caddy-proxy 的本地 CA（來源 external-secrets/caddy-local-ca，target 是每個 namespace 一份叫 caddy-local-ca-bundle 的 Secret——名稱故意跟來源錯開，理由見上面 real bug 說明）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -309,14 +335,14 @@
           apiVersion: trust.cert-manager.io/v1alpha1
           kind: Bundle
           metadata:
-            name: caddy-local-ca
+            name: caddy-local-ca-bundle
           spec:
             sources:
               - secret:
                   name: caddy-local-ca
                   key: ca.crt
             target:
-              configMap:
+              secret:
                 key: ca.crt
               namespaceSelector:
                 matchExpressions:

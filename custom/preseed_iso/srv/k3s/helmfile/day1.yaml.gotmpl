@@ -367,6 +367,40 @@ releases:
         # RustFS/otel-collector 是 podman 服務，不在 k3s 裡面，沒有對應
         # 的東西可以被這些 ServiceMonitor 選到。
         prometheus-node-exporter:
+          # real bug（2026-12-17 真機跑 day1/apply.sh 撞到，CrashLoopBackOff）：
+          # 這個 DaemonSet 預設 hostNetwork: true，containerPort/hostPort
+          # 都直接綁 service.port（預設 9100）——這台 VM 本身已經是 podman
+          # 那層 Prometheus/node-exporter（CLAUDE.md「Prometheus + Perses
+          # (host monitoring only)」那段）的 node-exporter 佔走了host 的
+          # 9100（真機 `ss -tlnp` 查證：127.0.0.1:9100 是 prometheus 這個
+          # rootless user 自己的 pasta）。兩個 node-exporter 搶同一個 host
+          # port，k3s 這個直接 CrashLoopBackOff（log：`listen tcp
+          # 0.0.0.0:9100: bind: address already in use`）。
+          #
+          # 不能整個關掉（chart 的 nodeExporter.enabled: false）：這個
+          # release 身上掛了 local-path-pvc-usage 這個自訂 textfile
+          # collector（下面 extraArgs/extraHostVolumeMounts），餵出
+          # node_local_path_pvc_used_bytes 這個只有 k3s 自己知道的 PVC
+          # 用量指標——podman 那層的 node-exporter 不會有這個，兩者不是
+          # 純重複，這個 release 唯一真正要用的是 textfile 這個收集器，
+          # 不是一般主機資訊。
+          #
+          # 修法兩部分：(1) service.port/targetPort 換成 9102——真機查過
+          # 9100（podman node-exporter）、9101（bucket-exporter 的 pasta
+          # 轉送埠）都已經被佔用，9102 目前是空的；chart 的
+          # templates/daemonset.yaml 把 containerPort/hostPort 直接綁
+          # service.port，所以只需要改這一個值。(2)
+          # --collector.disable-defaults 關掉所有預設收集器（CPU/記憶體/
+          # 磁碟這些本來就是 podman node-exporter 的工作，不該在這裡
+          # 重複收集），只用 --collector.textfile 把 textfile 這個收集器
+          # 單獨點回來——這才是真正回應「不要讓它掃主機資訊」這個要求，
+          # 不是只換個埠位讓它活下來卻還在做重複的事。Unverified：
+          # --collector.disable-defaults/--collector.textfile 這兩個
+          # node_exporter 1.13.1 的旗標語法是照官方文件推出來的，沒有
+          # 在這個專案的真實叢集上跑過一次確認 pod 真的正常啟動。
+          service:
+            port: 9102
+            targetPort: 9102
           prometheus:
             monitor:
               # instance label 預設是 pod IP:port，dashboard 上看不出來
@@ -407,6 +441,13 @@ releases:
                   replacement: ""
                   action: replace
           extraArgs:
+            # --collector.disable-defaults + --collector.textfile：只留
+            # textfile 這個收集器，關掉其餘所有預設主機收集器（CPU/
+            # 記憶體/磁碟…），理由見上面 service.port 旁邊那個 real bug
+            # 完整說明——這個 release 在這個叢集唯一真正的工作是餵
+            # node_local_path_pvc_used_bytes，不是收集一般主機資訊。
+            - --collector.disable-defaults
+            - --collector.textfile
             - --collector.textfile.directory=/run/node-exporter/textfile
           extraHostVolumeMounts:
             - name: pvc-usage-textfile

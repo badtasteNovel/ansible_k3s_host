@@ -45,6 +45,30 @@ envoy:
 kubeProxyReplacement: true
 socketLB:
   enabled: true
+  # real bug（2026-12-17 真機跑 day1/apply.sh 撞到，透過 ESO 的
+  # ClusterSecretStore 間接發現）：node-local-dns 要攔截「打到
+  # kube-dns 這個 Service ClusterIP（10.43.0.10）的查詢」靠的是在
+  # 本機網路層把這個 IP 也本地綁起來（node-local-dns 自己 Corefile 的
+  # `bind 169.254.20.10 10.43.0.10`）——這個手法的前提是查詢真的以一個
+  # IP 封包的形式經過節點的網路層，讓這個本地綁定攔得到。但 Cilium 的
+  # socketLB（kube-proxy-replacement 的一部分）預設 `hostNamespaceOnly`
+  # 沒設（等於 false），覆蓋範圍是「Full」——對**所有** network
+  # namespace（含每個 pod 自己的）都在 connect()/sendmsg() 這個系統
+  # 呼叫層面直接把目的地位址換成某個真正的後端 pod IP，查詢封包根本
+  # 沒有以「目的地是 10.43.0.10」的樣子在網路層走過，自然繞過
+  # node-local-dns 那個本地綁定的攔截——實際症狀：cluster 裡任何
+  # pod 查 `*.svc.internal` 這幾個別名（openbao/harbor/forgejo/
+  # rustfs/perses/dex/ci-daemon，見 var/global/service-aliases.yaml）
+  # 全部查到真正的上游 CoreDNS（它完全不知道這些別名），回
+  # NXDOMAIN——第一次真的撞到是 ESO 的 ClusterSecretStore 連
+  # openbao.svc.internal 查不到名稱，`dial tcp: lookup
+  # openbao.svc.internal on 10.43.0.10:53: no such host`。
+  # 這是 Cilium 官方文件點名的已知限制（NodeLocalDNS 相容性要求），
+  # 不是這個專案自己的設計疏漏，修法是把 socket LB 的覆蓋範圍收斂到
+  # 只管 host network namespace（hostNetwork pod/host 行程本身），
+  # 讓一般 pod 的連線維持走真正的網路層（veth/tc eBPF datapath），
+  # node-local-dns 的本地綁定才攔得到。
+  hostNamespaceOnly: true
 bpf:
   masquerade: true # 讓 Pod 出網的流量用 eBPF 處理
 enableIPv4Masquerade: true

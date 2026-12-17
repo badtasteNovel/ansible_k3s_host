@@ -107,6 +107,7 @@
     - /srv/ansible/var/images.yaml # forgejo_image/forgejo_db_image
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_user/caddy_proxy_internal_port——原本在下面 vars: 用字面值寫死，使用者質疑過「不是已經有 var/caddy-proxy.yaml 了，幹嘛還要寫死」才改掉：寫死那份完全沒有真正的技術理由，單純是歷史上 copy-paste 下來的慣例（而且這個慣例後來在 rustfs-install.yml 上實際造成過 undefined 變數的 bug），var/caddy-proxy.yaml 本來就是這兩個常數唯一的權威來源，改成跟 caddy-proxy-install.yml/perses-install.yml/dex-install.yml 一樣直接 vars_files 讀，單一來源，不會再有「忘記補字面值」這一類問題
     - /srv/ansible/var/global/service-aliases.yaml # forgejo_service_alias——渲染 forgejo.caddy 要用，見該檔案開頭「DNS 不能是服務的唯一識別值」那段說明
+    - /srv/ansible/var/global/k3s-ingress.yaml # k3s_argo_webhook_hostname——compose.yml 的 extra_hosts 要用，見下面那段跟該檔案自己的完整說明
     # wireguard_cluster_vm_address 不再從 var/global/wireguard.yaml 讀——
     # 那份檔案裡的值是 build time 依 deploy_environment 猜好的字面值，config.sh 的
     # run_navigator() 現在對每一支 playbook 無條件用 --extra-vars 蓋這個
@@ -357,6 +358,27 @@
                 - "{{ forgejo_data_volume }}:/var/lib/gitea"
               ports:
                 - "127.0.0.1:{{ forgejo_internal_http_port }}:3000"
+              # extra_hosts（2026-12-17）——讓這個容器解析得到
+              # {{ k3s_argo_webhook_hostname }}，指向這台 VM 自己的
+              # wg-cluster 位址。Forgejo 要把 push webhook 投遞給叢集內的
+              # argo-events EventSource，路徑是
+              # 「容器 → 這個名字:{{ k3s_traefik_web_node_port }}
+              #   → k3s 內建 Traefik 的既有 NodePort → day1.yml 建的
+              #   Ingress → forgejo-webhook-eventsource-svc:12000」，
+              # 完整理由（含為什麼不走 caddy 再反代一跳、不另開 NodePort、
+              # 不用 ExternalName）見 var/global/k3s-ingress.yaml 的
+              # k3s_argo_webhook_hostname 說明。
+              #
+              # 為什麼一定要 extra_hosts：容器看不到 host 的 /etc/hosts
+              # （dns-apply.sh 只寫 VM 自己那份），而這個名字沒有任何真正
+              # 的 DNS 來源（跟 *.internal 一樣，這個專案刻意不架 DNS）。
+              # 也不能改用這個專案既有的 pasta:-T 那套「容器摸 host 埠」
+              # 機制——forgejo 要靠 compose 自動建的 bridge network 以服務
+              # 名稱解析 forgejo-db（見上面 environment 的
+              # FORGEJO__database__HOST），pasta 跟 bridge 是互斥的
+              # network mode，換過去 DB 就整個連不上。
+              extra_hosts:
+                - "{{ k3s_argo_webhook_hostname }}:{{ wireguard_cluster_vm_address }}"
 
     - name: "podman load /srv/podman-svc/images/forgejo.tar（forgejo.sh 已經用 ansible-runner 的身份透過 Harbor pull-through cache 拉下來、存成這份 tar——這裡只是讀進 forgejo 自己的 storage，forgejo 自己完全不連 Harbor，也沒有讀憑證的權限）"
       ansible.builtin.command: podman load -i /srv/podman-svc/images/forgejo.tar

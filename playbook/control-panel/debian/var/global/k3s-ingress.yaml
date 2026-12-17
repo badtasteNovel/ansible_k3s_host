@@ -63,6 +63,59 @@
 # Unverified 慣例一致，等真的裝 k3s 之後再確認。
 k3s_traefik_web_node_port: 30080
 
+# Forgejo→argo-events webhook 的投遞用 hostname（2026-12-17 新增）。
+#
+# 背景：Forgejo 是這台 VM 上的 podman 服務（k3s 外），webhook 的收件者
+# （argo-events 的 forgejo-webhook EventSource，真正在 12000 聽的那個
+# pod）在叢集內。原本 day1.yml 註冊給 Forgejo 的 webhook URL 直接寫
+# *.svc.cluster.local 這個叢集內部 DNS 名稱（照抄參考專案 lg-laravel，
+# 但那邊 Forgejo 跑在叢集內，這裡不是）——Forgejo 容器既解析不到也路由
+# 不到，webhook 投遞注定失敗。2026-12-17 使用者指出這個問題。
+#
+# 定案的路徑（不開任何新的對外埠、不開新的 NodePort）：
+#   Forgejo 容器 → <這個 hostname>:{{ k3s_traefik_web_node_port }}
+#   → k3s 內建 Traefik（既有的 NodePort，catch-all 一直在用的同一扇門）
+#   → day1.yml 建的 Ingress（host 比對這個名字，path /forgejo）
+#   → forgejo-webhook-eventsource-svc:12000
+# 討論過、否決掉的替代方案：(a) caddy 再開一個 8447 專用 site 反代進去
+# ——純粹多一跳，這段流量從頭到尾不出 VM，TLS 在這一跳買不到東西（還
+# 要逼 Forgejo 容器信任 caddy 的本地 CA），而且 caddy 自己要搆到叢集內
+# 也一樣得經這扇門，解決不了任何事；(b) 專門再釘一個 NodePort
+# ——Traefik 這扇門已經存在，沒有理由開第二扇；(c) ExternalName Service
+# ——那只是 CoreDNS 裡的一筆 CNAME，不監聽也不轉發，而且只有叢集內的
+# client 解析得到，Forgejo 在叢集外用不到（它真正的用途是反方向：
+# 叢集內的 pod 要連叢集外的東西）。
+#
+# 為什麼要一個 hostname、不直接用 IP：Ingress 的 host 欄位有值，這筆
+# 路由才綁得住特定名字；用 IP 的話 Ingress 只能寫成「無 host 的 path
+# 規則」，等於任何打得到 caddy catch-all 的來源（含 LAN）送
+# /forgejo 都會被轉進這個端點，只剩 HMAC 擋——沒必要把暴露面放這麼寬。
+#
+# 名字刻意**不**放進 var/global/service-aliases.yaml：那份檔案的七個
+# <service>.svc.internal 是「k3s 側要連 caddy 上某個服務」的別名（由
+# node-local-dns 解析成 wgClusterVmAddress），語意是反過來的；這個名字
+# 是「VM 上的容器要連叢集內的 Traefik」，指向的也不是 caddy，放進去會
+# 混淆那份檔案已經寫明的用途。放這裡才對——這份檔案本來就是
+# 「Traefik↔caddy 之間的常數」。
+#
+# 兩個消費者（跟上面 nodePort 同一個「單一事實來源、各自接線」模式）：
+#   1. forgejo/forgejo-install.yml——compose.yml 的 extra_hosts，把這個
+#      名字指到這台 VM 的 wg-cluster 位址（容器看不到 host 的
+#      /etc/hosts，一定要靠 extra_hosts 自己寫進容器的 /etc/hosts）。
+#      Forgejo 不能改用 pasta:-T 那套既有的「容器摸 host 埠」機制——
+#      它要靠 compose 自動建的 bridge network 以服務名稱解析
+#      forgejo-db，而 pasta 跟 bridge 是互斥的 network mode，換過去
+#      DB 就連不上了。
+#   2. day1.yml——Ingress 的 host、以及註冊給 Forgejo 的 webhook URL。
+#
+# Unverified：Forgejo 容器（rootless podman + compose bridge network，
+# 對外出口是 rootless-netns 的 pasta）打這台 VM 自己的 wg 位址:30080
+# 實際上會以什麼來源位址抵達 host——如果是 loopback，ufw 既有的
+# `-i lo -j ACCEPT` 本來就放行；如果是別的位址，30080 目前刻意沒有任何
+# allow 規則（見上面 nodePort 的說明），會被 default deny 擋掉，屆時
+# 要補的是一條對實測來源的窄規則，不是對整個子網放行。
+k3s_argo_webhook_hostname: "argo-webhook.svc.internal"
+
 # Traefik 的 forwardedHeaders 信任清單（trusted proxy）——2026-12-14
 # 使用者提出：caddy-proxy 跟 Traefik 之間要有信任關係，不然 Traefik
 # 不知道 caddy 是安全的上游。這裡的「信任」具體是指 X-Forwarded-* 標頭：

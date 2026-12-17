@@ -28,6 +28,11 @@
     # dex_static_password_email，不會因為 dex_hostname undefined 而炸掉，
     # 見該檔案自己的說明。
     - /srv/ansible/var/dex.yaml
+    # k3s_argo_webhook_hostname/k3s_traefik_web_node_port——下面
+    # 「Forgejo webhook 的 Ingress」那個 task 跟註冊 webhook 的 URL 要用，
+    # 見該檔案自己的完整說明（為什麼 webhook 走 Traefik 既有的 NodePort，
+    # 不另開埠、不用 ExternalName）。
+    - /srv/ansible/var/global/k3s-ingress.yaml
 
   tasks:
     # ────────────────────────── 前提：k3s 已經活著 ──────────────────────────
@@ -505,6 +510,59 @@
       delegate_to: ansible_runner_host
       become: true
 
+    # ────────── 讓叢集外的 Forgejo 投遞得到這個 EventSource（2026-12-17） ──────────
+    #
+    # 這個 EventSource 的 pod 只在叢集內的 12000 聽，argo-events 自己幫它
+    # 建的 forgejo-webhook-eventsource-svc 也只是 ClusterIP——但寄件的
+    # Forgejo 是這台 VM 上的 podman 服務，在叢集外，解析不到也路由不到
+    # 任何 *.svc.cluster.local 名稱。原本註冊給 Forgejo 的 webhook URL
+    # 直接寫那個叢集內部名稱（照抄參考專案 lg-laravel，那邊 Forgejo 跑在
+    # 叢集內），投遞注定失敗；2026-12-17 使用者指出這個問題，定案改成走
+    # k3s 內建 Traefik 既有的那扇門（NodePort
+    # {{ k3s_traefik_web_node_port }}，catch-all.caddy 一直在用的同一個），
+    # 只多這一筆路由設定，不開任何新埠、不新增任何 NodePort、也沒有再多
+    # 一層 caddy 反代。完整的方案取捨（含否決掉的 caddy 8447 專用 site、
+    # 專用 NodePort、ExternalName Service 三個替代方案）見
+    # var/global/k3s-ingress.yaml 的 k3s_argo_webhook_hostname 說明。
+    #
+    # 這是一筆 Ingress **資源物件**（純路由設定資料），不是新的 ingress
+    # controller——整個叢集就 k3s 內建的 Traefik 這一個 controller，它
+    # watch 到這個物件就把路由加進自己的表，跟下面 Perses/argo-workflows/
+    # ArgoCD 那三筆 Ingress 完全同一個待遇。
+    #
+    # namespace 跟後端 Service 同一個（argo-events）——Ingress 的 backend
+    # 只能指向同 namespace 的 Service，這也是下面那三筆各自放在
+    # monitor/argo-workflow/argocd 的同一個理由。
+    #
+    # 建在 EventSource 之後、註冊 webhook 之前：Service 本身是 argo-events
+    # 的 controller 非同步生出來的，Ingress 可以先指向一個還不存在的
+    # Service（Traefik 只是暫時沒有後端），不需要先等它出現。
+    - name: '建立 Forgejo webhook 的 Ingress（host {{ k3s_argo_webhook_hostname }}、path /forgejo → forgejo-webhook-eventsource-svc:12000，走 Traefik 既有的 NodePort，見上面的完整說明）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: networking.k8s.io/v1
+          kind: Ingress
+          metadata:
+            name: forgejo-webhook
+            namespace: argo-events
+          spec:
+            ingressClassName: traefik
+            rules:
+              - host: "{{ k3s_argo_webhook_hostname }}"
+                http:
+                  paths:
+                    - path: /forgejo
+                      pathType: Prefix
+                      backend:
+                        service:
+                          name: forgejo-webhook-eventsource-svc
+                          port:
+                            number: 12000
+      delegate_to: ansible_runner_host
+      become: true
+
     # ────────────── Forgejo webhook 註冊（instance-wide，無條件做） ──────────────
     #
     # 2026-12-16 使用者定案：原本這裡是「FORGEJO_REPO_PATH 有帶才做」的
@@ -602,11 +660,19 @@
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '解析 Forgejo admin API 的基底 URL/帳密'
+    # k3s_day1_forgejo_webhook_url——Forgejo 要投遞到的位址，下面註冊
+    # webhook 的 POST body 跟冪等比對的 when 條件共用這一個 fact（原本
+    # 那個叢集內部 DNS 名稱在兩個地方各寫一次字面值，改成一個來源）。
+    # 走 Traefik 既有的 NodePort、純 HTTP——這段流量從頭到尾不出 VM
+    # （Forgejo 容器 → host → Traefik → pod），payload 的真實性靠 HMAC
+    # 簽章（config.secret，見下面那個 task），不靠這一跳的 TLS；完整理由
+    # 見上面「讓叢集外的 Forgejo 投遞得到這個 EventSource」那段。
+    - name: '解析 Forgejo admin API 的基底 URL/帳密、webhook 的投遞 URL'
       ansible.builtin.set_fact:
         k3s_day1_forgejo_api: "https://forgejo.{{ (k3s_day1_default_env_file.content | b64decode | from_yaml).tld }}/api/v1"
         k3s_day1_forgejo_admin_user: "{{ k3s_day1_forgejo_admin_secret.resources[0].data.username | b64decode }}"
         k3s_day1_forgejo_admin_pass: "{{ k3s_day1_forgejo_admin_secret.resources[0].data.password | b64decode }}"
+        k3s_day1_forgejo_webhook_url: "http://{{ k3s_argo_webhook_hostname }}:{{ k3s_traefik_web_node_port }}/forgejo"
       no_log: true
 
     # 冪等判斷只比對 config.url，不比對 secret 有沒有變——如果曾經在
@@ -648,7 +714,7 @@
         body:
           type: gitea
           config:
-            url: "http://forgejo-webhook-eventsource-svc.argo-events.svc.cluster.local:12000/forgejo"
+            url: "{{ k3s_day1_forgejo_webhook_url }}"
             content_type: json
             secret: "{{ k3s_day1_forgejo_webhook_secret }}"
           events: [push]
@@ -658,7 +724,7 @@
       register: k3s_day1_forgejo_webhook_result
       failed_when: false
       no_log: true
-      when: "'http://forgejo-webhook-eventsource-svc.argo-events.svc.cluster.local:12000/forgejo' not in (k3s_day1_forgejo_existing_hooks.json | default([]) | map(attribute='config') | map(attribute='url', default='') | list)"
+      when: "k3s_day1_forgejo_webhook_url not in (k3s_day1_forgejo_existing_hooks.json | default([]) | map(attribute='config') | map(attribute='url', default='') | list)"
 
     - name: '印出 Forgejo instance-wide webhook 註冊結果'
       ansible.builtin.debug:
@@ -1188,5 +1254,6 @@
           - "ExternalSecret/ConfigMap/EventBus/EventSource/Ingress 這些原本掛在 Helmfile hook 裡或完全沒有的資源，2026-12-16 起改由這支 playbook 自己的 task 建立（kubernetes.core.k8s，不再是 kubectl+shell），helmfile apply 回傳時應該已經全部 Ready/Established。"
           - "Perses（{{ perses_hostname }}）、argo-workflows 的 Web UI（{{ argo_workflow_hostname }}）、ArgoCD 的 Web UI（{{ argocd_hostname }}）已經各自建好 Ingress，走 caddy-proxy 的 catch-all→k3s 內建 Traefik 這條路對外曝露——操作者這台 VM 的 /etc/hosts 已經由 k3s-form 寫好這三筆，其他用戶端要自己加 hosts 項目才能連到。argo-workflows/ArgoCD 的 SSO 這次之後應該已經打通：兩者共用同一組 Dex client，這支 playbook 已經把 staticClients 這個區塊第一次併進 Dex 的 config.yaml（真正的 callback 網址，不是覆蓋整份檔案）、重啟了 dex.service，不需要操作者再手動編輯（見上面「幫 Dex 的 config.yaml 加上 staticClients 區塊」那幾個 task）——端到端未在真實叢集驗證過。"
           - "Sensor/WorkflowTemplate（真正的 CI pipeline）、ArgoCD Application CR 不在這支 playbook 的範圍——那些是專案專屬設定，由 /var/projects/lg-laravel 自己的 chart 提供，接上這裡已經建好的 EventBus(default)/EventSource(forgejo-webhook) 固定名稱即可。Forgejo 的 webhook 註冊這支 playbook 已經做了（2026-12-16 起改成 instance-wide：POST /admin/hooks 建一個系統層級的 webhook，整台 Forgejo 上任何 repo 的 push 都會打進同一個 EventSource，不用每個 repo 各自註冊；只訂 push，跟參考專案既有行為一致，不含 pull_request），不是過渡期逃生口了。EventSource 同一天也從 generic webhook 型別改成 github 型別、補上 HMAC 簽章驗證（organizations 欄位填的是不影響篩選的佔位字串，不是真的限制範圍，見該 task 自己的說明）。"
+          - "Webhook 的投遞路徑 2026-12-17 修正（原本註冊的是叢集內部 DNS 名稱，叢集外的 Forgejo 根本解析/路由不到，投遞注定失敗）：現在是 Forgejo 容器 → {{ k3s_argo_webhook_hostname }}:{{ k3s_traefik_web_node_port }}（compose 的 extra_hosts 指到這台 VM 的 wg 位址）→ k3s 內建 Traefik 既有的 NodePort → 這支 playbook 建的 forgejo-webhook Ingress → forgejo-webhook-eventsource-svc:12000。沒有開任何新埠、沒有新 NodePort、沒有多一層 caddy 反代。端到端未驗證——特別是 rootless 容器打這台 VM 自己的 wg 位址會以什麼來源抵達、會不會被 ufw 的 default deny 擋（30080 刻意沒有放行規則），見 var/global/k3s-ingress.yaml 的說明。"
           - "app-user（給 agent 用的共用 S3 SA）已就緒：default namespace 有 app-user 這個 ServiceAccount、rustfs-secret（ExternalSecret，從 OpenBao 的 secret/rustfs/app-user 同步 RUSTFS_S3_SECRET_KEY）、rustfs-endpoint（ConfigMap，RUSTFS_S3_ENDPOINT=https://rustfs.svc.internal:8446 + RUSTFS_S3_ACCESS_KEY=app-user）——agent 的 workload envFrom 後兩個就能連 control-panel 的 RustFS 建自己的 bucket（TLS 信任的 CA 掛 default namespace 裡 trust-manager 投射的 caddy-local-ca-bundle 這個 Secret 的 ca.crt——注意名字不是 caddy-local-ca，見 day0/1.yml Bundle task 的說明）。端到端未驗證。"
           - "下一步：/srv/k3s/helmfile/ 底下的三層（network/basic/day1）都已經有包裝腳本/playbook，沒有任何一層還是裸的 helmfile 指令。"

@@ -7,11 +7,12 @@
 # 後、rustfs-install.yml 執行時才做的——rustfs_hostname 是表單填的值，
 # 裝機當下還不知道，等不到 build 時渲染。
 #
-# 故意只接 GUI（9001），不是 S3 API（9000）——這一輪的需求只是把主控台
-# 接上反代讓人用瀏覽器連，S3 API 現在仍然只綁 127.0.0.1，要讓 S3 SDK/mc
-# 之類的用戶端連得到，是之後要不要另開一個 hostname 的獨立決定（跟
-# feature/rust-fs branch 當時 rustfs.internal/rustfs-s3.internal 各開一個
-# site 的做法不同，這裡先不做）。
+# 這份 site 只接 GUI（9001）。S3 API（9000）2026-12-17 起有自己獨立的
+# site——sites.d/rustfs-s3.caddy（獨立高位埠，不走 hostname 分流，
+# debian.yml 裝機前就渲染好，跟這份的渲染時機完全不同），給 wg-cluster
+# 側的外部消費者動態建 bucket 用，見該檔案跟 var/caddy-proxy.yaml 的
+# caddy_proxy_rustfs_s3_port 說明。兩份互不相干——這份管「人用瀏覽器連
+# 主控台」，那份管「程式用 S3 SDK 連 API」。
 #
 # tls internal：跟 harbor.caddy/forgejo.caddy 共用同一張 Caddy 自己內建的
 # 本地 CA（見 Caddyfile 的 storage file_system 設定）。

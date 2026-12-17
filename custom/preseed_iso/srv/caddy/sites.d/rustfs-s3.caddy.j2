@@ -1,0 +1,59 @@
+# RustFS S3 API 的 site 設定——跟 ci-daemon.caddy.j2/openbao.caddy.j2 同一個
+# 待遇（build time 就渲染成正式檔案，不留 .j2 給 VM 開機後才處理）：這個埠
+# 完全沒有「要等表單才知道」的值（不走 hostname 分流，見
+# var/caddy-proxy.yaml 的 caddy_proxy_rustfs_s3_port 說明），
+# {{ caddy_proxy_rustfs_s3_port }}/{{ rustfs_s3_port }} 全部 build time 就
+# 確定，所以直接由 control-panel/debian/debian.yml 在裝機前渲染，跟著 ISO
+# 一起進去——rustfs-install.yml 完全不用管這個檔案的存在（它自己要管的是
+# rustfs.caddy.j2 那份 hostname 分流的主控台 site，兩份互不相干）。
+#
+# 為什麼存在：wg-cluster 側的外部消費者要動態建 bucket、之後持續讀寫
+# （第一個消費者是 k3s agent-node 的備份 bucket——名字對應 agent 身份，
+# 加入前不知道，沒辦法裝機時預建，也沒辦法用 control-panel 本機的
+# day2/rustfs/append-bucket.sh，那是給操作者在這台 VM 上互動用的，消費者
+# 在另一台機器上；但這個埠跟 bucket-sa 憑證都不綁死「agent」這個身份，
+# 是通用的 SA——使用者明確要求存取控制收斂在「誰摸得到 SA 的 secret」
+# 那一層）。完整理由見 var/caddy-proxy.yaml 的
+# caddy_proxy_rustfs_s3_port 說明。
+#
+# 不走 hostname 分流——這個 site 綁在自己獨立的埠
+# （{{ caddy_proxy_rustfs_s3_port }}），firewall-day1.sh.j2 只准 wg-cluster
+# （網段是 build 表單填的，見 var/global/wireguard.yaml）連到這個埠，理由
+# 跟 ci-daemon.caddy.j2 完全一樣，見該檔案自己的完整說明。
+#
+# tls internal：跟其他 site 共用同一張 Caddy 自己內建的本地 CA——agent-node
+# 側的 S3 client 要連這個埠，得先信任同一張 CA（跟 k3s 側連 Harbor
+# registry、ESO 連 OpenBao 待遇一樣，caddy-local-ca 已經由 kyverno 的
+# generate policy 發到叢集每個 namespace，見 CLAUDE.md）。
+#
+# reverse_proxy 目標是 127.0.0.1:{{ rustfs_s3_port }}——caddy-proxy 的
+# Network= 是 pasta:-T,...（精準轉送單一埠，見 caddy-proxy-install.yml
+# 自己的完整說明），容器內部打 127.0.0.1:{{ rustfs_s3_port }} 會被 pasta
+# 轉送到 host 真正的同一個埠；{{ rustfs_s3_port }} 是 rustfs-install.yml
+# 裡 RustFS 自己發布到 127.0.0.1 的那個埠。一般 HTTP reverse_proxy（S3 是
+# REST over HTTP/1.1，不是 ci-daemon.caddy 那種 h2c:// gRPC）。
+#
+# 這個埠後面是完整的 S3 API——跟 openbao.caddy 同一個道理，光連得到不代表
+# 有權限做任何事：沒有合法 SigV4 簽名的請求 RustFS 自己會擋（403），真正
+# 的存取控制是 RustFS 的 IAM policy（消費者用 bucket-sa 這個使用者，
+# 建桶+讀寫全開、只明確 Deny 掉 forgejo-* 兩個內部備份 bucket，見
+# rustfs-install.yml），Caddy 這裡只負責 TLS 終止跟配合 ufw 的
+# 「wg-cluster 子網才摸得到」這一層，不做任何應用層的路徑/方法過濾。
+#
+# tls internal { on_demand }——跟 ci-daemon.caddy.j2/openbao.caddy.j2 同一個
+# 理由：這個 site 位址只有 port、沒有宣告 hostname，沒有 on_demand 的話不
+# 會貢獻任何 subject 進 apps.tls.automation.policies。k3s 側的消費者連的
+# 是 rustfs.svc.internal 這個固定別名（var/global/service-aliases.yaml，
+# node-local-dns 會把它解到 wg_cluster_vm_address）——這個別名其實已經被
+# rustfs.caddy.j2（主控台 site）宣告成 site address、會在 Caddy 啟動時就
+# 簽好憑證，但那份檔案是 rustfs-install.yml 執行期才渲染的，這裡不依賴
+# 它的渲染時機，自己帶 on_demand 兜底。tls internal 是本機自己的 CA，
+# 沒有外部濫用疑慮，不需要額外的 ask 授權端點。還沒有拿真正的 wg-cluster
+# 側消費者實機驗證過這條路徑（S3 SigV4 簽名經過 caddy 反代——SigV4 簽的是
+# Host header 跟路徑，反代沒改寫這兩者，理論上簽名不會壞，但沒實測過）。
+:{{ caddy_proxy_rustfs_s3_port }} {
+	tls internal {
+		on_demand
+	}
+	reverse_proxy 127.0.0.1:{{ rustfs_s3_port }}
+}

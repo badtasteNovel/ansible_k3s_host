@@ -94,10 +94,12 @@
 # caddy_proxy_loopback_cidr/caddy_proxy_loopback_gateway 兩個常數因此
 # 整個刪掉。
 #
-# 這八個埠號現在要在這支 playbook 自己的 Network= 這一行就全部確定（-T
+# 這九個埠號現在要在這支 playbook 自己的 Network= 這一行就全部確定（-T
 # 是容器啟動時的網路設定，不是執行期才動態加的），所以下面 vars_files
 # 多掛了 harbor.yaml/forgejo.yaml/ci-daemon.yaml/openbao.yaml/
-# perses.yaml/dex.yaml/rustfs.yaml/global/k3s-ingress.yaml 這八份——跟這支檔案原本的角色（只管
+# perses.yaml/dex.yaml/rustfs.yaml/global/k3s-ingress.yaml 這八份（九個埠、
+# 八份檔案——var/rustfs.yaml 一份就供 rustfs_console_port/rustfs_s3_port
+# 兩個埠）——跟這支檔案原本的角色（只管
 # 「把 Caddy 這個容器本身架起來」，見上面「每個服務要給這個 Caddy 代理的
 # 東西」那段）有一點點耦合進來，但沒有更乾淨的替代做法：-T 這組轉送规则
 # 本質上就是 caddy-proxy 自己的容器屬性，沒有辦法像 site 設定那樣延後到
@@ -120,6 +122,14 @@
 # 的完整說明）。跟 dex 那一個一樣只需要多一個 -T 轉送、多一份 vars_files，
 # 不需要額外的 PublishPort=/wait_for——這個埠不是這支 playbook 自己發布
 # 出去給誰連，純粹是 caddy-proxy 容器要主動連出去的對象。
+#
+# **rustfs_s3_port 是後來加的第九個 -T（2026-12-17）**——wg-cluster 側的
+# 消費者（第一個是 k3s agent-node）要經 caddy 的
+# {{ caddy_proxy_rustfs_s3_port }} 連 RustFS 的 S3 API 動態建 bucket
+# （見 var/caddy-proxy.yaml 的 caddy_proxy_rustfs_s3_port 說明），跟
+# ci-daemon/openbao 同一類獨立高位埠，所以下面多一個
+# PublishPort=/wait_for；vars_files 不用動——var/rustfs.yaml 本來就在
+# 清單裡（rustfs_console_port 要用），rustfs_s3_port 同一份檔案就讀得到。
 #
 # 對外監聽：-p 現在故意不帶 host IP（監聽所有介面），不是只綁 WireGuard
 # 位址——這是使用者明確要求的改動：caddy-proxy 反代的那幾個 web 服務
@@ -176,7 +186,7 @@
     - /srv/ansible/var/openbao.yaml
     - /srv/ansible/var/perses.yaml
     - /srv/ansible/var/dex.yaml # dex_port
-    - /srv/ansible/var/rustfs.yaml # rustfs_console_port——原本是這支檔案自己 vars: 裡複寫的字面值（跟 rustfs-install.yml 自己的字面值靠註解提醒要一起改），使用者要求統一來源後搬進 var/rustfs.yaml，兩邊現在都用 vars_files 讀同一份
+    - /srv/ansible/var/rustfs.yaml # rustfs_console_port——原本是這支檔案自己 vars: 裡複寫的字面值（跟 rustfs-install.yml 自己的字面值靠註解提醒要一起改），使用者要求統一來源後搬進 var/rustfs.yaml，兩邊現在都用 vars_files 讀同一份；2026-12-17 起同一份也供 rustfs_s3_port（第九個 -T，見開頭說明）
     - /srv/ansible/var/global/k3s-ingress.yaml # k3s_traefik_web_node_port——第 8 個 -T 轉送，給 catch-all.caddy.j2 轉去 k3s 的 Traefik 用，見該檔案跟 var/global/k3s-ingress.yaml 開頭的完整說明
 
   vars:
@@ -304,11 +314,12 @@
           [Container]
           ContainerName=caddy-proxy
           Image={{ caddy_proxy_image }}
-          Network=pasta:-T,{{ harbor_internal_http_port }},-T,{{ forgejo_internal_http_port }},-T,{{ rustfs_console_port }},-T,{{ perses_port }},-T,{{ ci_daemon_buildkit_port }},-T,{{ openbao_api_port }},-T,{{ dex_port }},-T,{{ k3s_traefik_web_node_port }}
+          Network=pasta:-T,{{ harbor_internal_http_port }},-T,{{ forgejo_internal_http_port }},-T,{{ rustfs_console_port }},-T,{{ perses_port }},-T,{{ ci_daemon_buildkit_port }},-T,{{ openbao_api_port }},-T,{{ dex_port }},-T,{{ k3s_traefik_web_node_port }},-T,{{ rustfs_s3_port }}
           PublishPort={{ caddy_proxy_internal_port }}:{{ caddy_proxy_internal_port }}
           PublishPort={{ caddy_proxy_internal_http_port }}:{{ caddy_proxy_internal_http_port }}
           PublishPort={{ caddy_proxy_ci_daemon_port }}:{{ caddy_proxy_ci_daemon_port }}
           PublishPort={{ caddy_proxy_openbao_port }}:{{ caddy_proxy_openbao_port }}
+          PublishPort={{ caddy_proxy_rustfs_s3_port }}:{{ caddy_proxy_rustfs_s3_port }}
           Volume={{ caddy_proxy_home }}/Caddyfile:/etc/caddy/Caddyfile:z,ro
           Volume={{ caddy_proxy_sites_dir }}:/etc/caddy/sites.d:z,ro
           Volume={{ caddy_proxy_data_dir }}:/data:z,rw
@@ -354,6 +365,12 @@
       ansible.builtin.wait_for:
         host: "{{ wireguard_cluster_vm_address }}"
         port: "{{ caddy_proxy_openbao_port }}"
+        timeout: 300
+
+    - name: '確認 RustFS S3 API 專用埠（{{ caddy_proxy_rustfs_s3_port }}）也真的起來了——沿用上面同一種檢驗方式；跟 ci-daemon/openbao 的埠同一個理由，sites.d/rustfs-s3.caddy 是 debian.yml 裝機前就渲染好注入的靜態檔案，不等 rustfs-install.yml（排在這支之後才跑）執行期才渲染，這個 listener 現在就該已經存在（RustFS 本體這個時間點還沒起來沒關係——這裡量的是 Caddy 的 listener，不是後端）'
+      ansible.builtin.wait_for:
+        host: "{{ wireguard_cluster_vm_address }}"
+        port: "{{ caddy_proxy_rustfs_s3_port }}"
         timeout: 300
 
     # ────────────────────────── 信任庫 ──────────────────────────

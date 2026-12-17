@@ -12,9 +12,13 @@
 # 的值（跟 harbor_hostname/forgejo_hostname 同一個模式），由 rustfs.sh
 # 用 --extra-vars 傳進來，不是裝機前就知道的。
 #
-# S3 API（9000）故意還留著只綁 127.0.0.1，沒有接反代——這一輪的需求只是
-# 把主控台接上去讓人用瀏覽器管理，S3 SDK/mc 之類的用戶端要怎麼連是獨立
-# 的後續決定，見 rustfs.caddy.j2 自己的說明。
+# S3 API（9000）本身仍然只綁 127.0.0.1，但 2026-12-17 起經 caddy-proxy
+# 的獨立高位埠（{{ caddy_proxy_rustfs_s3_port }}）反代給 wg-cluster 側的
+# 外部消費者用（動態建 bucket + 讀寫，憑證是下面建的 app-user 這個共用
+# SA，不是 root）——site 檔是 sites.d/rustfs-s3.caddy，debian.yml 裝機前
+# 就渲染好（值全部 build time 已知，跟 ci-daemon.caddy/openbao.caddy
+# 同一個待遇），這支 playbook 不用管它；完整理由見 var/caddy-proxy.yaml
+# 的 caddy_proxy_rustfs_s3_port 說明。
 #
 # RustFS 是 S3 相容的物件儲存（Rust 寫的，MinIO 的替代品）。資料目錄直接
 # 用 {{ vm_rustfs_storage_mount_path }}（/var/lib/rustfs）——preseed
@@ -259,6 +263,123 @@
         - "{{ rustfs_s3_port }}"
         - "{{ rustfs_console_port }}"
 
+    # ────────────────────────── app-user 這個 S3 SA（2026-12-17） ──────────────────────────
+    # wg-cluster 側的外部消費者（第一個是 k3s agent-node：加入時動態建自己
+    # 專屬的備份 bucket、之後持續寫備份）要經 caddy 的
+    # {{ caddy_proxy_rustfs_s3_port }}（見 sites.d/rustfs-s3.caddy.j2/
+    # var/caddy-proxy.yaml 的說明）連 S3 API——它們拿的就是這組 app-user
+    # 憑證，不是 root 帳密。
+    #
+    # 設計決定（使用者定案）：
+    # - **一個共用的通用 SA，不綁任何特定消費者身份**——不叫 agent-xxx，
+    #   因為消費者不一定是 agent；「誰能拿到這組憑證」的存取控制收斂在
+    #   憑證的發放側（OpenBao→之後 k8s 側 ESO 同步出來的 secret 放哪、
+    #   RBAC 誰能讀），不在 RustFS 這裡預設消費者是誰。
+    # - **不是每個消費者一個 S3 使用者**：S3 的身份就是靜態 keypair，沒有
+    #   k8s SA token 那種「同一個 SA 發不同短期 token」的原生機制（MinIO
+    #   有 STS/svcacct 子憑證，RustFS 支不支援未驗證，不押）。單獨撤銷某
+    #   一個消費者＝換 key＝所有人一起換——這個取捨使用者接受，跟
+    #   wg-cluster 邊界 + 單操作者 homelab 的信任模型一致。
+    # - **policy 是「能力全開 + Deny 已知內部 bucket」，不是前綴允許清單**：
+    #   bucket 名字是消費者自己決定的、事前不可知（這正是這個 SA 存在的
+    #   理由——把建 bucket 的能力整個開出去），所以 Allow 不能綁名字模式；
+    #   反過來，需要保護的 forgejo-data/forgejo-db-data（Forgejo 備份，
+    #   名字來源見 forgejo/var/volumes.yaml，kebab-case）是**已知**的，
+    #   用明確的 Deny（IAM 評估 Deny 優先於 Allow）擋掉 forgejo-*——
+    #   之後若有新的「VM 自己內部」bucket 落在 forgejo-* 之外，要記得
+    #   擴充這個 Deny。DeleteBucket/DeleteObject 刻意包含在 Allow 裡——
+    #   這是管理 bucket 的完整能力，備份輪替會需要刪舊物件。
+    #
+    # 機制照抄 otel-collector-install.yml 的 metrics-reader（同樣的
+    # encode.sh 拿 secret、rc admin user add、自訂 policy；rc 語法同樣
+    # 沒實機驗證過的 caveat 也一樣適用）。policy 的 create/attach 跟
+    # metrics-reader 一樣**無條件每次都跑**（self-heal：policy 按名字
+    # 即時求值，已存在的使用者不用重建，policy 內容改了重跑 apply.sh
+    # 就修正）。放在這支 playbook 而不是某個消費者的 playbook：這個 SA
+    # 沒有本機消費者（metrics-reader 放 otel-collector-install.yml 是
+    # 因為 bucket-exporter 就在那支裡），它屬於 RustFS 服務本身的出廠
+    # 配置。
+
+    - name: '向 OpenBao 要 app-user 自己的 secret_key（跟 root 帳密不同一組；access key 是固定字面值 "app-user"，不透過 OpenBao 生成/管理——跟 metrics-reader 同一個模式，見 otel-collector-install.yml）'
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/encode/openbao.sh rustfs/app-user secret_key=generate
+      delegate_to: ansible_runner_host
+      register: rustfs_app_user_secret
+      changed_when: false
+      no_log: true
+
+    - name: '解析 app-user 的 secret_key'
+      ansible.builtin.set_fact:
+        rustfs_app_user_secret_key: "{{ (rustfs_app_user_secret.stdout | from_json).secret_key }}"
+      no_log: true
+
+    - name: '檢查 app-user 這個 RustFS 使用者是不是已經存在（冪等——rc 的指令語法沒有實機驗證過，caveat 跟 otel-collector-install.yml 的 metrics-reader 一樣）'
+      ansible.builtin.shell: >
+        rc alias set rustfs-local http://127.0.0.1:{{ rustfs_s3_port }} {{ rustfs_access_key }} {{ rustfs_secret_key }} >/dev/null &&
+        rc admin user info rustfs-local app-user
+      delegate_to: ansible_runner_host
+      register: rustfs_app_user_check
+      failed_when: false
+      changed_when: false
+      no_log: true
+
+    - name: '建立 app-user 這個 RustFS 使用者（只在還不存在時才建；policy 在下面無條件附加）'
+      ansible.builtin.shell: >
+        rc alias set rustfs-local http://127.0.0.1:{{ rustfs_s3_port }} {{ rustfs_access_key }} {{ rustfs_secret_key }} >/dev/null &&
+        rc admin user add rustfs-local app-user {{ rustfs_app_user_secret_key }}
+      delegate_to: ansible_runner_host
+      when: rustfs_app_user_check.rc != 0
+      changed_when: true
+      no_log: true
+
+    - name: '寫 app-user-buckets 這個自訂 policy 的 JSON（建桶+讀寫能力全開、明確 Deny forgejo-*——完整設計理由見上面這段的註解）'
+      ansible.builtin.copy:
+        dest: /tmp/rustfs-app-user-policy.json
+        mode: "0600"
+        content: |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": [
+                  "s3:CreateBucket",
+                  "s3:DeleteBucket",
+                  "s3:ListBucket",
+                  "s3:ListAllMyBuckets",
+                  "s3:GetBucketLocation",
+                  "s3:GetObject",
+                  "s3:PutObject",
+                  "s3:DeleteObject"
+                ],
+                "Resource": ["arn:aws:s3:::*"]
+              },
+              {
+                "Effect": "Deny",
+                "Action": ["s3:*"],
+                "Resource": [
+                  "arn:aws:s3:::forgejo-*",
+                  "arn:aws:s3:::forgejo-*/*"
+                ]
+              }
+            ]
+          }
+      delegate_to: ansible_runner_host
+
+    - name: '建立並附加 app-user-buckets policy 給 app-user（無條件每次都跑——self-heal，跟 metrics-reader-datausage 同一個理由；rc admin policy create/attach 對相同內容重跑是 no-op，天生冪等）'
+      ansible.builtin.shell: >
+        rc alias set rustfs-local http://127.0.0.1:{{ rustfs_s3_port }} {{ rustfs_access_key }} {{ rustfs_secret_key }} >/dev/null &&
+        rc admin policy create rustfs-local app-user-buckets /tmp/rustfs-app-user-policy.json &&
+        rc admin policy attach rustfs-local app-user-buckets --user=app-user
+      delegate_to: ansible_runner_host
+      changed_when: true
+      no_log: true
+
+    - name: '刪掉暫存的 policy JSON（寫進 RustFS 之後就沒用了）'
+      ansible.builtin.file:
+        path: /tmp/rustfs-app-user-policy.json
+        state: absent
+      delegate_to: ansible_runner_host
+
     # ────────────────────────── 排程備份 ──────────────────────────
     # 原本（day0/day1 兩階段重寫前的舊版 preseed.cfg.j2）是 root 的
     # 系統 unit——重寫時整個被漏掉沒有搬過去（舊版的「見 preseed.cfg.j2」
@@ -344,7 +465,7 @@
       ansible.builtin.debug:
         msg:
           - "RustFS 已就緒：https://{{ rustfs_hostname }}:{{ caddy_proxy_https_port }}（web 主控台，WireGuard 隧道或同一個 LAN 網段都連得到，見 firewall.sh.j2；rustfs.caddy 要等 caddy-reload.yml 的 caddy-proxy 重啟才生效）"
-          - "S3 API 目前還只綁 127.0.0.1:{{ rustfs_s3_port }}，沒有接反代——S3 SDK/mc 之類的用戶端要連，現階段得自己開一個 SSH port-forward，這是刻意留給之後的範圍，不是漏掉"
+          - "S3 API：本機綁 127.0.0.1:{{ rustfs_s3_port }}；wg-cluster 側經 caddy 的 {{ caddy_proxy_rustfs_s3_port }}（TLS，sites.d/rustfs-s3.caddy）連，憑證用 app-user 這個共用 SA（secret 在 OpenBao 的 rustfs/app-user，sudo /srv/scripts/openbao/decode/openbao.sh 查），不要把 root 帳密發出去"
           - "root 帳密交給 OpenBao 管理，sudo /srv/scripts/openbao/decode/openbao.sh 查"
           - "資料存在 {{ vm_rustfs_storage_mount_path }}（bucket 資料夾裝機時就已經建好）"
 

@@ -52,7 +52,7 @@
         msg: 'k3s 還沒在運行——先跑 ~/bootstrap/k3s/day0/install.sh'
       when: k3s_day1_nodes_check.rc != 0
 
-    # ────────────── 放行 pod → caddy-proxy:8443 / ci-daemon:8444 ──────────────
+    # ──────── 放行 pod → caddy-proxy:8443 / ci-daemon:8444 / rustfs-s3:8446 ────────
     #
     # real bug 的同一類問題，見 day0/install.yml 開頭放行 pod→apiserver:6443
     # 那個 task 自己的完整說明：cilium 的 kube-proxy-replacement 把目的地
@@ -103,6 +103,20 @@
         ufw allow proto tcp from {{ k3s_day1_pod_cidr }} to {{ wireguard_cluster_vm_address }} port 8444
       register: k3s_day1_firewall_rule_8444
       changed_when: "'Skipping' not in k3s_day1_firewall_rule_8444.stdout"
+      delegate_to: ansible_runner_host
+      become: true
+
+    # 8446（RustFS S3 API）跟上面 8443/8444 同一個 bug class：firewall-day1
+    # 的放行名單只有 wg-cluster 子網——跑在遠端 agent-node 上的 pod 從
+    # wg-cluster 過來、被既有規則接住，但跑在這台 VM 自己（control-plane
+    # node）上的 pod 打 rustfs.svc.internal（= host 自己的 wg 位址）不走
+    # wg 介面，來源是 pod CIDR，需要自己這條。消費者是用 app-user 憑證
+    # 建/讀寫 bucket 的 workload（見本檔案最下面「app-user」那段）。
+    - name: '放行 pod network（{{ k3s_day1_pod_cidr }}）連 RustFS S3 API 的 caddy 埠（{{ wireguard_cluster_vm_address }}:8446）'
+      ansible.builtin.command: >-
+        ufw allow proto tcp from {{ k3s_day1_pod_cidr }} to {{ wireguard_cluster_vm_address }} port 8446
+      register: k3s_day1_firewall_rule_8446
+      changed_when: "'Skipping' not in k3s_day1_firewall_rule_8446.stdout"
       delegate_to: ansible_runner_host
       become: true
 
@@ -1067,6 +1081,95 @@
       environment: "{{ k3s_day1_dex_env }}"
       changed_when: true
 
+    # ────────────────────── app-user：給 agent 用的 k8s SA + RustFS S3 憑證（2026-12-17） ──────────────────────
+    #
+    # 使用者定案：接下來要開始做 agent 的部分，cluster 側的 agent 要能連回
+    # control-panel 的 RustFS S3 API（caddy 的 caddy_proxy_rustfs_s3_port，
+    # 見 var/caddy-proxy.yaml/sites.d/rustfs-s3.caddy 的說明）動態建自己的
+    # bucket。這一段刻意排在整支 playbook 的最後面（helmfile apply、
+    # ExternalSecret 搬遷、Ingress、Dex staticClients 全部收尾之後才做）——
+    # 使用者明確要求的順序。
+    #
+    # 「把 RustFS 權限給 k8s SA」沒有原生機制——RustFS 不認識 Kubernetes
+    # 的身份系統，它只認自己的 access_key/secret_key（S3 SigV4）。這裡的
+    # 橋接方式是這個專案的既有模式：ExternalSecret 把 OpenBao 的
+    # secret/rustfs/app-user（rustfs-install.yml 在 VM bootstrap 時就生成
+    # 進 OpenBao 了，k3s 出現之前就存在）同步成 k8s Secret（使用者定名
+    # rustfs-secret），放在 SA 所在的 namespace——「誰拿得到這組權限」=
+    # 「誰能在這個 namespace 跑 pod/掛這個 Secret」，由操作者用 RBAC
+    # 控制，不是 RustFS 自己辨認 SA。真正把權限綁到 SA token 的做法是
+    # OpenBao 的 Kubernetes auth method（pod 拿自己的 SA token 向 OpenBao
+    # 登入換 secret）——這個專案明確 deliberately deferred（見 CLAUDE.md
+    # OpenBao 那段），之後要升級再說。
+    #
+    # namespace 用 default——跟 lg-laravel 的 agent SA 慣例一致（它的
+    # ValidatingPolicy 寫死 system:serviceaccount:default:agent-{devName}，
+    # 已原樣移植進 day0/1.yml），之後 agent 的 workload 落在哪裡由那個
+    # 專案自己決定，這裡只保證 SA 跟憑證在同一個 namespace。
+    #
+    # access_key（固定字面值 "app-user"，不是密碼，跟 metrics-reader 的
+    # access key 同一個待遇）跟 S3 endpoint（https://rustfs.svc.internal:
+    # 8446，每台 VM 都一樣的值——跟 ci-daemon-endpoint 的 BUILDKIT_HOST
+    # 同一個「不值得接管線」的理由，直接寫字面值）放 ConfigMap，不塞進
+    # Secret 的 target.template——機密只有 secret_key 一個，混用 template
+    # 徒增一層沒驗證過的 ESO 模板行為。TLS：endpoint 是 caddy 簽的
+    # rustfs.svc.internal 憑證，消費者要信任 caddy-local-ca——kyverno 的
+    # sync-caddy-local-ca 已經把它發到每個 namespace（default 也在內），
+    # pod 直接掛那個 Secret 就有 CA 可用，這裡不用再發一份。
+    - name: '建立 app-user ServiceAccount（default namespace——agent 的 pod 之後用這個身份跑，誰能綁這個 SA/在這個 namespace 建 pod 由 RBAC 控制）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: app-user
+            namespace: default
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '建立 rustfs-secret ExternalSecret（RustFS 的 app-user secret_key，來自 OpenBao 的 secret/rustfs/app-user——rustfs-install.yml 生成的那組，見該檔案「app-user 這個 S3 SA」那段）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: external-secrets.io/v1
+          kind: ExternalSecret
+          metadata:
+            name: rustfs-secret
+            namespace: default
+          spec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: openbao
+              kind: ClusterSecretStore
+            target:
+              name: rustfs-secret
+            data:
+              - secretKey: RUSTFS_S3_SECRET_KEY
+                remoteRef:
+                  key: rustfs/app-user
+                  property: secret_key
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '建立 rustfs-endpoint ConfigMap（S3 endpoint + access key——都不是機密，跟 ci-daemon-endpoint 的 BUILDKIT_HOST 同一個模式；消費端 envFrom 這個 ConfigMap + 上面的 rustfs-secret 就湊齊連線三要素）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: rustfs-endpoint
+            namespace: default
+          data:
+            RUSTFS_S3_ENDPOINT: "https://rustfs.svc.internal:8446"
+            RUSTFS_S3_ACCESS_KEY: "app-user"
+      delegate_to: ansible_runner_host
+      become: true
+
     # ────────────────────────── 收尾 ──────────────────────────
     #
     # 不自刪——跟 day0/install.yml/day0/1.yml 同一個理由：這種
@@ -1079,4 +1182,5 @@
           - "ExternalSecret/ConfigMap/EventBus/EventSource/Ingress 這些原本掛在 Helmfile hook 裡或完全沒有的資源，2026-12-16 起改由這支 playbook 自己的 task 建立（kubernetes.core.k8s，不再是 kubectl+shell），helmfile apply 回傳時應該已經全部 Ready/Established。"
           - "Perses（{{ perses_hostname }}）、argo-workflows 的 Web UI（{{ argo_workflow_hostname }}）、ArgoCD 的 Web UI（{{ argocd_hostname }}）已經各自建好 Ingress，走 caddy-proxy 的 catch-all→k3s 內建 Traefik 這條路對外曝露——操作者這台 VM 的 /etc/hosts 已經由 k3s-form 寫好這三筆，其他用戶端要自己加 hosts 項目才能連到。argo-workflows/ArgoCD 的 SSO 這次之後應該已經打通：兩者共用同一組 Dex client，這支 playbook 已經把 staticClients 這個區塊第一次併進 Dex 的 config.yaml（真正的 callback 網址，不是覆蓋整份檔案）、重啟了 dex.service，不需要操作者再手動編輯（見上面「幫 Dex 的 config.yaml 加上 staticClients 區塊」那幾個 task）——端到端未在真實叢集驗證過。"
           - "Sensor/WorkflowTemplate（真正的 CI pipeline）、ArgoCD Application CR 不在這支 playbook 的範圍——那些是專案專屬設定，由 /var/projects/lg-laravel 自己的 chart 提供，接上這裡已經建好的 EventBus(default)/EventSource(forgejo-webhook) 固定名稱即可。Forgejo 的 webhook 註冊這支 playbook 已經做了（2026-12-16 起改成 instance-wide：POST /admin/hooks 建一個系統層級的 webhook，整台 Forgejo 上任何 repo 的 push 都會打進同一個 EventSource，不用每個 repo 各自註冊；只訂 push，跟參考專案既有行為一致，不含 pull_request），不是過渡期逃生口了。EventSource 同一天也從 generic webhook 型別改成 github 型別、補上 HMAC 簽章驗證（organizations 欄位填的是不影響篩選的佔位字串，不是真的限制範圍，見該 task 自己的說明）。"
+          - "app-user（給 agent 用的共用 S3 SA）已就緒：default namespace 有 app-user 這個 ServiceAccount、rustfs-secret（ExternalSecret，從 OpenBao 的 secret/rustfs/app-user 同步 RUSTFS_S3_SECRET_KEY）、rustfs-endpoint（ConfigMap，RUSTFS_S3_ENDPOINT=https://rustfs.svc.internal:8446 + RUSTFS_S3_ACCESS_KEY=app-user）——agent 的 workload envFrom 後兩個就能連 control-panel 的 RustFS 建自己的 bucket（TLS 信任 caddy-local-ca，kyverno 已發到每個 namespace）。端到端未驗證。"
           - "下一步：/srv/k3s/helmfile/ 底下的三層（network/basic/day1）都已經有包裝腳本/playbook，沒有任何一層還是裸的 helmfile 指令。"

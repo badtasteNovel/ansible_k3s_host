@@ -651,7 +651,7 @@
           ---
           use_nas: {{ (use_nas | bool) | lower }}
 
-    - name: '渲染 ci-daemon.caddy/openbao.caddy/catch-all.caddy——catch-all.caddy 2026-12-11 新加（原本是純靜態檔案，改成轉給 k3s 的 Traefik 之後需要 k3s_traefik_web_node_port 這個值，見該檔案開頭的說明），跟前兩個同一個待遇：build time 就已經確定的值，不留給 VM runtime 渲染'
+    - name: '渲染 ci-daemon.caddy/openbao.caddy/catch-all.caddy/rustfs-s3.caddy——catch-all.caddy 2026-12-11 新加（原本是純靜態檔案，改成轉給 k3s 的 Traefik 之後需要 k3s_traefik_web_node_port 這個值，見該檔案開頭的說明），rustfs-s3.caddy 2026-12-17 新加（agent-node 要經 caddy 連 RustFS 的 S3 API 動態建備份 bucket，見 var/caddy-proxy.yaml 的 caddy_proxy_rustfs_s3_port 說明），全部同一個待遇：build time 就已經確定的值，不留給 VM runtime 渲染'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/caddy/sites.d/{{ item }}.j2"
         dest: "{{ day1_payload_dir }}/srv/caddy/sites.d/{{ item }}"
@@ -660,6 +660,7 @@
         - ci-daemon.caddy
         - openbao.caddy
         - catch-all.caddy
+        - rustfs-s3.caddy
 
     - name: '清掉 day1_payload_dir/srv/ 底下還留著 .j2 副檔名的原始樣板'
       ansible.builtin.file:
@@ -669,6 +670,7 @@
         - caddy/sites.d/ci-daemon.caddy.j2
         - caddy/sites.d/openbao.caddy.j2
         - caddy/sites.d/catch-all.caddy.j2
+        - caddy/sites.d/rustfs-s3.caddy.j2
         - init/firewall-day1.sh.j2
 
     # ────────────────────────── k3s 內建 Traefik 的 HelmChartConfig ──────────────────────────

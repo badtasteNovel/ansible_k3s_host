@@ -480,12 +480,12 @@ func main() {
 
 	// 跑完就自刪——這是一次性安裝程式，不是常駐工具，留著只會變成一支隨時
 	// 可以重新觸發 Harbor/caddy-proxy 安裝流程的程式。exe 是最前面已經查過
-	// 的執行檔路徑，不用再查一次。dns-apply.sh 跟 servicesDir 平級，不會被
-	// 上面那行 RemoveAll(servicesDir) 一起清掉，這裡額外刪一次。
+	// 的執行檔路徑，不用再查一次。dns-apply.sh 絕對不能跟著刪：它已經不是
+	// 這支程式的私有工具——k3s-form（~/bootstrap/k3s/k3s-form）會往上一層
+	// 找同一支 dns-apply.sh 來寫 k3s day1 各服務的 hostname，而 k3s day1
+	// 必然在這支程式跑完之後才執行（早期版本在這裡額外刪過它，導致 k3s
+	// day1 直接找不到腳本，2026-12-17 拿掉）。
 	os.RemoveAll(servicesDir)
-	if err := os.Remove(dnsApplyScript); err != nil {
-		fmt.Fprintf(os.Stderr, "警告：刪除 %s 失敗，手動刪掉比較安全：%v\n", dnsApplyScript, err)
-	}
 	if err := os.Remove(exe); err != nil {
 		fmt.Fprintf(os.Stderr, "警告：自我刪除失敗，手動刪掉 %s 比較安全：%v\n", exe, err)
 	}

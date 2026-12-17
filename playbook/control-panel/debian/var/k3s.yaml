@@ -9,6 +9,30 @@ k3s_config_dir: /etc/rancher/k3s
 # 已經在別的環境驗證過的版本號，跟那個專案的叢集沒有任何關聯。
 k3s_version: "v1.37.2+k3s1"
 
+# node-local-dns 綁定的 link-local 位址——kubelet 的 cluster-dns 直接指到
+# 這裡（2026-12-17，真機 stage VM 實測後定案）。背景：這顆 cluster 是
+# disable-kube-proxy + Cilium kubeProxyReplacement，pod 打到 kube-dns
+# ClusterIP（10.43.0.10）的封包在 per-packet eBPF datapath 就被換成
+# coredns 的 pod IP，node-local-dns 的本地綁定攔截永遠收不到——
+# cilium.yaml 先前的 socketLB.hostNamespaceOnly: true 只擋掉 socket 層
+# 那一半的改寫，datapath 這一半擋不掉，真機實測不足（完整分析見該檔案
+# hostNamespaceOnly 自己的說明）。改用上游 NodeLocal DNSCache 文件定義
+# 的另一種正式模式：kubelet 直接把這個位址發給每個 pod（官方對
+# kube-proxy IPVS mode 的指示就是這樣——VIP 攔截做不到的情境同類），
+# 完全不依賴攔截；node-local-dns 從「可有可無的快取」變成 DNS 鏈的
+# 顯式一環，每次部署天然套用。
+#
+# 值本身是 node-local-dns 上游約定俗成的慣例位址（跟 10.43.0.10 同級的
+# 生態系常數），實務上不會改——放這裡不是因為它會變，是因為它有三個
+# 消費者、分屬三個渲染域，任何一處不一致的後果是該節點 pod DNS 全斷：
+#   1. etc/rancher/k3s/config.yaml.d/99-node.yaml.j2 的 kubelet-arg 附加
+#      （day0/install.yml 渲染）
+#   2. day0/install.yml 的 ufw 放行規則（pod CIDR → 這個位址:53）
+#   3. values/network/node-local-dns.yaml.gotmpl 的 bindIp/localDns
+#      （經 day0/install.yml 的 --state-values-set 餵進 helmfile，跟
+#      customDomains 那批同一條管道）
+k3s_node_local_dns_ip: "169.254.20.10"
+
 # helm/helmfile/helm-diff 不是這個檔案的事——它們是 day0 的
 # software-install.sh 裝好的通用操作者工具（跟 task/gum/yq/rc 同一批），
 # 版本號釘在那支腳本自己裡面，不在這份 var/*.yaml。day0/install.yml 部署

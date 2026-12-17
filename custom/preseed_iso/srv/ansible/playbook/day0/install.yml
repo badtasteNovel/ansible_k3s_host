@@ -76,6 +76,39 @@
       delegate_to: ansible_runner_host
       become: true
 
+    # 跟上面 6443 同一個 bug class 的前置放行（2026-12-17）：kubelet 的
+    # cluster-dns 直接指到 k3s_node_local_dns_ip（見 var/k3s.yaml 該值
+    # 自己的完整說明）之後，pod 的 DNS 查詢目的地變成「主機自己本地綁定
+    # 的一個位址」，一樣走核心 netfilter INPUT 鏈、一樣被 ufw 的
+    # default deny 默默丟掉——而且沒這條規則的後果比 6443 那條更大：不是
+    # 某個服務連不上，是所有 pod 的所有 DNS 查詢全斷。刻意不帶 proto
+    # （一條規則同時放行 tcp+udp——DNS 平常走 udp，回應過大被截斷時
+    # fallback 到 tcp，兩個都要）。
+    - name: '放行 pod network（{{ k3s_pod_cidr }}）連 node-local-dns（{{ k3s_node_local_dns_ip }}:53，tcp+udp）'
+      ansible.builtin.command: >-
+        ufw allow from {{ k3s_pod_cidr }} to {{ k3s_node_local_dns_ip }} port 53
+      register: k3s_dns_firewall_rule
+      changed_when: "'Skipping' not in k3s_dns_firewall_rule.stdout"
+      delegate_to: ansible_runner_host
+      become: true
+
+    # pod → OpenBao（caddy 的 8445 專用 port）——消費者是 basic 層
+    # （day0/1.yml 建的 ESO ClusterSecretStore，controller pod 直連
+    # https://<openbao_service_alias>:8445），不是這支 playbook 自己，但
+    # 規則放這裡（2026-12-17 使用者定案）：1.yml 是 k3s day0 層的後半段，
+    # pod→host-self-address 的前置放行統一集中在 install.yml 這批（6443/
+    # 53/8445 一起看得到全貌），不要散在各半段各自維護一套 slurp pod CIDR
+    # 的重複邏輯。缺口本身是 2026-12-17 真機證實的（CLAUDE.md 原本標記
+    # Found but not yet fixed 那條）：沒這條規則時 ESO 驗證 store 卡
+    # context deadline exceeded（DNS 修好之後才輪到這層暴露）。
+    - name: '放行 pod network（{{ k3s_pod_cidr }}）連 OpenBao 的 caddy 專用 port（{{ wireguard_cluster_vm_address }}:8445，消費者是 basic 層的 ESO）'
+      ansible.builtin.command: >-
+        ufw allow proto tcp from {{ k3s_pod_cidr }} to {{ wireguard_cluster_vm_address }} port 8445
+      register: k3s_openbao_firewall_rule
+      changed_when: "'Skipping' not in k3s_openbao_firewall_rule.stdout"
+      delegate_to: ansible_runner_host
+      become: true
+
     # ────────────────────────── cluster_token ──────────────────────────
     #
     # 不是 .env/runtime.env 裡的值——跟 harbor/local-robot、
@@ -435,7 +468,7 @@
     - name: '部署 network 層（helmfile -f /srv/k3s/helmfile/network.yaml.gotmpl -e <stage|production> apply，冪等——沒有變動時 helm-diff 判斷沒有要做的事，直接跳過）'
       ansible.builtin.command: >-
         helmfile -f /srv/k3s/helmfile/network.yaml.gotmpl -e {{ k3s_helmfile_environment }}
-        --state-values-set wgClusterVmAddress={{ wireguard_cluster_vm_address }},harborServiceAlias={{ harbor_service_alias }},forgejoServiceAlias={{ forgejo_service_alias }},rustfsServiceAlias={{ rustfs_service_alias }},persesServiceAlias={{ perses_service_alias }},dexServiceAlias={{ dex_service_alias }},openbaoServiceAlias={{ openbao_service_alias }},ciDaemonServiceAlias={{ ci_daemon_service_alias }}
+        --state-values-set wgClusterVmAddress={{ wireguard_cluster_vm_address }},harborServiceAlias={{ harbor_service_alias }},forgejoServiceAlias={{ forgejo_service_alias }},rustfsServiceAlias={{ rustfs_service_alias }},persesServiceAlias={{ perses_service_alias }},dexServiceAlias={{ dex_service_alias }},openbaoServiceAlias={{ openbao_service_alias }},ciDaemonServiceAlias={{ ci_daemon_service_alias }},nodeLocalDnsIp={{ k3s_node_local_dns_ip }}
         apply
       environment:
         KUBECONFIG: "{{ k3s_config_dir }}/k3s.yaml"

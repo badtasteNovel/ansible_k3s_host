@@ -61,13 +61,23 @@
 # playbook 讀出來、帶進去，不是這份檔案自己重複一份字面值），見下面的
 # 說明。
 config:
-  # 169.254.20.10/10.43.0.10 是 k3s 內建 CoreDNS 的慣用值（k3s 預設
-  # cluster DNS 就是 10.43.0.10，不是 k8s 常見的 .96——跟
-  # /var/projects/lg-laravel 的 node-local-dns values 一致，兩邊都是
-  # k3s，不是這個數字剛好借用，是 k3s 本身的預設），跟這台 VM 的
-  # ansible 端沒有任何關聯，單純是 k3s 這個發行版的常數。
-  bindIp: "169.254.20.10"
-  localDns: "169.254.20.10"
+  # bindIp/localDns（node-local-dns 自己綁定的 link-local 位址）2026-12-17
+  # 改成跟 customDomains/dnsTargetIp 同一條 --state-values-set 管道從
+  # var/k3s.yaml 的 k3s_node_local_dns_ip 讀——原本寫死字面值的理由
+  # （生態系慣例常數，實務上不會改）仍然成立，但同一個值現在也要寫進
+  # kubelet 的 cluster-dns（99-node.yaml.j2 的 kubelet-arg 附加項）跟
+  # ufw 放行規則（day0/install.yml），任何一處不一致的後果是該節點
+  # pod DNS 全斷，所以收斂成單一事實來源。為什麼 kubelet 要直指這個
+  # 位址（Cilium kube-proxy-replacement 下對 kube-dns ClusterIP 的
+  # 流量攔截天生失效），見 var/k3s.yaml 該值自己的完整說明。
+  bindIp: "{{ .Values.nodeLocalDnsIp }}"
+  localDns: "{{ .Values.nodeLocalDnsIp }}"
+  # 10.43.0.10 是 k3s 內建 CoreDNS 的慣用值（k3s 預設 cluster DNS 就是
+  # 10.43.0.10，不是 k8s 常見的 .96——跟 /var/projects/lg-laravel 的
+  # node-local-dns values 一致，兩邊都是 k3s，不是這個數字剛好借用，是
+  # k3s 本身的預設）——這是 node-local-dns 把 cluster.local 查詢轉發回
+  # 真正 CoreDNS 用的上游位址，kubelet 改指 link-local 之後它只剩這個
+  # 轉發用途，維持字面值。
   dnsServer: "10.43.0.10"
   noIPv6Lookups: true
   # 參考專案用 18080——這個數字本身沒有特殊意義（不像 169.254.20.10/

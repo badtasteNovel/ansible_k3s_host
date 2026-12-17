@@ -64,10 +64,22 @@ socketLB:
   # openbao.svc.internal 查不到名稱，`dial tcp: lookup
   # openbao.svc.internal on 10.43.0.10:53: no such host`。
   # 這是 Cilium 官方文件點名的已知限制（NodeLocalDNS 相容性要求），
-  # 不是這個專案自己的設計疏漏，修法是把 socket LB 的覆蓋範圍收斂到
-  # 只管 host network namespace（hostNetwork pod/host 行程本身），
-  # 讓一般 pod 的連線維持走真正的網路層（veth/tc eBPF datapath），
-  # node-local-dns 的本地綁定才攔得到。
+  # 不是這個專案自己的設計疏漏。
+  #
+  # **2026-12-17 後續真機實測（stage VM）：這個開關單獨並不足以修好**
+  # ——當時的理解是「pod 連線走回真正的網路層之後本地綁定就攔得到」，
+  # 但那只對了一半：hostNamespaceOnly 只關掉 socket 層（connect/
+  # sendmsg）那一半的改寫，封包回到 datapath 之後，kube-proxy-
+  # replacement 的 per-packet eBPF service 轉換還是在 pod 的 veth 出口
+  # 就把 kube-dns ClusterIP 換成 coredns 的 pod IP，node-local-dns 的
+  # 本地綁定一樣收不到，NXDOMAIN 症狀不變（實測時 cilium-config 的
+  # bpf-lb-sock-hostns-only 已確認為 true，排除「設定沒生效」）。真正
+  # 的修法改成 kubelet 的 cluster-dns 直接指到 node-local-dns 綁定的
+  # 位址（上游 NodeLocal DNSCache 文件定義的另一種正式模式，完全不
+  # 依賴攔截），見 var/k3s.yaml 的 k3s_node_local_dns_ip 自己的完整
+  # 說明。這個開關仍然保留 true：Cilium 官方的 node-local-dns 相容性
+  # 指引本來就要求它，而且讓 pod 流量走真實 datapath 這個語意本身
+  # 沒有錯，只是不是完整的修法。
   hostNamespaceOnly: true
 bpf:
   masquerade: true # 讓 Pod 出網的流量用 eBPF 處理

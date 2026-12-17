@@ -4,3 +4,13 @@ node-ip: "{{ wireguard_vm_address }}"
 tls-san:
   - "{{ wireguard_vm_address }}"
   - '127.0.0.1'
+
+# kubelet-arg 後面帶 + 是 k3s 設定檔合併的「附加」語法：把這一項接到
+# config.yaml 既有 kubelet-arg 清單的後面，不是整份取代（不帶 + 的同名
+# key 會整個蓋掉 base 清單，pod-max-pids 那三項就丟了）。cluster-dns
+# 直接指到 node-local-dns 綁定的位址，不再依賴對 kube-dns ClusterIP 的
+# 流量攔截——為什麼攔截在這顆 cluster 行不通、為什麼是這個值、還有哪些
+# 消費者必須跟它同值，見 var/k3s.yaml 裡 k3s_node_local_dns_ip 自己的
+# 完整說明（單一事實來源在那裡）。
+kubelet-arg+:
+  - "cluster-dns={{ k3s_node_local_dns_ip }}"

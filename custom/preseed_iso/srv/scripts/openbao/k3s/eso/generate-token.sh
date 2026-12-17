@@ -50,7 +50,44 @@ source "${script_dir}/../../config.sh"
 
 root_token=$(openbao_root_token)
 
-# ────────────────────────── 先查 KV 裡有沒有既有值 ──────────────────────────
+# ────────────────────────── policy：每次呼叫都無條件 PUT ──────────────────────────
+#
+# 唯讀整個 secret/ 樹（secret/data/* + secret/metadata/*）——完整理由見
+# config.sh 裡 K3S_ESO_READER_POLICY 自己的說明：ESO 是通用橋接，沒辦法
+# 像 k3s-ci-reader 那樣先鎖定一條固定路徑。
+#
+# real bug（2026-12-17 真機 stage VM 撞到）：下面核發 token 時帶
+# no_default_policy（理由見該處說明），但 auth/token/lookup-self 這個
+# 能力本來是 default policy 給的——拿掉 default 又沒在這裡補上，token
+# 連「查自己」都不被允許；而 ESO 的 vault provider 驗證 store 的第一步
+# 就是呼叫 lookup-self，結果 403 permission denied，ClusterSecretStore
+# 永遠 NotReady（網路層全通之後才暴露出來的最後一關）。修法：policy
+# 明確補上 lookup-self 的 read，維持 no_default_policy 的窄範圍原意。
+#
+# PUT 從「存在就跳過」改成無條件執行（跟 otel-collector-install.yml 的
+# metrics-reader-datausage policy 同一個 self-heal 先例）：policy 是用
+# 名字即時求值的，更新 policy 內容會立刻套用到既有 token 上，不用重鑄
+# ——但原本的寫法只在 policy 不存在時才寫入，已經用舊 policy 跑壞的 VM
+# 重跑這支腳本永遠修不好；而且這整段要排在下面「KV 已有值就提早 exit」
+# 之前，不然重跑時根本走不到這裡。PUT 本身冪等，無條件執行沒有代價。
+policy_hcl=$(cat <<'POLICY_HCL'
+path "secret/data/*" {
+  capabilities = ["read", "list"]
+}
+path "secret/metadata/*" {
+  capabilities = ["read", "list"]
+}
+# ESO 驗證 store 用（default policy 的對應能力，見腳本裡的 real bug 說明）
+path "auth/token/lookup-self" {
+  capabilities = ["read"]
+}
+POLICY_HCL
+)
+curl -fsS -H "X-Vault-Token: ${root_token}" -X PUT \
+  -d "$(jq -n --arg p "$policy_hcl" '{policy: $p}')" \
+  "${BAO_ADDR}/v1/sys/policies/acl/${K3S_ESO_READER_POLICY}" >/dev/null
+
+# ────────────────────────── 查 KV 裡有沒有既有值 ──────────────────────────
 #
 # 不用先判斷 HTTP 狀態碼：OpenBao KV v2 的 404 回應本身也是合法 JSON
 # （{"errors":[]}），不帶 -f 讓 curl 對任何狀態碼都正常印出 body、exit 0
@@ -66,32 +103,7 @@ if [ -n "$existing_token" ]; then
 fi
 
 # ────────────────────────── 不存在才核發新的 ──────────────────────────
-#
-# policy 冪等建立——唯讀整個 secret/ 樹（secret/data/* + secret/metadata/*）
-# ——完整理由見 config.sh 裡 K3S_ESO_READER_POLICY 自己的說明：ESO 是
-# 通用橋接，沒辦法像 k3s-ci-reader 那樣先鎖定一條固定路徑。
 echo "${K3S_ESO_TOKEN_KV} 不存在，核發新的 ${K3S_ESO_READER_POLICY} token..." >&2
-
-policy_check_status=$(curl -s -o /dev/null -w '%{http_code}' \
-  -H "X-Vault-Token: ${root_token}" \
-  "${BAO_ADDR}/v1/sys/policies/acl/${K3S_ESO_READER_POLICY}")
-
-if [ "$policy_check_status" != "200" ]; then
-  policy_hcl=$(cat <<'POLICY_HCL'
-path "secret/data/*" {
-  capabilities = ["read", "list"]
-}
-path "secret/metadata/*" {
-  capabilities = ["read", "list"]
-}
-POLICY_HCL
-)
-  curl -fsS -H "X-Vault-Token: ${root_token}" -X PUT \
-    -d "$(jq -n --arg p "$policy_hcl" '{policy: $p}')" \
-    "${BAO_ADDR}/v1/sys/policies/acl/${K3S_ESO_READER_POLICY}" >/dev/null
-else
-  echo "${K3S_ESO_READER_POLICY} policy 已存在，沿用" >&2
-fi
 
 # no_default_policy=true：不帶 OpenBao 預設的 default policy（開放一些
 # 跟這裡用途無關的自助操作），只給這一個 policy，範圍盡量窄。

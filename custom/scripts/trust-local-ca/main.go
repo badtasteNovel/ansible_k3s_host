@@ -84,7 +84,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := install(certPEM); err != nil {
+	// 短指紋（指紋前 6 bytes，12 個十六進位字元）當這張 CA 在本機的識別
+	// 字——不能每台 VM 都叫同一個固定名字，操作者同時信任好幾台 VM 的
+	// CA 時，Linux 那條安裝路徑（固定檔名 /usr/local/share/ca-certificates/
+	// *.crt）第二台會直接覆寫第一台，update-ca-certificates 跑完第一台
+	// 的 CA 就悄悄失去信任——用憑證自己的指紋當後綴，不同 CA 天生不同
+	// 指紋、不會互撞；同一台 VM 重跑這支工具又會算出同一段指紋、同一個
+	// 檔名，直接覆寫更新自己那份，不會每跑一次就多出一個檔案（這一點比
+	// 隨機 UUID 好：隨機值每次都不一樣，永遠不會跟自己撞名，形同每次都
+	// 新增一個檔案，從來不會觸發「檔名重複」這個條件，垃圾只會一直累積，
+	// 不會被清掉——而用指紋不需要額外寫撞名重試的邏輯，SHA-256 本身就
+	// 已經保證不同 CA 不會算出同一段指紋）。
+	fpShort := fmt.Sprintf("%x", fingerprint[:6])
+
+	if err := install(certPEM, fpShort); err != nil {
 		fmt.Fprintf(os.Stderr, "錯誤：安裝憑證失敗：%v\n", err)
 		os.Exit(1)
 	}
@@ -141,11 +154,15 @@ func isYes(s string) bool {
 	return s == "y" || s == "yes"
 }
 
-func install(certPEM []byte) error {
+func install(certPEM []byte, fpShort string) error {
 	if runtime.GOOS == "windows" {
+		// Windows 的憑證存放區本來就是用憑證自己的 thumbprint 當身份
+		// （不是檔名），兩台 VM 的 CA 可以同時存在、互不覆蓋——不需要
+		// fpShort，見 installLinux 開頭的完整說明，問題只存在於 Linux
+		// 那條固定檔名的安裝路徑。
 		return installWindows(certPEM)
 	}
-	return installLinux(certPEM)
+	return installLinux(certPEM, fpShort)
 }
 
 func writeTempCert(certPEM []byte) (string, error) {
@@ -162,19 +179,22 @@ func writeTempCert(certPEM []byte) (string, error) {
 
 // installLinux 跟舊版 trust-local-ca.sh 的 Linux 分支同一套邏輯：系統
 // 信任庫（Debian 系/RHEL 系兩種路徑都試）+ Chrome/Chromium 自己的 NSS
-// 庫（系統信任庫碰不到，盡力而為、失敗不中止）。
-func installLinux(certPEM []byte) error {
+// 庫（系統信任庫碰不到，盡力而為、失敗不中止）。檔名/NSS nickname 都帶
+// fpShort 後綴——操作者可能連好幾台各自有獨立 CA 的 VM，固定檔名/固定
+// nickname 會讓後裝的那台覆寫掉先裝的那台（見呼叫端 main() 的完整說明）。
+func installLinux(certPEM []byte, fpShort string) error {
 	tmp, err := writeTempCert(certPEM)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp)
 
-	dest := "/usr/local/share/ca-certificates/caddy-local-ca.crt"
+	destName := fmt.Sprintf("caddy-local-ca-%s.crt", fpShort)
+	dest := "/usr/local/share/ca-certificates/" + destName
 	updateCmd := "update-ca-certificates"
 	if _, err := os.Stat("/usr/local/share/ca-certificates"); err != nil {
 		if _, err2 := os.Stat("/etc/pki/ca-trust/source/anchors"); err2 == nil {
-			dest = "/etc/pki/ca-trust/source/anchors/caddy-local-ca.crt"
+			dest = "/etc/pki/ca-trust/source/anchors/" + destName
 			updateCmd = "update-ca-trust"
 		} else {
 			return fmt.Errorf("認不出這個發行版的系統信任庫")
@@ -192,7 +212,8 @@ func installLinux(certPEM []byte) error {
 	nssdb := filepath.Join(home, ".pki", "nssdb")
 	if _, err := os.Stat(nssdb); err == nil {
 		if _, lookErr := exec.LookPath("certutil"); lookErr == nil {
-			if err := runVisible("certutil", "-d", "sql:"+nssdb, "-A", "-t", "C,,", "-n", "Caddy local CA", "-i", tmp); err == nil {
+			nickname := fmt.Sprintf("Caddy local CA (%s)", fpShort)
+			if err := runVisible("certutil", "-d", "sql:"+nssdb, "-A", "-t", "C,,", "-n", nickname, "-i", tmp); err == nil {
 				fmt.Println("已裝進 ~/.pki/nssdb（Chrome/Chromium）")
 			}
 		} else {

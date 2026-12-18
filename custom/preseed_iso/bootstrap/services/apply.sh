@@ -52,6 +52,12 @@ export HARBOR_PASSWORD
 # 見 bootstrap-services/main.go 那題的完整說明。不管 install_harbor 是
 # true 還是 false 都一定會問到、一定有值。
 export HARBOR_LOCAL_PROJECT_NAME
+# caddy-proxy 自己的 CA 下載頁要用的 hostname——跟 caddy-proxy 一樣是
+# 強制功能，表單只問這一個值，沒有「要不要裝」這種分支（見 main.go
+# 的說明）。傳給 caddy.sh（caddy-proxy-install.yml 自己渲染
+# ca-download.caddy），不是傳給某個 <svc>-install.yml，因為這個下載頁
+# 本來就是 caddy-proxy 自己的資源，不是某個後端服務的。
+export CA_DOWNLOAD_HOSTNAME
 export FORGEJO_HOSTNAME
 export RUSTFS_HOSTNAME
 export PERSES_HOSTNAME
@@ -62,6 +68,7 @@ HARBOR_URL=$(jq -r '.harbor_url' <<<"$answers")
 HARBOR_USERNAME=$(jq -r '.harbor_username' <<<"$answers")
 HARBOR_PASSWORD=$(jq -r '.harbor_password' <<<"$answers")
 HARBOR_LOCAL_PROJECT_NAME=$(jq -r '.harbor_local_project_name' <<<"$answers")
+CA_DOWNLOAD_HOSTNAME=$(jq -r '.ca_download_hostname' <<<"$answers")
 # 沒有 INSTALL_FORGEJO——跟 caddy-proxy 一樣是強制功能，不是表單問出來的
 # 選項，forgejo_hostname 這題一定會問（見 main.go 的說明）。
 FORGEJO_HOSTNAME=$(jq -r '.forgejo_hostname' <<<"$answers")

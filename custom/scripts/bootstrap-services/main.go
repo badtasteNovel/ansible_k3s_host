@@ -67,10 +67,11 @@ type answers struct {
 	HarborUsername         string `json:"harbor_username"`
 	HarborPassword         string `json:"harbor_password"`
 	HarborLocalProjectName string `json:"harbor_local_project_name"`
+	CaDownloadHostname     string `json:"ca_download_hostname"`
 	ForgejoHostname        string `json:"forgejo_hostname"`
-	RustfsHostname  string `json:"rustfs_hostname"`
-	PersesHostname  string `json:"perses_hostname"`
-	DexHostname     string `json:"dex_hostname"`
+	RustfsHostname         string `json:"rustfs_hostname"`
+	PersesHostname         string `json:"perses_hostname"`
+	DexHostname            string `json:"dex_hostname"`
 }
 
 // /srv/init/software-install.sh（透過自己的 systemd unit）在背景把
@@ -282,6 +283,52 @@ func main() {
 	}
 	if strings.TrimSpace(ans.HarborLocalProjectName) == "" {
 		fmt.Fprintln(os.Stderr, "錯誤：沒有填 local project 名稱，不會做任何變更")
+		os.Exit(1)
+	}
+
+	// caddy-proxy 自己的 CA 憑證下載頁——跟 caddy-proxy 本身一樣是強制
+	// 功能（每台 VM 都裝），表單只問 hostname 這一個值，沒有「要不要裝」
+	// 這種分支。這一頁讓操作者自己的機器（不是這台 VM）能下載 Caddy 自己
+	// 簽發的本地 CA、產生一支把這張 CA 裝進系統信任庫的腳本（Windows 用
+	// .bat、Linux/macOS 用 .sh）——跟這台 VM 本機信任這張 CA（caddy-proxy-
+	// install.yml 自己 update-ca-certificates 那步）是兩件獨立的事：這裡
+	// 解決的是操作者自己瀏覽器/系統連其他 *.internal 網址會跳 TLS 警告的
+	// 問題。不需要 var/global/service-aliases.yaml 那組固定別名——k3s 側
+	// 從來不會去連這個頁面，純粹是給人看的下載頁，不是任何服務的消費端。
+	//
+	// 固定預設值，使用者可以直接接受或改掉——跟 harbor_hostname/
+	// forgejo_hostname 同一個道理：sites.d/ca-download.caddy 這個樣板是
+	// caddy-proxy-install.yml 在 VM 上才渲染的，問的當下樣板根本還不
+	// 存在，沒有「真實值」可以讀。
+	ans.CaDownloadHostname = "ca-download." + tld
+
+	caDownloadHostnameForm := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("CA 憑證下載頁要用的 hostname（caddy-proxy 後面的 vhost 名稱）").
+				Description("已經帶入預設值，直接 Enter 接受就好，或自己改。打開這個網址可以下載一支腳本，把這台 VM 的本地 CA 裝進你自己機器的系統信任庫，之後連其他 *.internal 網址瀏覽器就不會再跳 TLS 警告。").
+				Value(&ans.CaDownloadHostname),
+		),
+	)
+	if err := caDownloadHostnameForm.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "表單已取消或發生錯誤：%v\n", err)
+		os.Exit(1)
+	}
+	if strings.TrimSpace(ans.CaDownloadHostname) == "" {
+		fmt.Fprintln(os.Stderr, "錯誤：沒有填 CA 下載頁的 hostname，不會做任何變更")
+		os.Exit(1)
+	}
+
+	// 跟 forgejo_hostname 同一個理由、同一支腳本：這個名字不是真的 DNS
+	// record，VM 自己也要能解析它才能用（操作者可能直接在 VM 主控台上
+	// curl 這個網址測試）。不傳 prefer-basic——這張 CA 是這個 cluster 自己
+	// 的 caddy-proxy 簽的，跟 forgejo_hostname/rustfs_hostname 同一類，
+	// 一律走 wg-cluster，不是 wg-basic 那種多個 cluster 共用的基礎設施。
+	caDownloadDnsApplyCmd := exec.Command(dnsApplyScript, ans.CaDownloadHostname)
+	caDownloadDnsApplyCmd.Stdout = os.Stderr
+	caDownloadDnsApplyCmd.Stderr = os.Stderr
+	if err := caDownloadDnsApplyCmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "錯誤：%s 執行失敗，不會做任何變更：%v\n", dnsApplyScript, err)
 		os.Exit(1)
 	}
 

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>信任本機 CA</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --fg: #1a1a1a; --muted: #666;
+    --border: #e2e4e8; --accent: #2563eb; --accent-fg: #fff; --code-bg: #f0f1f3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181c; --card: #1f2228; --fg: #e6e6e6; --muted: #9aa0a6;
+      --border: #2f333b; --accent: #3b82f6; --accent-fg: #fff; --code-bg: #12141a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 2rem 1rem; background: var(--bg); color: var(--fg);
+    font: 15px/1.6 -apple-system, "Segoe UI", "Noto Sans TC", system-ui, sans-serif;
+  }
+  main { max-width: 560px; margin: 0 auto; }
+  h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+  p.lead { color: var(--muted); margin: 0 0 1.5rem; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 1.1rem 1.4rem; margin-bottom: 1rem;
+  }
+  .card h2 { font-size: 1.05rem; margin: 0 0 .5rem; }
+  .card p { color: var(--muted); margin: 0 0 .7rem; font-size: .92em; }
+  .btn {
+    display: inline-block; font: inherit; text-decoration: none; cursor: pointer; border: 0;
+    background: var(--accent); color: var(--accent-fg);
+    padding: .55rem 1.05rem; border-radius: 8px; font-weight: 600;
+  }
+  code {
+    background: var(--code-bg); border-radius: 4px; padding: .1rem .35rem;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .9em;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>信任這台 VM 的本地 CA</h1>
+  <p class="lead">這台 VM 上的 caddy-proxy 用自簽憑證終止所有 *.internal 的 TLS 連線。下載下面的小工具並執行，會自己去抓這張 CA、顯示指紋讓你核對、再裝進你機器的系統信任庫——裝好之後瀏覽器就不會再對這些網址跳警告。需系統管理員 / sudo，每台要連這些網址的機器各做一次。</p>
+
+  <div class="card">
+    <h2>Windows</h2>
+    <p>下載後直接雙擊執行，會自己跳出主控台視窗問你 hostname（貼 <code id="host-win"></code>）、必要時要求系統管理員權限。</p>
+    <a class="btn" href="trust-local-ca.exe" download>下載 trust-local-ca.exe</a>
+  </div>
+
+  <div class="card">
+    <h2>Linux（含 WSL2）</h2>
+    <p>下載後要自己加執行權限，執行時直接帶 hostname 當參數可以跳過互動詢問：<code>chmod +x trust-local-ca && ./trust-local-ca <span id="host-linux"></span></code></p>
+    <a class="btn" href="trust-local-ca" download>下載 trust-local-ca</a>
+  </div>
+</main>
+<script>
+  // 純粹顯示用——把這個頁面自己的 hostname 填進上面兩段說明文字，不碰
+  // 下載的檔案本身（那兩份是編譯好的執行檔，不能像舊版文字腳本那樣用
+  // 文字替換塞資料進去，見 trust-local-ca 自己原始碼開頭的完整說明）。
+  document.getElementById('host-win').textContent = location.hostname;
+  document.getElementById('host-linux').textContent = location.hostname;
+</script>
+</body>
+</html>

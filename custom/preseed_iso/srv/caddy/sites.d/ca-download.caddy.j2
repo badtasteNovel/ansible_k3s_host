@@ -1,0 +1,34 @@
+# CA 憑證下載頁——純靜態網頁，讓操作者自己的機器（不是這台 VM 本機）能
+# 下載 trust-local-ca 這支小工具（linux/windows 各一份，見
+# custom/scripts/trust-local-ca/main.go），執行時自己去抓這張 Caddy
+# 自己簽發的本地 CA、顯示指紋、裝進系統信任庫，裝好之後瀏覽器連其他
+# *.internal 網址就不會再跳 TLS 警告。
+#
+# 跟 harbor.caddy.j2/forgejo.caddy.j2/perses.caddy.j2 同一類：這份檔案本身
+# 是裝機前就跟著 ISO 注入的（.j2 原始樣板，不是渲染好的版本），真正渲染
+# 成這個同名、無 .j2 的檔案是在 VM 開機後、caddy-proxy-install.yml 執行時
+# 才做的——ca_download_hostname 是表單填的值，裝機當下還不知道。
+#
+# 故意不掛 service-aliases：k3s 側從來不會連這個頁面（純粹是給人看的
+# 下載頁，不是任何服務的消費端），不需要固定別名。
+#
+# root/file_server 指到 /etc/caddy/static——這是容器內部的路徑，不是
+# host 上的 {{ caddy_proxy_home }}/static；caddy-proxy-install.yml 的
+# Quadlet 定義另外把後者 bind mount 到這個路徑（跟 sites.d 掛進
+# /etc/caddy/sites.d 同一個道理），這份 .j2 本身沒有、也不需要掛載資訊，
+# 只管容器內部看到的路徑。index.html/trust-local-ca/trust-local-ca.exe
+# 三個檔案是 debian.yml 在控制節點交叉編譯/複製好、跟著整棵 srv/ 樹裝機前
+# 就注入的；ca.crt 是 caddy-proxy-install.yml 在這張 CA 第一次生成之後
+# 才現場複製進去的（見該檔案「信任庫」那段），裝機當下還不存在——
+# trust-local-ca 執行時會向這個頁面自己要這份 ca.crt，見該程式開頭的
+# 完整說明。
+#
+# 已知的雞生蛋限制：這個頁面本身也是透過同一張自簽 CA 做 tls internal，
+# 第一次連線瀏覽器一樣會跳憑證警告——操作者要先手動接受一次警告才能
+# 打開這個頁面，裝完 CA 之後的連線才不會再跳。這是自簽 CA 透過 HTTPS
+# 自我發佈的固有限制，不是這個設定的 bug。
+{{ ca_download_hostname }}:{{ caddy_proxy_internal_port }} {
+	tls internal
+	root * /etc/caddy/static
+	file_server
+}

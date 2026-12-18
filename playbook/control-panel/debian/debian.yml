@@ -529,7 +529,7 @@
       loop:
         - { src: "bootstrap/services/", dest: "home/{{ vm_user }}/bootstrap/services/" }
         - { src: "bootstrap/dns-apply.sh", dest: "home/{{ vm_user }}/bootstrap/dns-apply.sh" }
-        - { src: "bootstrap/k3s/", dest: "home/{{ vm_user }}/bootstrap/k3s/" } # day0/install.sh + day0/1.sh + day1/apply.sh + day1/day1.sh（2026-12-16 從 k3s-install.sh/basic-install.sh/k3s-day1.sh 改名重組，install.sh/1.sh 收進 day0/ 子資料夾，day1.sh 進一步拆成 day1/ 資料夾底下的 apply.sh【操作者入口，先問 k3s-form 表單】+ day1.sh【內部邏輯本體】——network/basic 兩層是基礎設施，day1 這層刻意不跟著收進 day0/，見各腳本開頭的說明；曾短暫有過 k3s-ci.sh，同一天 ci 層併進 day1 後刪除）——2026-12-14 從單一檔案收進自己的資料夾，跟 services/ 同一個目錄整包複製待遇，整棵目錄複製，day0//day1/ 子資料夾不需要額外處理
+        - { src: "bootstrap/k3s/", dest: "home/{{ vm_user }}/bootstrap/k3s/" } # day0/install.sh + day0/1.sh + day1/apply.sh + day1/day1.sh + day2/create-sa.sh（2026-12-16 從 k3s-install.sh/basic-install.sh/k3s-day1.sh 改名重組，install.sh/1.sh 收進 day0/ 子資料夾，day1.sh 進一步拆成 day1/ 資料夾底下的 apply.sh【操作者入口，先問 k3s-form 表單】+ day1.sh【內部邏輯本體】——network/basic 兩層是基礎設施，day1 這層刻意不跟著收進 day0/，見各腳本開頭的說明；曾短暫有過 k3s-ci.sh，同一天 ci 層併進 day1 後刪除；day2/create-sa.sh 是 2026-12-17 agent 身份模型定案的產物，見該腳本自己的說明）——2026-12-14 從單一檔案收進自己的資料夾，跟 services/ 同一個目錄整包複製待遇，整棵目錄複製，day0//day1//day2/ 子資料夾不需要額外處理
         - { src: "home/scripts/", dest: "home/{{ vm_user }}/scripts/" }
         - { src: "etc/", dest: "etc/" }
 

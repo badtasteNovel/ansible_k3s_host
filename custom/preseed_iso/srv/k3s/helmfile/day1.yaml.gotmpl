@@ -284,16 +284,17 @@ releases:
     # argo-workflows release 自己的說明。EventBus/EventSource 現在改由
     # day1.yml 的 kubernetes.core.k8s task 建立；Forgejo webhook 註冊
     # 同一天稍後再定案一次（使用者原本問 org-level，後來改採
-    # instance-wide）：改用 kubernetes.core.k8s 建一個 ExternalSecret
-    # 從 OpenBao 的 secret/forgejo/admin 拉 forgejo-admin 這個 Secret
-    # （2026-12-16 稍後又修正一次：原本以為這組帳密只存在 custom/.env、
-    # 要操作者手動建 Secret，後來發現 forgejo-install.yml 其實早就把它
-    # 存進 OpenBao 了，改接 ESO，見該 playbook 自己的任務）+
-    # ansible.builtin.uri 呼叫 Forgejo 的 admin API（POST /admin/hooks），
-    # 無條件執行、不再需要 FORGEJO_REPO_PATH——整台 Forgejo 上任何 repo
-    # 的 push 都會打進同一個 EventSource，不分 organization，完整內容
-    # （含「為什麼 Sensor 故意不在這裡建」「為什麼是 instance-wide 不是
-    # org-level」那幾段說明）見該 playbook 自己的任務。EventSource 同一
+    # instance-wide）：ansible.builtin.uri 呼叫 Forgejo 的 admin API
+    # （POST /admin/hooks），無條件執行、不再需要 FORGEJO_REPO_PATH——
+    # 整台 Forgejo 上任何 repo 的 push 都會打進同一個 EventSource，不分
+    # organization。2026-12-18 再搬一次家：註冊這段（含 HMAC 密鑰的生成）
+    # 從 day1.yml 搬去 forgejo/forgejo-install.yml——它沒有任何真正的
+    # k3s 依賴（admin 帳密/HMAC 密鑰/投遞 URL 常數在那支 playbook 執行時
+    # 全部已經齊了），原本在 day1.yml 還得繞 forgejo-admin ExternalSecret
+    # → 等 ESO 同步 → 讀 k8s Secret 一大圈拿 admin 帳密（那個
+    # ExternalSecret 已跟著刪除）。完整設計說明（含「為什麼 Sensor 故意
+    # 不在這裡建」「為什麼是 instance-wide 不是 org-level」那幾段）見
+    # forgejo-install.yml 結尾那段的註解。EventSource 同一
     # 天還有第三次修正：從 generic 的 webhook.forgejo 型別改成
     # github.forgejo 型別，補上 HMAC 簽章驗證（原本完全沒有）——照抄
     # /var/projects/lg-laravel 的 argo-ci/templates/eventsource.yaml 的

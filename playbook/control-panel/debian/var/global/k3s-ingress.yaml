@@ -99,14 +99,16 @@ k3s_traefik_web_node_port: 30080
 # 「Traefik↔caddy 之間的常數」。
 #
 # 兩個消費者（跟上面 nodePort 同一個「單一事實來源、各自接線」模式）：
-#   1. forgejo/forgejo-install.yml——compose.yml 的 extra_hosts，把這個
-#      名字指到這台 VM 的 wg-cluster 位址（容器看不到 host 的
+#   1. forgejo/forgejo-install.yml——(a) compose.yml 的 extra_hosts，把
+#      這個名字指到這台 VM 的 wg-cluster 位址（容器看不到 host 的
 #      /etc/hosts，一定要靠 extra_hosts 自己寫進容器的 /etc/hosts）。
 #      Forgejo 不能改用 pasta:-T 那套既有的「容器摸 host 埠」機制——
 #      它要靠 compose 自動建的 bridge network 以服務名稱解析
 #      forgejo-db，而 pasta 跟 bridge 是互斥的 network mode，換過去
-#      DB 就連不上了。
-#   2. day1.yml——Ingress 的 host、以及註冊給 Forgejo 的 webhook URL。
+#      DB 就連不上了。(b) 向 Forgejo 註冊 instance-wide webhook 時的
+#      投遞 URL（2026-12-18 從 day1.yml 搬來，見該 playbook 結尾那段
+#      的說明）。
+#   2. day1.yml——Ingress 的 host（webhook 註冊已搬走，只剩這個）。
 #
 # Unverified：Forgejo 容器（rootless podman + compose bridge network，
 # 對外出口是 rootless-netns 的 pasta）打這台 VM 自己的 wg 位址:30080

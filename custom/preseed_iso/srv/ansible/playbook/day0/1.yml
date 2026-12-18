@@ -386,30 +386,36 @@
       become: true
       tags: [rest]
 
-    # ────────────── kyverno 的多租戶 ValidatingPolicy：提前備好，暫無消費者 ──────────────
+    # ────────────── kyverno 的多租戶 ValidatingPolicy ──────────────
     #
-    # 2026-12-16 使用者定案：/var/projects/lg-laravel 的
-    # deploy/k8s/policies/ 底下還有三個 Kyverno policy 沒有照抄過來
-    # （prevent-namespace-collision、deny-agent-external-secrets、
-    # agent-node-pinning——都是它自己「一個 agent 一個身份、一個
-    # per-dev namespace」多租戶模型的一部分，見 basic.yaml.gotmpl
-    # kyverno release 自己原本的說明）。使用者這次決定先搬兩個過來
-    # （prevent-namespace-collision、agent-node-pinning），
-    # deny-agent-external-secrets 維持不搬——這個叢集**目前**沒有任何
-    # namespace 真的帶 project/dev-name label、也沒有任何
-    # `agent-{devName}` 這種 ServiceAccount，這兩個 policy 現在裝上去
-    # 不會擋到任何東西，是提前備好的控制層基礎設施：真正會用到這兩個
-    # label/ServiceAccount 命名慣例的多租戶 agent 工作負載，會在另外的
-    # work directory（不是這個 repo）實作，到時候只要照這裡定好的
-    # label/命名慣例建資源，這兩個 policy 就會自動生效，不需要回頭改
-    # 這個專案。
+    # 2026-12-16 使用者定案先搬兩個（prevent-namespace-collision、
+    # agent-node-pinning），deny-agent-external-secrets 當時維持不搬
+    # （「這個叢集目前沒有任何 namespace 真的帶 project/dev-name label、
+    # 也沒有任何 agent-{devName} ServiceAccount」——提前備好、暫無消費者
+    # 的控制層基礎設施）。
     #
-    # 兩個都原封不動照抄參考專案的 CEL 運算式/label 名稱/ServiceAccount
-    # 命名慣例（agent-{devName}，命名空間假設是 default）——沒有為了
-    #「這個專案目前還沒有這些東西」而調整過語意，維持跟參考專案完全
-    # 一致，方便以後真的要接上多租戶 agent 時可以直接對照。CEL
-    # 運算式本身不含雙大括號語法，不會踩 Template-render comment trap，
-    # 不需要任何跳脫處理。
+    # **2026-12-17 情況變了：第三個也搬進來了，而且三個都不再是 inert**
+    # ——同日的 agent 身份模型定案（見 day1.yml「agent 身份模型」那段）
+    # 讓這個叢集自己就有了完全對應的工作負載形狀：day2 的
+    # playbook/day2/create-sa.yml 建的就是 default namespace 的
+    # agent-{devName} SA + 帶 project/dev-name label 的
+    # {devName}-web/{devName}-service namespace——跟參考專案的慣例
+    # byte-for-byte 同形。deny-agent-external-secrets 在這個模型下是
+    # 必要拼圖，不再是提前備好：ESO 的 ClusterSecretStore token 讀得到
+    # 整棵 secret/ 樹，而 RBAC 的 resourceNames 對 CREATE 無效（參考
+    # 檔案自己的註解），agent 自己建 ExternalSecret 時把 remoteRef.key
+    # 指到**別人的** OpenBao 路徑是 RBAC 擋不住的唯一一條跨界通道，
+    # 只有這個 admission policy 擋得住。它的 allowedPrefix
+    # （'secret/' + SA 名稱 + '/'）跟 day1.yml OpenBao 身份模板 policy
+    # 的可寫路徑（secret/agent-{devName}/*）依賴同一個「OpenBao 路徑
+    # 慣例＝SA 名稱」約定——兩邊要一致，見 day1.yml 該 task 的說明。
+    #
+    # 三個都原封不動照抄參考專案的 CEL 運算式/label 名稱/ServiceAccount
+    # 命名慣例（agent-{devName}，命名空間假設是 default）——唯一的語意
+    # 調整是 deny-agent-external-secrets 的 allowedExact 白名單（參考
+    # 專案列的是它家 app 的共用路徑，這裡換成本專案的，見該 task 的
+    # 說明）。CEL 運算式本身不含雙大括號語法，不會踩 Template-render
+    # comment trap，不需要任何跳脫處理。
     - name: '建立 Kyverno ValidatingPolicy：prevent-namespace-collision（防止 namespace 的 project/dev-name label 事後被改成別的值——原封不動照抄參考專案）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
@@ -481,6 +487,99 @@
       become: true
       tags: [rest]
 
+    # 2026-12-17 補搬的第三個（搬運理由見這一段最上面的說明）。兩條規則
+    # 拆成兩個獨立 ValidatingPolicy，照抄參考檔案自己的拆法跟理由（一個
+    # 要檢查 list 裡每個元素、一個直接整個擋）。matchCondition 只認 agent
+    # 身份自己建的 ExternalSecret——cluster-admin（day1.yml/create-sa.yml
+    # 這些 playbook 自己建的 ExternalSecret，像 rustfs-secret）不受限制，
+    # 參考檔案的註解解釋了為什麼一定要這樣（ESO 的 ClusterExternalSecret
+    # controller 幫忙分發的也不能擋）。
+    #
+    # allowedExact 白名單是唯一調整過語意的地方：參考專案列的是它家 app
+    # 的共用路徑（secret/server/minio-* 那串），這裡換成本專案目前唯一的
+    # 「所有 agent 都能讀」共用路徑 secret/rustfs/app-user（RustFS 的共用
+    # S3 SA secret_key——create-sa.yml 已經替每個 dev namespace 預建了
+    # rustfs-secret ExternalSecret，agent 通常不用自己建，但自己重建也
+    # 不該被擋）。之後有新的共用路徑就加進這個 list。
+    - name: '建立 Kyverno ValidatingPolicy：restrict-external-secret-source-path-in-agent-namespace（agent 建的 ExternalSecret 來源路徑只能是自己的 secret/agent-{devName}/* 或白名單共用路徑——RBAC 的 resourceNames 對 CREATE 無效，這條只有 admission 層擋得住）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: policies.kyverno.io/v1
+          kind: ValidatingPolicy
+          metadata:
+            name: restrict-external-secret-source-path-in-agent-namespace
+          spec:
+            validationActions: [Deny]
+            evaluation:
+              background:
+                enabled: false
+            matchConstraints:
+              resourceRules:
+                - apiGroups: ["external-secrets.io"]
+                  apiVersions: ["v1"]
+                  operations: ["CREATE", "UPDATE"]
+                  resources: ["externalsecrets"]
+            matchConditions:
+              - name: is-agent-service-account
+                expression: >-
+                  request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
+              - name: in-agent-namespace
+                expression: >-
+                  namespaceObject.metadata.?labels['dev-name'].orValue('') != ''
+            variables:
+              - name: sa
+                expression: parseServiceAccount(request.userInfo.username)
+              - name: allowedPrefix
+                expression: "'secret/' + variables.sa.Name + '/'"
+              - name: allowedExact
+                expression: >-
+                  ['secret/rustfs/app-user']
+            validations:
+              - expression: >-
+                  object.spec.?data.orValue([]).all(d,
+                    d.remoteRef.key.startsWith(variables.allowedPrefix) || d.remoteRef.key in variables.allowedExact)
+                message: "ExternalSecret 的來源路徑只能是自己的 secret/agent-{devName}/* 或白名單的共用路徑"
+              - expression: >-
+                  object.spec.?dataFrom.orValue([]).all(d,
+                    d.extract.key.startsWith(variables.allowedPrefix) || d.extract.key in variables.allowedExact)
+                message: "ExternalSecret 的來源路徑只能是自己的 secret/agent-{devName}/* 或白名單的共用路徑"
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
+    - name: '建立 Kyverno ValidatingPolicy：block-cluster-external-secret-from-agent（agent 不能建 ClusterExternalSecret——namespace-scoped 的 RoleBinding 本來就授權不到 cluster-scoped 資源，照參考專案留著當保險）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: policies.kyverno.io/v1
+          kind: ValidatingPolicy
+          metadata:
+            name: block-cluster-external-secret-from-agent
+          spec:
+            validationActions: [Deny]
+            evaluation:
+              background:
+                enabled: false
+            matchConstraints:
+              resourceRules:
+                - apiGroups: ["external-secrets.io"]
+                  apiVersions: ["v1"]
+                  operations: ["CREATE", "UPDATE"]
+                  resources: ["clusterexternalsecrets"]
+            matchConditions:
+              - name: is-agent-service-account
+                expression: >-
+                  request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
+            validations:
+              - expression: "false"
+                message: "agent token 不能建立 ClusterExternalSecret"
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
     - name: '建立 ESO 的 ClusterSecretStore（指到 control-panel VM 上既有的 OpenBao——走 caddy-proxy 專用的 8445 port，只收 wg-cluster 子網，見 CLAUDE.md OpenBao 段的「caddy_proxy_openbao_port」說明，不是裝一份新的 OpenBao；server 用 openbao_service_alias 這個固定別名而不是裸 IP，理由見 service-aliases.yaml 開頭的說明：IP literal 依 RFC 6066 不能放進 SNI 欄位。auth 用的 token/caddy-local-ca 這兩個 Secret 已經在上面建好，這個 CR 一 apply 就能直接變成 Ready）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
@@ -520,5 +619,5 @@
         msg:
           - "basic 層已部署完成（kyverno、cnpg、plugin-barman-cloud、cert-manager、trust-manager、reloader、external-secrets）。"
           - "ESO 的 ClusterSecretStore 應該已經是 Ready——openbao-k3s-token/caddy-local-ca 這兩個 Secret 由這支 playbook 自動建立，不需要任何手動步驟。"
-          - "prevent-namespace-collision/enforce-agent-node-pinning 這兩個 Kyverno ValidatingPolicy 也已經建好——照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount），這個叢集目前沒有對應的工作負載，暫時不會擋到任何東西，等其他 work directory 真的接上多租戶 agent 時才會生效。"
+          - "prevent-namespace-collision/enforce-agent-node-pinning/restrict-external-secret-source-path-in-agent-namespace/block-cluster-external-secret-from-agent 這四個 Kyverno ValidatingPolicy 已經建好——照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount）。2026-12-17 起不再是提前備好的 inert 基礎設施：day2 的 create-sa.yml（~/bootstrap/k3s/day2/create-sa.sh）建的 SA/namespace 就是這個形狀，policy 會真的生效。"
           - "下一步：day1 層（含 2026-12-16 併入的 monitor：kube-prometheus-stack + perses-operator）用 ~/bootstrap/k3s/day1/apply.sh（root 執行，會先問 Perses/argo-workflows 要用的 hostname，再自己做前提檢查、讀 -e 環境名稱）。"

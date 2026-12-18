@@ -107,7 +107,7 @@
     - /srv/ansible/var/images.yaml # forgejo_image/forgejo_db_image
     - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_user/caddy_proxy_internal_port——原本在下面 vars: 用字面值寫死，使用者質疑過「不是已經有 var/caddy-proxy.yaml 了，幹嘛還要寫死」才改掉：寫死那份完全沒有真正的技術理由，單純是歷史上 copy-paste 下來的慣例（而且這個慣例後來在 rustfs-install.yml 上實際造成過 undefined 變數的 bug），var/caddy-proxy.yaml 本來就是這兩個常數唯一的權威來源，改成跟 caddy-proxy-install.yml/perses-install.yml/dex-install.yml 一樣直接 vars_files 讀，單一來源，不會再有「忘記補字面值」這一類問題
     - /srv/ansible/var/global/service-aliases.yaml # forgejo_service_alias——渲染 forgejo.caddy 要用，見該檔案開頭「DNS 不能是服務的唯一識別值」那段說明
-    - /srv/ansible/var/global/k3s-ingress.yaml # k3s_argo_webhook_hostname——compose.yml 的 extra_hosts 要用，見下面那段跟該檔案自己的完整說明
+    - /srv/ansible/var/global/k3s-ingress.yaml # k3s_argo_webhook_hostname/k3s_traefik_web_node_port——compose.yml 的 extra_hosts 跟結尾的 instance-wide webhook 註冊（投遞 URL）都要用，見各自那段跟該檔案自己的完整說明
     # wireguard_cluster_vm_address 不再從 var/global/wireguard.yaml 讀——
     # 那份檔案裡的值是 build time 依 deploy_environment 猜好的字面值，config.sh 的
     # run_navigator() 現在對每一支 playbook 無條件用 --extra-vars 蓋這個
@@ -543,6 +543,241 @@
       changed_when: forgejo_admin_create.rc == 0
       no_log: true # 指令列裡有 forgejo_admin_password 明文
 
+    # ────────────── instance-wide webhook 註冊（2026-12-18 從 day1.yml 搬來） ──────────────
+    # 使用者定案搬家的理由：註冊這個 webhook 需要的東西在這支 playbook
+    # 執行的當下全部已經齊了，沒有任何真正的 k3s 依賴——
+    #   - admin 帳密：就是上面剛向 OpenBao 要到的 forgejo_admin_password
+    #     （day1.yml 原本反而要繞「forgejo-admin ExternalSecret → 等 ESO
+    #     同步 → 讀 k8s Secret」一大圈，只為了拿一個 OpenBao 本來就讀得到
+    #     的值——那個 ExternalSecret 跟著整段一起刪掉了）；
+    #   - HMAC 簽章密鑰：encode.sh forgejo/webhook（跟 admin 密碼同一個
+    #     冪等模式）；在這裡先生成，day1.yml 的 argo-webhook-secret
+    #     ExternalSecret 之後同步到的是同一把——encode.sh 重跑拿回同值，
+    #     順序無關。順帶消掉了原本「hook 先註冊、secret 後補 → 舊 hook
+    #     永遠用無簽章方式送」那個已知缺口：現在 hook 跟 secret 一定在
+    #     同一次執行裡一起出生。
+    #   - 投遞 URL 的兩個常數（k3s_argo_webhook_hostname/
+    #     k3s_traefik_web_node_port）：本來就從 var/global/k3s-ingress.yaml
+    #     讀（上面 compose.yml 的 extra_hosts 已經在用同一份）。
+    # webhook 是 Forgejo 自己的狀態，歸這支 playbook 管；k3s 側真正的
+    # k8s 資源（EventSource/Ingress/argo-webhook-secret ExternalSecret）
+    # 留在 day1.yml，邊界跟「服務自身狀態 vs 叢集資源」一致。
+    #
+    # 註冊當下 k3s 幾乎一定還不存在，這個 URL 暫時打不通——沒關係：這個
+    # 時間點整台 Forgejo 連一個 repo 都沒有，不可能有 push 要投遞；等
+    # day1 層把 EventSource/Ingress 建起來，這個 URL 自然就通了。Forgejo
+    # 對投遞失敗只會記在 hook 的 delivery 紀錄裡，不會停用 hook。
+    #
+    # 設計本身（instance-wide、只訂 push）照搬 day1.yml 原本的定案，細節
+    # 不重複贅述，重點：
+    #   - POST /admin/hooks 建的是**一個**系統層級 webhook，整台 Forgejo
+    #     上任何 repo（不分 organization、不分使用者）的 push 都會打進
+    #     同一個 argo-events EventSource；篩選是下游 Sensor 的事，這層
+    #     只轉發。org-level（POST /orgs/{org}/hooks）討論過被否決——
+    #     instance-wide 連 org 都不用先建。
+    #   - events 只訂 [push]，不加 pull_request——跟參考專案
+    #     /var/projects/lg-laravel 的真實行為一致（它的 EventSource/
+    #     webhook 註冊/Sensor 過濾三處都只處理 push，PR 事件從來沒有進過
+    #     那條 CI），不是漏掉。
+    #   - 冪等靠先 GET 既有清單、比對 config.url 存在就跳過 POST——服務
+    #     本身的狀態才是 ground truth，不靠檔案標記。已知的小缺口照舊：
+    #     只比對 url 不比對 secret，真要處理遷移得改成每次 PATCH，目前
+    #     沒有任何真機裝過舊版 hook，不是會發生的情境。
+    #   - Unverified：GET/POST /admin/hooks 的確切回應格式沒有在真正的
+    #     Forgejo 上測過，是比對官方 API 文件推出來的。
+    #
+    # API 走 loopback 直連（127.0.0.1:{{ forgejo_internal_http_port }}），
+    # 跟上面健康檢查同一條路、同一個理由：這個時間點 caddy-proxy 還沒吃到
+    # forgejo.caddy（統一 reload 在 apply.sh 鏈尾的 caddy-reload.yml），
+    # https://{{ forgejo_hostname }} 這條路還不通。day1.yml 原本走的是
+    # caddy 那條（它執行時 caddy 早就好了），搬過來就得換。
+    #
+    # POST 失敗是**硬失敗**，不像 day1.yml 原本 failed_when: false 軟跳過
+    # ——這支 playbook 失敗就不會走到結尾的自刪，bootstrap-services 重跑
+    # 時會整支重來，這才是正確的重試路徑；軟跳過會讓 playbook 照樣自刪，
+    # webhook 從此沒有任何補註冊的入口。
+
+    - name: '向 OpenBao 要 Forgejo webhook 的 HMAC 簽章密鑰（第一次呼叫才會現場生成，之後重跑直接拿回同一個值；day1.yml 的 argo-webhook-secret ExternalSecret 同步的就是這一把）'
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/encode/openbao.sh forgejo/webhook secret=generate
+      delegate_to: ansible_runner_host
+      register: forgejo_webhook_secret_result
+      changed_when: false
+      no_log: true
+
+    # forgejo_webhook_url 這個 fact——POST body 跟冪等比對的 when 條件
+    # 共用同一個來源，不在兩個地方各寫一次字面值。
+    - name: '解析 webhook 密鑰、組投遞 URL'
+      ansible.builtin.set_fact:
+        forgejo_webhook_secret: "{{ (forgejo_webhook_secret_result.stdout | from_json).secret }}"
+        forgejo_webhook_url: "http://{{ k3s_argo_webhook_hostname }}:{{ k3s_traefik_web_node_port }}/forgejo"
+      no_log: true
+
+    - name: '查既有的 instance-wide webhook 清單（冪等判斷用，避免重跑時疊加重複的 hook）'
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ forgejo_internal_http_port }}/api/v1/admin/hooks"
+        method: GET
+        user: administrator
+        password: "{{ forgejo_admin_password }}"
+        force_basic_auth: true
+        status_code: [200]
+      register: forgejo_existing_hooks
+      delegate_to: ansible_runner_host
+      no_log: true
+
+    # config.secret 跟 day1.yml 建的 EventSource 的 webhookSecret 是同
+    # 一把密鑰（同一個 OpenBao 路徑 secret/forgejo/webhook）：Forgejo 收
+    # 到這個值之後，每次送出 webhook payload 都會用它算 HMAC 簽章（見
+    # X-Hub-Signature-256 header），EventSource 那邊才驗得過；兩邊不是
+    # 同一把的話，所有 webhook 都會被當成簽章驗證失敗擋下。
+    - name: '建立 instance-wide webhook（type: gitea，接 argo-events 的 forgejo-webhook EventSource；config.url 已存在就跳過，不重複建立）'
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ forgejo_internal_http_port }}/api/v1/admin/hooks"
+        method: POST
+        user: administrator
+        password: "{{ forgejo_admin_password }}"
+        force_basic_auth: true
+        body_format: json
+        body:
+          type: gitea
+          config:
+            url: "{{ forgejo_webhook_url }}"
+            content_type: json
+            secret: "{{ forgejo_webhook_secret }}"
+          events: [push]
+          active: true
+        status_code: [201]
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: "forgejo_webhook_url not in (forgejo_existing_hooks.json | default([]) | map(attribute='config') | map(attribute='url', default='') | list)"
+
+    # ────────────── argo-ci 的 Forgejo access token（2026-12-18） ──────────────
+    #
+    # k3s 側 CI pipeline（lg-laravel 的 argo-ci WorkflowTemplate）要
+    # git clone repo + 回報 commit status 回 Forgejo，用的是一把
+    # write:repository scope 的 Forgejo access token——照抄參考專案
+    # /var/projects/lg-laravel 的 openbao:seed-argo-ci（scripts/tasks/
+    # openbao.yaml:580，它存在 secret/server/argo-ci；這裡歸進既有的
+    # forgejo/ 樹叫 secret/forgejo/argo-ci，跟 admin/webhook 並列——本
+    # 專案的 OpenBao 第一層一直是按服務分，沒有 server/ 這個前綴慣例）。
+    # k8s 側的消費靠 day1.yml 建的 argo-ci-secret ExternalSecret（
+    # argo-workflow namespace——CI pod 跑在那裡，跟參考專案一樣**不是**
+    # 發進 agent 的 namespace）。
+    #
+    # 放這支 playbook 的理由跟上面 webhook 註冊一字不差：token 是
+    # Forgejo 核發、記在 Forgejo 自己 DB 裡的狀態，歸它的 install
+    # playbook 管，而且鑄造只需要 admin 帳密（上面已經有了）+ loopback
+    # API + OpenBao，零 k3s 依賴。
+    #
+    # 參考專案 2026-11-10 的真實教訓（它自己註解記的）原樣搬過來：
+    # **OpenBao 裡有值不等於 token 還有效**——token 記在 Forgejo 的 DB，
+    # forgejo-db 重建（volume 清掉重啟）後 Forgejo 完全不認得舊 token，
+    # 但 OpenBao 的舊值不會跟著失效，所以每次都要實際打一次 Forgejo API
+    # 驗證，失敗就重新申請＋覆寫。驗證端點要挑 token 自己的 scope
+    # （write:repository）真的覆蓋到的——參考專案警告 GET /user 需要
+    # read:user、這把 token 沒有、會回 403（認證成功但權限不足），不能
+    # 當有效性判斷；它用 GET /repos/{owner}/{repo}，但那需要一個已知的
+    # repo 路徑，這裡的設計是 instance-wide、不假設任何 repo 存在，改用
+    # GET /user/repos（列自己的 repo，空列表也是 200；write:repository
+    # 涵蓋 read:repository——**Unverified**：這個 scope 涵蓋假設沒實機
+    # 驗過，如果真機上這個端點對這把 token 回 403，換成要求操作者提供
+    # 一個已知 repo 不值得，改驗 POST /markup 之類無 scope 端點也不對
+    # ——到時候再挑）。
+    - name: '讀 OpenBao 裡既有的 argo-ci token（路徑不存在是正常情況——第一次跑；openbao-cli.sh 對 404 會失敗，所以這裡直接收下失敗再判斷）'
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh forgejo/argo-ci
+      delegate_to: ansible_runner_host
+      register: forgejo_argo_ci_existing_raw
+      failed_when: false
+      changed_when: false
+      no_log: true
+
+    - name: '解析既有 token（讀不到就是空字串）'
+      ansible.builtin.set_fact:
+        forgejo_argo_ci_existing_token: "{{ (forgejo_argo_ci_existing_raw.stdout | from_json).token | default('') if forgejo_argo_ci_existing_raw.rc == 0 else '' }}"
+      no_log: true
+
+    - name: '驗證既有 token 在 Forgejo 那邊還有效（forgejo-db 重建過的話 OpenBao 舊值會失效——參考專案 2026-11-10 的教訓，見上面的說明）'
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ forgejo_internal_http_port }}/api/v1/user/repos?limit=1"
+        method: GET
+        headers:
+          Authorization: "token {{ forgejo_argo_ci_existing_token }}"
+        status_code: [200, 401, 403]
+      register: forgejo_argo_ci_token_check
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: forgejo_argo_ci_existing_token | length > 0
+
+    - name: '判定要不要重新申請（沒有既有值，或驗證不是 200）'
+      ansible.builtin.set_fact:
+        forgejo_argo_ci_needs_mint: "{{ forgejo_argo_ci_existing_token | length == 0 or (forgejo_argo_ci_token_check.status | default(0)) != 200 }}"
+
+    # 固定名稱 argo-ci + 先刪後建，取代參考專案的 argo-ci-$(date +%s)
+    # 時間戳命名：token 名稱在 Forgejo 是 per-user 唯一的，固定名稱直接
+    # POST 會在「OpenBao 值丟了/失效但 Forgejo 那筆還在」的情境撞名；
+    # 時間戳閃開撞名的代價是每次重發都累積一筆沒人記得的孤兒 token。
+    # 先 DELETE（404 = 本來就沒有，也是成功）再 POST，兩個問題都沒有。
+    - name: '刪掉 Forgejo 上既有的 argo-ci token（重新申請前的清場；404 表示本來就沒有，一樣算成功）'
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ forgejo_internal_http_port }}/api/v1/users/administrator/tokens/argo-ci"
+        method: DELETE
+        user: administrator
+        password: "{{ forgejo_admin_password }}"
+        force_basic_auth: true
+        status_code: [204, 404, 422]
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: forgejo_argo_ci_needs_mint
+
+    - name: '向 Forgejo 申請新的 argo-ci token（scope write:repository——clone + 回報 commit status 都在這個範圍；sha1 欄位只有建立當下拿得到明文）'
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ forgejo_internal_http_port }}/api/v1/users/administrator/tokens"
+        method: POST
+        user: administrator
+        password: "{{ forgejo_admin_password }}"
+        force_basic_auth: true
+        body_format: json
+        body:
+          name: argo-ci
+          scopes: ["write:repository"]
+        status_code: [201]
+      register: forgejo_argo_ci_mint_result
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: forgejo_argo_ci_needs_mint
+
+    # 寫回 OpenBao 要能**覆寫**（失效重發的情境），encode.sh 刻意不支援
+    # 覆寫（它的冪等就是「有值原樣回傳」），所以這裡直接打 OpenBao 的
+    # API。root_token 的取得用 become_user: openbao 讀 init.json——那份
+    # 檔案的擁有者就是 openbao（openbao-install.yml 為了讓服務 playbook
+    # 能 sudo -u openbao 跑 encode.sh 而改的，見該檔案的說明），
+    # ansible-runner 的既有 sudoers（ALL=(%podman-svc)）就涵蓋，不需要
+    # 任何新授權。sealed 的情況不用另外處理：這支 playbook 前面的
+    # encode.sh 呼叫（source config.sh）已經自動解封過了。
+    - name: '讀 init.json（要 root_token 覆寫 KV——用 openbao 身份讀它自己擁有的檔案，走既有 sudoers）'
+      ansible.builtin.slurp:
+        src: /srv/openbao/secrets/init.json
+      delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ openbao_user | default('openbao') }}"
+      register: forgejo_argo_ci_openbao_init
+      no_log: true
+      when: forgejo_argo_ci_needs_mint
+
+    - name: '把新 token 寫進 OpenBao 的 secret/forgejo/argo-ci（KV v2 POST 直接蓋新版本——舊版本留在版本歷史，跟 encode.sh 的不覆寫慣例不同，這條路徑的語意本來就是「以 Forgejo 的現況為準」）'
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8200/v1/secret/data/forgejo/argo-ci"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ (forgejo_argo_ci_openbao_init.content | b64decode | from_json).root_token }}"
+        body_format: json
+        body:
+          data:
+            token: "{{ forgejo_argo_ci_mint_result.json.sha1 }}"
+        status_code: [200, 204]
+      delegate_to: ansible_runner_host
+      no_log: true
+      when: forgejo_argo_ci_needs_mint
+
     # ────────────────────────── 收尾 ──────────────────────────
 
     - name: '印出結果（journalctl -u bootstrap-forgejo 看得到這段）'
@@ -550,6 +785,8 @@
         msg:
           - "Forgejo 已就緒：https://{{ forgejo_hostname }}（透過 caddy-proxy 連）"
           - "admin 帳號：administrator，密碼交給 OpenBao 管理，sudo /srv/scripts/openbao/decode/openbao.sh 查"
+          - "instance-wide webhook（push → argo-events EventSource）已註冊：{{ forgejo_webhook_url }}——k3s 側的 EventSource/Ingress 由 day1 層建立，在那之前投遞會失敗是預期行為"
+          - "argo-ci 的 Forgejo access token（write:repository）已就緒（這次{{ '重新申請並覆寫了 OpenBao' if forgejo_argo_ci_needs_mint else '沿用既有值，驗證仍有效' }}）：secret/forgejo/argo-ci——k3s 側由 day1.yml 的 argo-ci-secret ExternalSecret 同步進 argo-workflow namespace 給 CI pipeline 用"
 
     - name: '刪掉 forgejo-install.yml（playbook 自己——跑完就沒用了，跟 harbor-install.yml 同一個理由；不再有一份專屬的 forgejo_runtime_vars.yml 要一起清掉——var/forgejo.yaml/images.yaml/wireguard.yaml/caddy-proxy.yaml 現在是 /srv/ansible/var/ 底下的永久共用基礎設施，見 debian.yml「/srv/ansible/var/」那段的完整說明。var/volumes.yaml 一樣不動，刻意留著給以後的 RustFS 相關 playbook 讀，見它自己開頭的說明）'
       ansible.builtin.file:

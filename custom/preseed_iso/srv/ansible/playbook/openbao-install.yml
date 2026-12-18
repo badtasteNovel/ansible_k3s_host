@@ -218,7 +218,52 @@
         group: "{{ openbao_user }}"
         mode: "0750"
 
-    - name: "裝 Quadlet .container 檔案（~openbao/.config/containers/systemd/openbao.container）——User={{ openbao_runtime_uid }}:{{ openbao_runtime_gid }} 用上面現場探測出來的真實值（不是寫死的數字），兩個 Volume= 都帶 :z,ro,U / :z,rw,U；為什麼要探測 UID、為什麼要 :U、為什麼改用 Quadlet，完整理由都在本檔案開頭的說明，這裡不重複"
+    # ────────────────── Network=pasta:-T,6443（2026-12-17 新增） ──────────────────
+    #
+    # 原本這個容器完全沒有 Network=（預設 rootless 網路就夠用——它只把
+    # API 發布在 127.0.0.1，沒有任何容器網路上的對端：caddy-proxy 是從
+    # 自己那邊用 pasta:-T,{{ openbao_api_port }} 繞 host loopback 連過來
+    # 的，不是走容器網路）。
+    #
+    # 改成 pasta 的唯一理由是 OpenBao 的 Kubernetes auth method（day1.yml
+    # 那段「agent 的 OpenBao 身份」，2026-12-17 新增）：pod 拿自己的
+    # ServiceAccount token 打 auth/kubernetes/login 的時候，OpenBao 必須
+    # **反過來**呼叫 k3s apiserver 的 TokenReview 端點去驗證那張 token 是
+    # 真的——這是這個專案第一次有「容器主動連 apiserver」這種方向的流量。
+    #
+    # 走 127.0.0.1:6443 而不是這台 VM 的 wg 位址，兩個理由：
+    #   1. pasta 的 -T 正是「容器連 host loopback 的某個埠」這個專案的
+    #      既有慣用法（CLAUDE.md 記的 project-wide 做法），連到 host 自己
+    #      的非 loopback 位址反而會踩 pod→host-self-address 那個 bug class
+    #      （封包繞回 INPUT 鏈、被 ufw default deny 默默丟掉），還要再補
+    #      ufw 規則；-T 走 lo，ufw 本來就放行，一條規則都不用加。
+    #   2. TLS 驗證過得了：k3s 的 tls-san 同時帶了 wg 位址**跟**
+    #      '127.0.0.1'（見 etc/rancher/k3s/config.yaml.d/99-node.yaml.j2），
+    #      所以用 127.0.0.1 當 kubernetes_host 時 apiserver 那張憑證依然
+    #      合法，不需要關掉憑證驗證。
+    #
+    # 埠號寫字面值 6443 而不是拉一個變數進來：day0/install.yml 整支也是
+    # 一路寫字面值 6443（那是 k3s 的固定埠，不是這個專案選的），而且這支
+    # playbook 的 vars_files 沒有、也不該為了一個常數去掛 var/k3s.yaml
+    # （它是 VM bootstrap 階段跑的，k3s 那時還不存在）。
+    #
+    # Unverified：pasta 的 -T 把「目標埠在容器啟動當下根本還沒有人監聽」
+    # （這支 playbook 跑的時候 k3s 一定還沒裝）這種情況處理成單純的轉送
+    # 規則、不是啟動期連線檢查——照 pasta 的設計應該如此，但沒有實機確認
+    # 過；如果 openbao.service 在全新 VM 上啟動失敗，這一行是第一個要查的
+    # 地方。
+    #
+    # **既有 VM 要手動重啟一次才會生效**：下面那個 task 跑的是
+    # `systemctl --user start`（不是 restart），對已經在跑的服務是 no-op
+    # ——所以在這一行加上去之前就建好的 VM，重跑 apply.sh 只會更新這個
+    # .container 檔案的內容，容器本身還是用舊的網路設定在跑，day1.yml 的
+    # TokenReview 會連不到 apiserver。那些 VM 要自己跑一次
+    # `sudo -u {{ openbao_user }} XDG_RUNTIME_DIR=/run/user/$(id -u {{ openbao_user }}) systemctl --user restart openbao.service`
+    # （重啟後 OpenBao 會回到 sealed，照常走 host 側的解封流程）。刻意不把
+    # 那個 task 改成 restart：apply.sh 本來就設計成可以反覆重跑，改成
+    # restart 等於每跑一次就中斷一次服務，代價比「新功能上線那一次要手動
+    # 重啟」大得多。
+    - name: "裝 Quadlet .container 檔案（~openbao/.config/containers/systemd/openbao.container）——User={{ openbao_runtime_uid }}:{{ openbao_runtime_gid }} 用上面現場探測出來的真實值（不是寫死的數字），兩個 Volume= 都帶 :z,ro,U / :z,rw,U；為什麼要探測 UID、為什麼要 :U、為什麼改用 Quadlet，完整理由都在本檔案開頭的說明，這裡不重複；Network=pasta:-T,6443 的理由見上面那段"
       ansible.builtin.copy:
         dest: "/home/{{ openbao_user }}/.config/containers/systemd/openbao.container"
         owner: "{{ openbao_user }}"
@@ -234,6 +279,7 @@
           ContainerName=openbao
           Image={{ openbao_image }}
           User={{ openbao_runtime_uid }}:{{ openbao_runtime_gid }}
+          Network=pasta:-T,6443
           PublishPort=127.0.0.1:{{ openbao_api_port }}:{{ openbao_api_port }}
           Volume={{ openbao_home }}/config.hcl:/openbao/config/config.hcl:z,ro,U
           Volume={{ openbao_data_mount_path }}:/openbao/data:z,rw,U

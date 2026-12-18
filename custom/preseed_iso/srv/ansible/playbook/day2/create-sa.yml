@@ -1,9 +1,18 @@
 ---
 
-# day2：新 dev（agent）加入叢集時，control-panel 側發給他的一整套 k8s
-# 身份跟資源。操作者透過 ~/bootstrap/k3s/day2/create-sa.sh 跑（問一個
-# dev_name 再 run_navigator 進來），每個新 dev 跑一次；重跑同一個
-# dev_name 是冪等的（全部 kubernetes.core.k8s state: present）。
+# day2：新 dev（agent）或既有 dev 的新 project 加入叢集時，control-panel
+# 側發給他的一整套 k8s 身份跟資源。操作者透過
+# ~/bootstrap/k3s/day2/apply-sa.sh 跑（sa-form 問 project/dev 兩個名稱 →
+# create-sa.sh 讀 stdin JSON → run_navigator 進來），每個 (dev, project)
+# 組合跑一次。
+#
+# 冪等語意（2026-12-18 使用者定案的行為，實作上就是每個資源各自
+# kubernetes.core.k8s state: present）：SA（agent-{dev}）已存在就不重建
+# ——state: present 對已存在的資源本來就是 no-op，外加下面一個明確的
+# 存在性檢查讓輸出講得出「沿用既有 SA」；SA 存在但某個 namespace 不存在
+# （**同一個 dev 接第二個 project 的正常情境**——SA 只跟 dev 綁、
+# namespace 跟 (dev, project) 綁）就補建缺的 namespace + 它的 RBAC/憑證
+# 配套，因為每個資源的 state: present 彼此獨立，天然就是「缺什麼補什麼」。
 #
 # ────────────── 為什麼存在（2026-12-17 身份模型定案） ──────────────
 #
@@ -26,37 +35,52 @@
 #         node——消費者是參考專案 uninstall-agent.yaml 那種「agent node
 #         重建後清掉舊 node 物件重新加入」的流程，resourceNames 鎖死
 #         只能碰自己的）。
-#   沒搬：pulse namespace（這裡沒有那個服務）、gateway namespace 的
-#         agent-domain-ca Role（這裡沒有 gateway——CA 是 trust-manager
-#         Bundle 投射到每個 namespace 的 caddy-local-ca-bundle Secret，
-#         server-agent-deploy 的 secrets get 已經讀得到，不需要特殊
-#         權限）。
+#   沒搬：gateway namespace 的 agent-domain-ca Role（這裡沒有 gateway
+#         ——CA 是 trust-manager Bundle 投射到每個 namespace 的
+#         caddy-local-ca-bundle Secret，server-agent-deploy 的 secrets
+#         get 已經讀得到，不需要特殊權限）。pulse namespace 原本也在
+#         沒搬清單（「這裡沒有那個服務」），2026-12-18 使用者定案收回來
+#         ——三個 namespace 用同一條公式，pulse 不例外。
 # 另一個刻意差異：namespace 由這裡直接建（使用者指定的流程），參考專案
 # 是只發權限、agent 拿到 kubeconfig 後自己建——上面 create-namespace
 # 權限照發，所以兩種路都通。
 #
-# 建的東西（dev_name 以 alice 為例）：
-#   - namespace alice-web、alice-service（帶 project/dev-name label——
+# ────────────── namespace 命名公式（2026-12-18 修正為三段式） ──────────────
+#
+# {DEV_NAME}-{PROJECT}-{層}，層 = web/service/pulse，跟參考專案的 stage
+# （多節點 agent）慣例一字不差（例：ryan-sureway-web）。參考專案那邊
+# DEV_NAME 來自各開發者自己的 .env.task、PROJECT 來自 meta.json，而且
+# 同一條公式存在三個地方且互相一致（playbook 的計算 task、
+# agent-stage.yaml、eso-agent chart 的 values）——這裡 control-panel 不
+# 持有任何 agent 專案的 meta，兩個值都由 sa-form 表單現場問。
+#
+# 建的東西（dev=ryan、project=sureway 為例）：
+#   - namespace ryan-sureway-web / ryan-sureway-service /
+#     ryan-sureway-pulse（帶 project/dev-name label——
 #     deny-agent-external-secrets 的 matchCondition 跟
 #     prevent-namespace-collision 都認 label，不是認名字）
-#   - SA agent-alice（住 default——SA 的「住所」跟「權限在哪」是兩件事，
+#   - SA agent-ryan（住 default——SA 的「住所」跟「權限在哪」是兩件事，
 #     RoleBinding 的 subject 跨 namespace 指它完全合法；參考專案同款，
-#     day0/1.yml 兩個移植的 ValidatingPolicy、day1.yml 的 OpenBao 身份
-#     模板 policy 認的都是 system:serviceaccount:default:agent-* 這個
-#     形狀，SA 放哪裡不能自己發明）
-#   - 兩個 namespace 各一條 agent-alice-deploy / agent-alice-view
+#     day0/1.yml 移植的 ValidatingPolicy、day1.yml 的 OpenBao 身份模板
+#     policy 認的都是 system:serviceaccount:default:agent-* 這個形狀，
+#     SA 放哪裡不能自己發明）。**SA 名稱只含 dev、不含 project**——跟
+#     參考專案一致，一個 dev 跨幾個 project 都是同一個身份、同一把
+#     token、同一棵 OpenBao 可寫子樹（secret/agent-{dev}/*）
+#   - 三個 namespace 各一條 agent-ryan-deploy / agent-ryan-view
 #     RoleBinding（綁共用的 server-agent-deploy / server-agent-view
 #     ClusterRole——ClusterRole 本身也是這支 playbook 無條件維護的，
 #     self-heal，跟 policy 無條件 PUT 同一個理由）
-#   - agent-alice-create-namespace ClusterRoleBinding（綁共用的
-#     server-agent-create-namespace）、agent-alice-node
-#     ClusterRole/ClusterRoleBinding（get/delete 名字叫 alice 的 node）
+#   - agent-ryan-create-namespace ClusterRoleBinding（綁共用的
+#     server-agent-create-namespace）、agent-ryan-node
+#     ClusterRole/ClusterRoleBinding（get/delete 名字叫 ryan 的 node）
 #     ——理由見上面的權限清單對照
-#   - 兩個 namespace 各一份 rustfs-secret（ExternalSecret）、
+#   - 三個 namespace 各一份 rustfs-secret（ExternalSecret）、
 #     rustfs-endpoint（ConfigMap）、openbao-endpoint（ConfigMap）——
 #     agent workload 連 RustFS S3 / 登入 OpenBao 要用的配套，原本
 #     （2026-12-17 同日稍早的單一共用 SA 設計）放在單一 namespace，
-#     跟著模型一起改成 per-dev 各一份
+#     跟著模型一起改成 per-namespace 各一份（pulse 也拿一份——統一
+#     迴圈不特判；對同一個 dev 這不增加任何新的暴露面，deploy
+#     RoleBinding 本來就給它三個 namespace 的 secrets 讀取）
 #
 # **token 直接在這支發、印在最後的輸出裡**（2026-12-18 使用者定案：
 # 操作者自己把它存起來、拿去 agent 側的設定輸入）。形式不是參考專案的
@@ -83,17 +107,30 @@
   vars_files:
     - /srv/ansible/var/k3s.yaml # k3s_config_dir
 
-  # dev_name 由 create-sa.sh 用 --extra-vars 帶進來（它自己會先問+驗證，
-  # 這裡的 assert 是「表單已經擋過，但也要擋直接 ansible-playbook 呼叫」
-  # 的第二道，跟 debian.yml 對 wireguard_cluster_cidr 的待遇一致）。
+  # dev_name/project_name 由 create-sa.sh 用 --extra-vars 帶進來
+  # （sa-form 表單＋create-sa.sh 都各驗過一輪，這裡的 assert 是「擋直接
+  # ansible-playbook 呼叫」的第三道，跟 debian.yml 對
+  # wireguard_cluster_cidr 的待遇一致）。
 
   tasks:
-    - name: '檢查 dev_name 格式（RFC 1123 label：小寫英數+連字號、頭尾英數——它會變成 namespace/SA 名稱的一部分；長度上限 40 是給 -service 尾綴留空間，namespace 名稱上限 63）'
+    - name: '檢查 dev_name/project_name 格式（RFC 1123 label 片段：小寫英數+連字號、頭尾英數——會組成 namespace/SA 名稱；合計 ≤ 54 讓 {dev}-{project}-service 塞得進 namespace 的 63 字元上限）'
       ansible.builtin.assert:
         that:
           - dev_name is defined
-          - dev_name is match('^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$')
-        fail_msg: 'dev_name 未定義或格式不合法（^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$）——這支 playbook 要透過 ~/bootstrap/k3s/day2/create-sa.sh 跑，不要直接呼叫'
+          - dev_name is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')
+          - project_name is defined
+          - project_name is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')
+          - (dev_name | length) + (project_name | length) <= 54
+        fail_msg: 'dev_name/project_name 未定義、格式不合法或合計超長——這支 playbook 要透過 ~/bootstrap/k3s/day2/apply-sa.sh 跑，不要直接呼叫'
+
+    # 三段式命名公式的唯一出處——下面所有 per-namespace 的迴圈都吃這個
+    # list，不在六個 task 各自拼一次字面值。
+    - name: '算出這個 (dev, project) 的三個 namespace 名稱'
+      ansible.builtin.set_fact:
+        day2_agent_namespaces:
+          - "{{ dev_name }}-{{ project_name }}-web"
+          - "{{ dev_name }}-{{ project_name }}-service"
+          - "{{ dev_name }}-{{ project_name }}-pulse"
 
     # ────────────────────────── 前提：k3s 已經活著 ──────────────────────────
     - name: '確認 k3s 在運行（跟 day1.yml 同一個 ground truth——直接問 API）'
@@ -223,15 +260,15 @@
       delegate_to: ansible_runner_host
       become: true
 
-    # ────────────────────────── per-dev 的 namespace ──────────────────────────
+    # ──────────────────── per-(dev, project) 的 namespace ────────────────────
     #
     # label 的消費者：dev-name 是 day0/1.yml 的 deny-agent-external-secrets
     # 的 matchCondition（namespace 沒這個 label 的話 agent 的 ExternalSecret
     # 來源路徑限制不會生效）跟 prevent-namespace-collision（UPDATE 時 label
-    # 不准被改掉）；project 是參考專案同款 label，這個專案目前一個 dev 就是
-    # 一個 project，兩個 label 同值——等真的出現「多個 dev 共一個 project」
-    # 的需求再分家，先維持參考專案的 label 形狀讓 policy 原樣可用。
-    - name: '建立 {{ dev_name }}-web / {{ dev_name }}-service namespace（帶 project/dev-name label）'
+    # 不准被改掉）；project 是參考專案同款 label——2026-12-18 起有自己的
+    # 真實值（sa-form 問來的 project_name），不再是跟 dev-name 同值的
+    # 佔位。
+    - name: '建立 {{ day2_agent_namespaces | join(" / ") }} namespace（帶 project/dev-name label）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -241,16 +278,30 @@
           metadata:
             name: "{{ item }}"
             labels:
-              project: "{{ dev_name }}"
+              project: "{{ project_name }}"
               dev-name: "{{ dev_name }}"
-      loop:
-        - "{{ dev_name }}-web"
-        - "{{ dev_name }}-service"
+      loop: "{{ day2_agent_namespaces }}"
       delegate_to: ansible_runner_host
       become: true
 
     # ────────────────────────── per-dev 的 SA + RoleBinding ──────────────────────────
-    - name: '建立 agent-{{ dev_name }} ServiceAccount（住 default——SA 的住所跟權限範圍是兩件事，理由見檔案開頭；day1.yml 的 OpenBao agent-writer role 綁的就是 default namespace，這個 SA 一建好就能登入 OpenBao 寫 secret/agent-{{ dev_name }}/*）'
+    #
+    # SA 存在就跳過建立（使用者 2026-12-18 明確要求的語意）——其實
+    # state: present 對已存在的 SA 本來就是 no-op，這個檢查的實際價值是
+    # 讓最後的輸出講得出「沿用既有 SA」還是「新建」，以及讓「同 dev 接
+    # 第二個 project」的重跑在紀錄上看得出走的是補 namespace 的路。
+    - name: '查 agent-{{ dev_name }} ServiceAccount 存不存在'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: v1
+        kind: ServiceAccount
+        name: "agent-{{ dev_name }}"
+        namespace: default
+      register: day2_agent_sa_check
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '建立 agent-{{ dev_name }} ServiceAccount（已存在就跳過；住 default——SA 的住所跟權限範圍是兩件事，理由見檔案開頭；day1.yml 的 OpenBao agent-writer role 綁的就是 default namespace，這個 SA 一建好就能登入 OpenBao 寫 secret/agent-{{ dev_name }}/*）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -262,13 +313,14 @@
             namespace: default
       delegate_to: ansible_runner_host
       become: true
+      when: day2_agent_sa_check.resources | length == 0
 
     # RoleBinding 是 namespace-scoped：就算引用的是 ClusterRole，效力也
     # 鎖死在它自己的 namespace 內——agent-alice 的綁定只存在 alice-web/
     # alice-service，碰 bob-web 時 apiserver 直接 403。使用者要的兩個隔離
     # 需求（agent 不互相干擾、各自的東西分得清楚）就是這一層原生給的，
     # 不需要任何 admission policy 幫忙。
-    - name: '在兩個 namespace 各綁 server-agent-deploy 給 agent-{{ dev_name }}'
+    - name: '在三個 namespace 各綁 server-agent-deploy 給 agent-{{ dev_name }}'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -286,13 +338,11 @@
             - kind: ServiceAccount
               name: "agent-{{ dev_name }}"
               namespace: default
-      loop:
-        - "{{ dev_name }}-web"
-        - "{{ dev_name }}-service"
+      loop: "{{ day2_agent_namespaces }}"
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '在兩個 namespace 各綁 server-agent-view 給 agent-{{ dev_name }}'
+    - name: '在三個 namespace 各綁 server-agent-view 給 agent-{{ dev_name }}'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -310,9 +360,7 @@
             - kind: ServiceAccount
               name: "agent-{{ dev_name }}"
               namespace: default
-      loop:
-        - "{{ dev_name }}-web"
-        - "{{ dev_name }}-service"
+      loop: "{{ day2_agent_namespaces }}"
       delegate_to: ansible_runner_host
       become: true
 
@@ -380,9 +428,10 @@
     # ────────────────── per-dev 的憑證配套（RustFS / OpenBao） ──────────────────
     #
     # 這三份原本（2026-12-17 同日稍早的單一共用 SA 設計）是 day1.yml 在
-    # 單一 namespace 建一份，跟著身份模型一起搬過來、改成每個 dev 的兩個
-    # namespace 各一份——agent 的 workload 落在哪個 namespace 都湊得齊
-    # 「envFrom 兩份 + 掛 caddy-local-ca-bundle」這組連線三要素。內容的
+    # 單一 namespace 建一份，跟著身份模型一起搬過來、改成每個
+    # (dev, project) 的三個 namespace 各一份——agent 的 workload 落在哪個
+    # namespace 都湊得齊「envFrom 兩份 + 掛 caddy-local-ca-bundle」這組
+    # 連線三要素（pulse 也拿一份：統一迴圈不特判，理由見檔案開頭）。內容的
     # 設計理由不重複寫，見各自原本的出處：
     #   - rustfs-secret/rustfs-endpoint：CLAUDE.md RustFS 段「app-user」
     #     bullet（注意 app-user 在這裡指 RustFS 側的 S3 SA，跟已廢掉的
@@ -396,7 +445,7 @@
     # 設計的固定 "app" 不同，現在是 per-dev 的 agent-{devName}。
     # OPENBAO_AUTH_ROLE 的字面值要跟 day1.yml 的 k3s_day1_agent_auth_role
     # 一致（agent-writer）——改那邊要連這裡一起改。
-    - name: '在兩個 namespace 各建 rustfs-secret ExternalSecret（RustFS 的 app-user S3 secret_key，從 OpenBao 的 secret/rustfs/app-user 同步）'
+    - name: '在三個 namespace 各建 rustfs-secret ExternalSecret（RustFS 的 app-user S3 secret_key，從 OpenBao 的 secret/rustfs/app-user 同步）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -418,13 +467,11 @@
                 remoteRef:
                   key: rustfs/app-user
                   property: secret_key
-      loop:
-        - "{{ dev_name }}-web"
-        - "{{ dev_name }}-service"
+      loop: "{{ day2_agent_namespaces }}"
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '在兩個 namespace 各建 rustfs-endpoint ConfigMap（S3 endpoint + access key，都不是機密）'
+    - name: '在三個 namespace 各建 rustfs-endpoint ConfigMap（S3 endpoint + access key，都不是機密）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -437,13 +484,11 @@
           data:
             RUSTFS_S3_ENDPOINT: "https://rustfs.svc.internal:8446"
             RUSTFS_S3_ACCESS_KEY: "app-user"
-      loop:
-        - "{{ dev_name }}-web"
-        - "{{ dev_name }}-service"
+      loop: "{{ day2_agent_namespaces }}"
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '在兩個 namespace 各建 openbao-endpoint ConfigMap（登入位址 + role 名稱 + 這個 dev 自己的可寫路徑前綴，都不是機密）'
+    - name: '在三個 namespace 各建 openbao-endpoint ConfigMap（登入位址 + role 名稱 + 這個 dev 自己的可寫路徑前綴，都不是機密）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -457,9 +502,7 @@
             OPENBAO_ADDR: "https://openbao.svc.internal:8445"
             OPENBAO_AUTH_ROLE: "agent-writer"
             OPENBAO_SECRET_PREFIX: "agent-{{ dev_name }}"
-      loop:
-        - "{{ dev_name }}-web"
-        - "{{ dev_name }}-service"
+      loop: "{{ day2_agent_namespaces }}"
       delegate_to: ansible_runner_host
       become: true
 
@@ -510,7 +553,8 @@
     - name: '印出結果'
       ansible.builtin.debug:
         msg:
-          - "agent-{{ dev_name }} 已就緒：SA（default/agent-{{ dev_name }}）、namespace {{ dev_name }}-web / {{ dev_name }}-service（project/dev-name label 都是 {{ dev_name }}）、各自的 deploy/view RoleBinding、create-namespace ClusterRoleBinding、node get/delete（只能碰名字叫 {{ dev_name }} 的 node——它的 k3s agent node 必須用這個名字加入）、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套。權限清單跟參考專案 token:create-agent-token 發的一致（差異只有 pulse/gateway domain-ca，見檔案開頭）。"
+          - "agent-{{ dev_name }} 已就緒（SA 這次{{ '沿用既有的，跳過建立' if day2_agent_sa_check.resources | length > 0 else '新建' }}）：SA（default/agent-{{ dev_name }}）、namespace {{ day2_agent_namespaces | join(' / ') }}（label project={{ project_name }}、dev-name={{ dev_name }}）、各自的 deploy/view RoleBinding、create-namespace ClusterRoleBinding、node get/delete（只能碰名字叫 {{ dev_name }} 的 node——它的 k3s agent node 必須用這個名字加入）、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套。權限清單跟參考專案 token:create-agent-token 發的一致（唯一沒搬的是 gateway domain-ca，見檔案開頭）。"
+          - "同一個 dev 之後接新 project：直接再跑一次 apply-sa.sh 填新的 project 名稱——SA/token 沿用、只補建新 project 的三個 namespace 跟它們的 RBAC/憑證配套。"
           - "OpenBao 側不用做任何事——day1.yml 建的 agent-writer role 開放 default namespace 的所有 SA 登入，這個 SA 現在就能拿自己的 token 換 OpenBao token、寫 secret/agent-{{ dev_name }}/*（身份模板強制，寫不進別人的）。"
           - "⬇️⬇️ agent 的 apiserver token（**請把這個值存起來**，agent 側設定時輸入）⬇️⬇️"
           - "token：{{ day2_agent_token }}"

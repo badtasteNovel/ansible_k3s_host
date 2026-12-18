@@ -399,7 +399,7 @@
     # 讓這個叢集自己就有了完全對應的工作負載形狀：day2 的
     # playbook/day2/create-sa.yml 建的就是 default namespace 的
     # agent-{devName} SA + 帶 project/dev-name label 的
-    # {devName}-web/{devName}-service namespace——跟參考專案的慣例
+    # {devName}-{project}-web/-service/-pulse namespace——跟參考專案的慣例
     # byte-for-byte 同形。deny-agent-external-secrets 在這個模型下是
     # 必要拼圖，不再是提前備好：ESO 的 ClusterSecretStore token 讀得到
     # 整棵 secret/ 樹，而 RBAC 的 resourceNames 對 CREATE 無效（參考

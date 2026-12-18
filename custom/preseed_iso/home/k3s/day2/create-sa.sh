@@ -25,7 +25,7 @@ answers=$(cat)
 PROJECT_NAME=$(jq -r '.project_name // empty' <<<"$answers")
 DEV_NAME=$(jq -r '.dev_name // empty' <<<"$answers")
 if [ -z "$PROJECT_NAME" ] || [ -z "$DEV_NAME" ]; then
-  echo "錯誤：沒有從 stdin 讀到完整的答案（project_name/dev_name）——這支腳本是 day2/apply-sa.sh 的內部呼叫，不要直接執行，請改跑 ~/bootstrap/k3s/day2/apply-sa.sh" >&2
+  echo "錯誤：沒有從 stdin 讀到完整的答案（project_name/dev_name）——這支腳本是 day2/apply-sa.sh 的內部呼叫，不要直接執行，請改跑 ~/k3s/day2/apply-sa.sh" >&2
   exit 1
 fi
 

@@ -619,5 +619,5 @@
         msg:
           - "basic 層已部署完成（kyverno、cnpg、plugin-barman-cloud、cert-manager、trust-manager、reloader、external-secrets）。"
           - "ESO 的 ClusterSecretStore 應該已經是 Ready——openbao-k3s-token/caddy-local-ca 這兩個 Secret 由這支 playbook 自動建立，不需要任何手動步驟。"
-          - "prevent-namespace-collision/enforce-agent-node-pinning/restrict-external-secret-source-path-in-agent-namespace/block-cluster-external-secret-from-agent 這四個 Kyverno ValidatingPolicy 已經建好——照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount）。2026-12-17 起不再是提前備好的 inert 基礎設施：day2 的 create-sa.yml（~/bootstrap/k3s/day2/create-sa.sh）建的 SA/namespace 就是這個形狀，policy 會真的生效。"
+          - "prevent-namespace-collision/enforce-agent-node-pinning/restrict-external-secret-source-path-in-agent-namespace/block-cluster-external-secret-from-agent 這四個 Kyverno ValidatingPolicy 已經建好——照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount）。2026-12-17 起不再是提前備好的 inert 基礎設施：day2 的 create-sa.yml（~/k3s/day2/create-sa.sh）建的 SA/namespace 就是這個形狀，policy 會真的生效。"
           - "下一步：day1 層（含 2026-12-16 併入的 monitor：kube-prometheus-stack + perses-operator）用 ~/bootstrap/k3s/day1/apply.sh（root 執行，會先問 Perses/argo-workflows 要用的 hostname，再自己做前提檢查、讀 -e 環境名稱）。"

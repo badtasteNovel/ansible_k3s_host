@@ -543,7 +543,7 @@
         - { goos: linux, out: trust-local-ca }
         - { goos: windows, out: trust-local-ca.exe }
 
-    - name: "把 bootstrap/services/、bootstrap/dns-apply.sh、bootstrap/k3s/、home/scripts/、etc/ 放進 day1_payload_dir，對齊最終路徑"
+    - name: "把 bootstrap/services/、bootstrap/dns-apply.sh、bootstrap/k3s/、home/k3s/、home/scripts/、etc/ 放進 day1_payload_dir，對齊最終路徑"
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/{{ item.src }}"
         dest: "{{ day1_payload_dir }}/{{ item.dest }}"
@@ -551,7 +551,8 @@
       loop:
         - { src: "bootstrap/services/", dest: "home/{{ vm_user }}/bootstrap/services/" }
         - { src: "bootstrap/dns-apply.sh", dest: "home/{{ vm_user }}/bootstrap/dns-apply.sh" }
-        - { src: "bootstrap/k3s/", dest: "home/{{ vm_user }}/bootstrap/k3s/" } # day0/install.sh + day0/1.sh + day1/apply.sh + day1/day1.sh + day2/create-sa.sh（2026-12-16 從 k3s-install.sh/basic-install.sh/k3s-day1.sh 改名重組，install.sh/1.sh 收進 day0/ 子資料夾，day1.sh 進一步拆成 day1/ 資料夾底下的 apply.sh【操作者入口，先問 k3s-form 表單】+ day1.sh【內部邏輯本體】——network/basic 兩層是基礎設施，day1 這層刻意不跟著收進 day0/，見各腳本開頭的說明；曾短暫有過 k3s-ci.sh，同一天 ci 層併進 day1 後刪除；day2/apply-sa.sh + day2/create-sa.sh 是 2026-12-17 agent 身份模型定案的產物【2026-12-18 拆成入口+內部兩支、配 sa-form 表單，跟 day1/ 同款拆法】，見各腳本自己的說明）——2026-12-14 從單一檔案收進自己的資料夾，跟 services/ 同一個目錄整包複製待遇，整棵目錄複製，day0//day1//day2/ 子資料夾不需要額外處理
+        - { src: "bootstrap/k3s/", dest: "home/{{ vm_user }}/bootstrap/k3s/" } # day0/install.sh + day0/1.sh + day1/apply.sh + day1/day1.sh（2026-12-16 從 k3s-install.sh/basic-install.sh/k3s-day1.sh 改名重組，install.sh/1.sh 收進 day0/ 子資料夾，day1.sh 進一步拆成 day1/ 資料夾底下的 apply.sh【操作者入口，先問 k3s-form 表單】+ day1.sh【內部邏輯本體】——network/basic 兩層是基礎設施，day1 這層刻意不跟著收進 day0/，見各腳本開頭的說明；曾短暫有過 k3s-ci.sh，同一天 ci 層併進 day1 後刪除）——2026-12-14 從單一檔案收進自己的資料夾，跟 services/ 同一個目錄整包複製待遇，整棵目錄複製，day0//day1/ 子資料夾不需要額外處理。day2/ 原本也收在這裡，2026-12-18 搬到下面獨立的 home/k3s/，不再是 bootstrap/ 底下的東西，見那個 item 自己的說明
+        - { src: "home/k3s/", dest: "home/{{ vm_user }}/k3s/" } # day2/apply-sa.sh + day2/create-sa.sh——2026-12-17 agent 身份模型定案的產物【2026-12-18 拆成入口+內部兩支、配 sa-form 表單，跟 day1/ 同款拆法】，同一天再從 ~/bootstrap/k3s/day2/ 搬到這個獨立的 ~/k3s/day2/：bootstrap/ 這個名字語意上只該是「把 VM 從無到有裝起來」那一次性的 day0/day1 流程，day2 是每次有新 dev/新 project 加入叢集時反覆手動跑的維運操作，跟 day0/day1 放在同一個資料夾會讓人誤以為它也是裝機流程的一環；sa-form（見下面的編譯 task）跟著一起搬到 ~/k3s/sa-form，維持 apply-sa.sh 原有的 $SCRIPT_DIR/../sa-form 相對路徑假設不用改
         - { src: "home/scripts/", dest: "home/{{ vm_user }}/scripts/" }
         - { src: "etc/", dest: "etc/" }
 
@@ -577,15 +578,17 @@
         GOOS: linux
         GOARCH: amd64
 
-    # sa-form 跟 k3s-form 同一個待遇、同一層放置位置（~/bootstrap/k3s/，
-    # day0//day1//day2/ 的上一層）——它是 day2/apply-sa.sh 專用的表單
-    # （問 project/dev 兩個名稱，exec create-sa.sh 餵 stdin JSON，見該
-    # 程式自己開頭的說明：為什麼不硬塞進 k3s-form 的參數模型）。排序
-    # 要求跟 k3s-form 完全一樣：go build -o 不會自動建上層目錄，要排在
-    # 複製 bootstrap/k3s/ 整棵目錄的 task 之後。
-    - name: "編譯 sa-form，放進 day1_payload_dir/home/{{ vm_user }}/bootstrap/k3s/"
+    # sa-form 放置位置是 ~/k3s/sa-form（day2/ 的上一層，不是
+    # ~/bootstrap/k3s/——2026-12-18 跟 day2/ 一起搬出 bootstrap/，見上面
+    # home/k3s/ 那個 copy item 的完整說明）——它是 day2/apply-sa.sh 專用
+    # 的表單（問 project/dev 兩個名稱，exec create-sa.sh 餵 stdin JSON，
+    # 見該程式自己開頭的說明：為什麼不硬塞進 k3s-form 的參數模型）。排序
+    # 道理跟 k3s-form 一樣：go build -o 不會自動建上層目錄，要排在複製
+    # home/k3s/ 整棵目錄的 task（上面那個，建出 ~/k3s/day2/ 這個目的地
+    # 目錄）之後，才能把 sa-form 寫進它的上一層 ~/k3s/。
+    - name: "編譯 sa-form，放進 day1_payload_dir/home/{{ vm_user }}/k3s/"
       ansible.builtin.command:
-        cmd: "go build -o {{ day1_payload_dir }}/home/{{ vm_user }}/bootstrap/k3s/sa-form ."
+        cmd: "go build -o {{ day1_payload_dir }}/home/{{ vm_user }}/k3s/sa-form ."
         chdir: "{{ playbook_dir }}/../../../custom/scripts/sa-form"
       environment:
         CGO_ENABLED: "0"

@@ -14,6 +14,14 @@ set -euo pipefail
 # 存在就不重建；SA 存在但某個 namespace 不存在（同一個 dev 接第二個
 # project 的正常情境）就補建缺的 namespace + 它的 RBAC/憑證配套——
 # 所以「同 dev 新 project」跟「全新 dev」跑的都是同一支，不用分流程。
+#
+# 位置刻意不在 ~/bootstrap/ 底下（2026-12-18 從 ~/bootstrap/k3s/day2/
+# 搬到 ~/k3s/day2/，debian.yml 對應從 bootstrap/k3s/ 那個複製改成新的
+# home/k3s/ 複製，見該檔案自己的說明）——bootstrap/ 這個名字本來就該
+# 只放「把這台 VM 從無到有裝起來」那一次性的 day0/day1 流程，day2 是
+# 每次有新 dev/新 project 要加入叢集時反覆手動跑的維運操作，語意上不是
+# 「bootstrap」，跟 day0/day1 放在同一個資料夾只會讓人誤以為它也是裝機
+# 流程的一環。
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -24,7 +32,7 @@ fi
 
 SA_FORM="$SCRIPT_DIR/../sa-form"
 if [ ! -x "$SA_FORM" ]; then
-  echo "錯誤：找不到 $SA_FORM（應該跟 k3s-form 同一層，day0/、day1/、day2/ 的上一層）" >&2
+  echo "錯誤：找不到 $SA_FORM（應該跟這支腳本自己的上一層目錄平級，也就是 ~/k3s/sa-form）" >&2
   exit 1
 fi
 

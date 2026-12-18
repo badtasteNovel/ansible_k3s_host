@@ -23,8 +23,11 @@ import (
 // 這兩個值的用途（語意在 create-sa.yml，這支只負責問）：三段式
 // namespace 命名 {dev}-{project}-web/-service/-pulse——跟
 // /var/projects/lg-laravel 的 stage 慣例一字不差（它的 DEV_NAME 來自
-// 各開發者自己的 .env.task、PROJECT 來自 meta.json；這裡兩個都是操作者
-// 現場輸入，因為 control-panel 不持有任何 agent 專案的 meta）。
+// 各開發者自己的 .env.task、project 來自 meta.json 的 "project" 欄位；
+// 這裡兩個都是操作者現場輸入，因為 control-panel 不持有任何 agent 專案
+// 的 meta——表單本身的 Description 已經把這兩個檔案位置寫清楚，2026-12-18
+// 補的，原本只在 Title 裡模糊帶過「對應參考專案 XXX」，沒講清楚那是
+// 操作者自己機器上另一個 repo 的檔案，不是這台 VM 上找得到的東西）。
 //
 // 驗證寫在表單這一層（huh 的 Validate，填錯當場重填，不用跑完表單才被
 // create-sa.sh/create-sa.yml 的第二、三道檢查打回）：兩個值各自是
@@ -74,11 +77,13 @@ func main() {
 		form := huh.NewForm(
 			huh.NewGroup(
 				huh.NewInput().
-					Title("project 名稱（例：sureway——namespace 的中段，對應參考專案 meta.json 的 PROJECT）").
+					Title("project 名稱（namespace 的中段）").
+					Description("不是這台 VM 上的檔案——去你自己機器上那個要連這個叢集的 agent 專案 repo，查根目錄 meta.json 的 \"project\" 欄位（小寫，JSON 格式）。例：sureway").
 					Validate(validateSegment("project 名稱")).
 					Value(&projectName),
 				huh.NewInput().
-					Title("dev 名稱（例：ryan——namespace 的頭段、SA 名稱 agent-{dev} 的成分，對應參考專案 .env.task 的 DEV_NAME）").
+					Title("dev 名稱（namespace 的頭段，也是 SA 名稱 agent-{dev} 的成分）").
+					Description("同一個 agent 專案 repo 根目錄，查 .env.task 的 DEV_NAME 欄位（這份檔案通常不進版控，每個 dev 自己一份，沒有的話跟其他人要或自己建立）。例：ryan").
 					Validate(validateSegment("dev 名稱")).
 					Value(&devName),
 			),

@@ -1045,7 +1045,7 @@
     # 發——所以 per-dev 的資源（SA、namespace、RoleBinding、該 namespace
     # 的 rustfs-secret/rustfs-endpoint/openbao-endpoint 配套）全部搬去
     # **day2 的 playbook/day2/create-sa.yml**（操作者跑
-    # ~/bootstrap/k3s/day2/create-sa.sh，每個新 dev 加入時跑一次），不在
+    # ~/k3s/day2/create-sa.sh，每個新 dev 加入時跑一次），不在
     # 這支 playbook 裡——這支只留下面「叢集級、跟 dev 數量無關」的單例：
     # OpenBao 的 kubernetes auth method + 身份模板 policy + role。
     # day0/1.yml 原樣移植的 enforce-agent-node-pinning/
@@ -1441,5 +1441,5 @@
           - "Sensor/WorkflowTemplate（真正的 CI pipeline）、ArgoCD Application CR 不在這支 playbook 的範圍——那些是專案專屬設定，由 /var/projects/lg-laravel 自己的 chart 提供，接上這裡已經建好的 EventBus(default)/EventSource(forgejo-webhook) 固定名稱即可。Forgejo 的 webhook 註冊不在這支 playbook（2026-12-18 搬去 forgejo-install.yml，apply.sh 鏈裡就做完了——instance-wide：POST /admin/hooks 建一個系統層級的 webhook，整台 Forgejo 上任何 repo 的 push 都會打進同一個 EventSource，不用每個 repo 各自註冊；只訂 push，跟參考專案既有行為一致，不含 pull_request），不是過渡期逃生口。EventSource 同一天也從 generic webhook 型別改成 github 型別、補上 HMAC 簽章驗證（organizations 欄位填的是不影響篩選的佔位字串，不是真的限制範圍，見該 task 自己的說明）。"
           - "Webhook 的投遞路徑 2026-12-17 修正（原本註冊的是叢集內部 DNS 名稱，叢集外的 Forgejo 根本解析/路由不到，投遞注定失敗）：現在是 Forgejo 容器 → {{ k3s_argo_webhook_hostname }}:{{ k3s_traefik_web_node_port }}（compose 的 extra_hosts 指到這台 VM 的 wg 位址）→ k3s 內建 Traefik 既有的 NodePort → 這支 playbook 建的 forgejo-webhook Ingress → forgejo-webhook-eventsource-svc:12000。沒有開任何新埠、沒有新 NodePort、沒有多一層 caddy 反代。端到端未驗證——特別是 rootless 容器打這台 VM 自己的 wg 位址會以什麼來源抵達、會不會被 ufw 的 default deny 擋（30080 刻意沒有放行規則），見 var/global/k3s-ingress.yaml 的說明。"
           - "agent 的 OpenBao 身份已經打通（2026-12-17，同日從單一共用 SA 的設計改成 per-agent SA）：OpenBao 啟用了 kubernetes auth method（這個專案第一個啟用的 auth method），role {{ k3s_day1_agent_auth_role }} 開放 default namespace 的任何 SA 登入、掛 {{ k3s_day1_agent_policy }} policy——路徑是身份模板，**每個 agent 只寫得進 secret/<自己的 SA 名稱>/*、只給 create+update、沒有任何 read**（讀統一走 ESO 的 ExternalSecret，刻意只留一條讀取管道）。TokenReview 的審核身份是 kube-system 的 openbao-token-reviewer（system:auth-delegator，碰不到任何 secret）。沒有任何長效憑證躺在 Secret 裡。端到端完全未驗證——最可能卡住的地方是 OpenBao 容器經 pasta -T 到 127.0.0.1:6443 的 TokenReview 呼叫（見 openbao-install.yml 的 Network= 那段），以及 token_policies/token_ttl 這組欄位名稱、身份模板語法在這個版本 OpenBao 上的接受度。"
-          - "per-dev 的資源（agent-{devName} SA、{devName}-{project}-web/-service/-pulse 三段式 namespace、RoleBinding、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套、agent 的 apiserver token）不在這支 playbook——每個新 dev/新 project 操作者跑一次 ~/bootstrap/k3s/day2/apply-sa.sh（sa-form 表單 → create-sa.sh → playbook/day2/create-sa.yml），見那些腳本/playbook 自己的說明。"
+          - "per-dev 的資源（agent-{devName} SA、{devName}-{project}-web/-service/-pulse 三段式 namespace、RoleBinding、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套、agent 的 apiserver token）不在這支 playbook——每個新 dev/新 project 操作者跑一次 ~/k3s/day2/apply-sa.sh（sa-form 表單 → create-sa.sh → playbook/day2/create-sa.yml），見那些腳本/playbook 自己的說明。"
           - "下一步：/srv/k3s/helmfile/ 底下的三層（network/basic/day1）都已經有包裝腳本/playbook，沒有任何一層還是裸的 helmfile 指令。"

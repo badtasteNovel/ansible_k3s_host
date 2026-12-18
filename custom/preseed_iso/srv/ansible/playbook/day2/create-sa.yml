@@ -2,7 +2,7 @@
 
 # day2：新 dev（agent）或既有 dev 的新 project 加入叢集時，control-panel
 # 側發給他的一整套 k8s 身份跟資源。操作者透過
-# ~/bootstrap/k3s/day2/apply-sa.sh 跑（sa-form 問 project/dev 兩個名稱 →
+# ~/k3s/day2/apply-sa.sh 跑（sa-form 問 project/dev 兩個名稱 →
 # create-sa.sh 讀 stdin JSON → run_navigator 進來），每個 (dev, project)
 # 組合跑一次。
 #
@@ -121,7 +121,7 @@
           - project_name is defined
           - project_name is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')
           - (dev_name | length) + (project_name | length) <= 54
-        fail_msg: 'dev_name/project_name 未定義、格式不合法或合計超長——這支 playbook 要透過 ~/bootstrap/k3s/day2/apply-sa.sh 跑，不要直接呼叫'
+        fail_msg: 'dev_name/project_name 未定義、格式不合法或合計超長——這支 playbook 要透過 ~/k3s/day2/apply-sa.sh 跑，不要直接呼叫'
 
     # 三段式命名公式的唯一出處——下面所有 per-namespace 的迴圈都吃這個
     # list，不在六個 task 各自拼一次字面值。

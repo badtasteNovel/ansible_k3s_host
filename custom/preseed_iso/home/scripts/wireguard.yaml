@@ -18,6 +18,43 @@ version: '3'
 # 這份檔案跟它要用到的 task/gum 兩個工具，都沒有實機跑過。
 
 tasks:
+  # default：跑 task wireguard（不帶子指令）就印出 wg-basic 加入流程的
+  # 快速摘要；完整版寫在 summary: 屬性裡（task --summary wireguard:default
+  # 看得到）——兩邊講的是同一件事，summary 比較詳細，cmds 印的是能直接
+  # 照著打的三步精簡版。
+  default:
+    desc: "📖 顯示 wg-basic 加入流程摘要（server 跑 add → client 跑 join）"
+    silent: true
+    summary: |
+      wg-basic（10.104.0.0/24，跨 cluster 共用的 Harbor 網段）加入流程——
+      兩支腳本跑在相反的兩邊，順序固定，方向不要搞反：add 在「已經在
+      網段裡的 host」跑（只有它有權發身分），join 在「要加入的新機器」跑。
+
+      1. 在 basic host（is_basic_host=true、Harbor 所在那台 VM）跑：
+           task wireguard:add        （選 wg-basic；等同 sudo /srv/network/basic/add-peer.sh）
+         會幫新 peer 產生金鑰/PSK、分配下一個 10.104.0.x、即時套用到
+         正在跑的 wg-basic（不中斷既有連線），最後印出一段完整的
+         [Interface]/[Peer] 設定。Endpoint 沒帶參數時用自動偵測的對外
+         IP——務必核對那是 client 真正連得到的位址，不對就直接跑
+         add-peer.sh 並帶明確 IP 當參數重來。
+
+      2. 把印出來的那一整段複製到 client（要加入的那台 VM）跑：
+           task wireguard:join       （等同 sudo /srv/network/basic/join.sh）
+         貼上、按 Ctrl-D——會寫 /etc/wireguard/basic/wg-basic.conf、
+         建立並啟動 wg-basic.service。已經加入過會拒絕覆蓋，要重新加入
+         先自己確認舊連線不要了、手動刪掉那份 .conf。
+
+      3. 在 client 上驗證：ping 10.104.0.1（basic host 永遠是網段的 .1）。
+    cmds:
+      - |
+        cat <<'EOF'
+        wg-basic 加入流程（方向不要搞反）：
+          1. server（Harbor 那台）：task wireguard:add（選 wg-basic），複製印出的整段設定
+          2. client（要加入那台）：task wireguard:join，貼上、Ctrl-D
+          3. client 驗證：ping 10.104.0.1
+        詳細版：task --summary wireguard:default
+        EOF
+
   add:
     desc: "在 wg-cluster 或 wg-basic 新增一個 peer，印出對應的 client 端設定"
     silent: true

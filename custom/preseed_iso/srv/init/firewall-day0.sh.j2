@@ -57,10 +57,18 @@ fi
 #     金鑰、同一個 port 連過去，連 SSH banner 都收不到，build 卡死在那裡
 #     永遠不會觸發 Packer 的自動 poweroff；
 # (2) SSH port——只准 WireGuard peer 子網，跟 sshd 自己的 ListenAddress
-#     鎖定是同一個不變量，ufw 只是再加一層；range_qemu_gateway
-#     同上，無條件放行；lan_subnet 則仍然只有 range 才放（這條是真正
-#     跟「正式/stage vs. 靶場」這個區分有關的規則，留著 deploy_environment
-#     =='range' 閘門——如果之後
+#     鎖定是同一個不變量，ufw 只是再加一層。這條（跟下面 (4) 的 chrony）
+#     包在 wireguard_cluster_cidr is defined 底下：這個值是 Stage 2 表單
+#     現場填的（沒有預設值，表單強迫每次從空白打一次），day0.yml 渲染
+#     這份檔案時表單根本還不存在，而且 day0 映像檔上 WireGuard 本來就
+#     還沒設定（unit disabled、沒有 conf、連 authorized_keys 都沒有），
+#     放行任何網段都是死規則——以前這裡拿一個寫死的 fallback 網段
+#     （10.106.0.0/24）硬渲染出來，結果 Stage 2 重跑時舊規則沒被清掉，
+#     真機上看到兩個「wg-cluster 網段」並存（debian-stage-a62d637a 實際
+#     撞到），所以 fallback 整個刪掉、day0 渲染時直接跳過這兩行；
+#     range_qemu_gateway 同上，無條件放行；lan_subnet 則仍然只有 range
+#     才放（這條是真正跟「正式/stage vs. 靶場」這個區分有關的規則，留著
+#     deploy_environment=='range' 閘門——如果之後
 #     range 換成真正的 bridge/tap 網路模式，才會真的用到這條）；
 # (3) ansible-runner 用來 SSH 回這台 VM 自己的那條連線（EE 容器現在接的
 #     是 ansible-builder-network，不是 --network=host，見
@@ -69,6 +77,17 @@ fi
 # (5) squid（day-0 的 apt 套件，EE image build 用的正向代理）——兩個
 #     podman network（day-0 的 podman-network.sh 建的）各自的 gateway
 #     只開到 3128 這一個 port，不是整個網段互通。
+#
+# 這支腳本會被重複執行（Stage 2 覆寫後 restart、而且 unit 每次開機都
+# 跑），而 ufw allow 只會疊加、不會頂掉舊值——所以這裡的不變量是：
+# 「day0 那次渲染出來的每一條規則，都必須是 Stage 2 最終渲染的子集」。
+# 上面 (2) 的 guard 就是在維護這個不變量：day0 渲染剩下的全是跨建置
+# 不變的常數（10.0.2.2、10.90.0.0/24、lan_subnet），Stage 2 重跑永遠
+# 只是往上疊加，重複的 ufw allow 冪等跳過，不會留下任何過時規則。
+# 千萬不要在這裡加 ufw reset 來「保證乾淨」：firewall-day1.sh 的規則
+# 只在 day1.deb 的 postinst 跑那一次，之後全靠 ufw 自己的持久化活著，
+# 這支腳本每次開機 reset 一次就等於每次重開機都把 day-1 服務的埠全部
+# 關掉（而且 Stage 2 的 restart 排在 postinst 之後，連第一次都會洗掉）。
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow from {{ lan_subnet }} to any port {{ wireguard_cluster_listen_port }} proto udp
@@ -76,13 +95,17 @@ ufw allow from {{ range_qemu_gateway }} to any port {{ wireguard_cluster_listen_
 {% if is_basic_host %}
 ufw allow from {{ lan_subnet }} to any port {{ wireguard_basic_listen_port }} proto udp
 {% endif %}
+{% if wireguard_cluster_cidr is defined %}
 ufw allow from {{ wireguard_cluster_peer_subnet }} to any port {{ vm_ssh_port }} proto tcp
+{% endif %}
 ufw allow from {{ range_qemu_gateway }} to any port {{ vm_ssh_port }} proto tcp
 {% if deploy_environment == 'range' %}
 ufw allow from {{ lan_subnet }} to any port {{ vm_ssh_port }} proto tcp
 {% endif %}
 ufw allow from 10.90.0.0/24 to 10.90.0.1 port {{ vm_ssh_port }} proto tcp
+{% if wireguard_cluster_cidr is defined %}
 ufw allow from {{ wireguard_cluster_peer_subnet }} to any port 123 proto udp
+{% endif %}
 ufw allow from 10.89.0.0/24 to 10.89.0.1 port 3128 proto tcp
 ufw allow from 10.90.0.0/24 to 10.90.0.1 port 3128 proto tcp
 

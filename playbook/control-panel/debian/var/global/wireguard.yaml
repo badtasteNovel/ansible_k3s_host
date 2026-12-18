@@ -6,7 +6,7 @@
 # 這個 /24 網段的 .1，不同 cluster 的這個網段互相隔離、不互通，不會衝突，
 # 跟 Docker 預設 bridge 永遠是 172.17.0.1 同一個道理）。網段本身現在是
 # build 表單現場填的（10.0.0.0/8 內的任一 /24，見下面
-# wireguard_cluster_cidr_default 那段的完整說明），production 跟本機靶場
+# wireguard_cluster_peer_subnet 前的完整說明），production 跟本機靶場
 # （range）要刻意填不同網段——不是因為網段本身會衝突，而是因為 range 是
 # 唯一跟 production 共用同一個控制端（WSL2）工具鏈/known_hosts/
 # wg-cluster.conf 的環境，兩邊用同一個位址時，WSL2 自己的
@@ -22,8 +22,12 @@
 # 接通的隧道，在 playbook/windows/add-peer.yml 裡用 SSH + wg set 即時動態
 # 加入，不需要 build 時預先知道/決定「總共會有幾台機器」；basic 沒有對應
 # 的 Ansible 自動化，是用 /srv/network/basic/ 底下的 shell script 在 VM 上
-# 現場產生/加入 peer（見該目錄下腳本自己的說明）——兩套機制並存，彼此
-# 不取代。
+# 現場產生/加入 peer——兩套機制並存，彼此不取代。basic 的加入流程摘要
+# （兩支腳本跑在相反的兩邊、順序固定）：先在 basic host（is_basic_host
+# 那台、Harbor 所在）跑 add-peer.sh（產生新 peer 的金鑰/位址、即時套用、
+# 印出一段設定），再把印出的那段拿到 client（要加入的那台）跑 join.sh
+# 貼進去（建 conf + wg-basic.service），最後在 client 上 ping 10.104.0.1
+# 驗證——完整細節見那兩支腳本自己開頭的說明。
 
 # wg-cluster 的網段現在是 build 表單（custom/scripts/vm-form/debian/main.go）
 # 現場問的每次建置輸入：wireguard_cluster_cidr 由 task build:debian/
@@ -37,19 +41,20 @@
 # add-peer.sh 的末八位元遞增）都建立在 /24 上。格式/保留網段重疊在表單的
 # Validate 跟 debian.yml 的 assert 各擋一次。
 #
-# 下面的 default 只給「沒有表單」的執行路徑用：day0.yml（共用映像，本來
-# 就不該帶任何一台 VM 的網段，只拿這個值渲染之後一定會被 Stage 2 覆寫的
-# firewall-day0.sh 安全預設版）、本機直接 ansible-playbook 測試。
-# deploy_environment 分流維持原本 is_dev 的理由：production/stage 跟
-# range 共用同一個控制端（WSL2）的 known_hosts/wg-cluster.conf，撞同一個
-# 網段會互相污染（實機撞過：WSL2 的 wg-cluster 指向過 range 之後，
-# known_hosts 裡那行留的是 range 的 host key，之後 task add-peer 連 production 直接被 SSH
-# 判定 REMOTE HOST IDENTIFICATION HAS CHANGED）——表單自由填之後，「要
-# 跟其他環境錯開」變成操作者自己的責任，表單的題目說明有寫。stage 跟
-# production 刻意共用同一個預設網段（不是各自一個）：2026-12-16 使用者
-# 決定 stage 在 VM 硬體/網路這一層就是 production 的原樣，見
-# var/hardware/debian-stage.yml 開頭的說明，真要同時建兩台也是操作者
-# 自己在表單填不同網段的責任，跟 range vs. 其他兩者同一個道理。
+# 這個值刻意「沒有」預設值（原本有一個 10.105/10.106 的 fallback，
+# 2026-12-18 刪掉）：表單本來就強迫每次從空白打一次（見 main.go 該題的
+# 說明），fallback 唯一真正被用到的場合是 day0.yml 渲染 firewall-day0.sh
+# ——而那個當下 WireGuard 根本還沒設定（unit disabled、沒 conf、沒
+# authorized_keys），拿 fallback 渲染出來的放行規則是死的，唯一的實際
+# 效果是 Stage 2 重跑防火牆腳本時舊規則沒被清掉、真機上出現兩個
+# 「wg-cluster 網段」並存的殭屍規則（debian-stage-a62d637a 實際撞到）。
+# 現在 firewall-day0.sh.j2 的對應規則包在 wireguard_cluster_cidr is
+# defined 底下，day0 渲染時直接跳過；直接 ansible-playbook 跑 debian.yml
+# 不帶 --extra-vars 的路徑則會被 assert 擋下來（fail fast，不再悄悄用
+# 一個誰都不知道哪來的網段）。「production/stage/range 要彼此錯開網段」
+# 的理由（共用 WSL2 的 known_hosts/wg-cluster.conf，撞同段會互相污染，
+# 實機撞過 REMOTE HOST IDENTIFICATION HAS CHANGED）寫在表單題目說明裡，
+# 是操作者自己的責任。
 #
 # 這個檔案會 render 進 day1_payload_dir（見 debian.yml 把這個檔案從 copy
 # 改成 template 的那個 task），deploy_environment/wireguard_cluster_cidr
@@ -58,8 +63,7 @@
 # 出去。（VM 端真正用到 vm_address/peer_subnet 的 playbook，實際上是
 # config.sh 的 run_navigator() 從活的 wg-cluster 介面現場查、用
 # --extra-vars 蓋進去的值，這份檔案裡的字面值只是備援/紀錄。）
-wireguard_cluster_cidr_default: "{{ '10.105.0.0/24' if deploy_environment == 'range' else '10.106.0.0/24' }}"
-wireguard_cluster_peer_subnet: "{{ wireguard_cluster_cidr | default(wireguard_cluster_cidr_default, true) }}" # charlie 的 authorized_keys 用這個限制 from=，只接受從任一合法 WireGuard peer 連進來
+wireguard_cluster_peer_subnet: "{{ wireguard_cluster_cidr }}" # charlie 的 authorized_keys 用這個限制 from=，只接受從任一合法 WireGuard peer 連進來；wireguard_cluster_cidr 一定來自表單的 --extra-vars，沒有 fallback（見上面的說明），day0.yml 沒有這個值、也不會評估到這個運算式
 wireguard_cluster_vm_address: "{{ (wireguard_cluster_peer_subnet.split('/')[0]).rsplit('.', 1)[0] ~ '.1' }}" # 網段的 .1 固定是 VM 自己——這是這個專案的慣例（跟 Docker 預設 bridge 永遠是 172.17.0.1 同一個道理）
 wireguard_cluster_wsl_address: "{{ (wireguard_cluster_peer_subnet.split('/')[0]).rsplit('.', 1)[0] ~ '.2' }}" # .2 固定配給 WSL2 的 bootstrap peer（見 wireguard_keys/wsl_peer.yml）——跟 .1 一樣從選定的網段推導，不再是 deploy_environment 分流的寫死值
 wireguard_cluster_listen_port: 51820

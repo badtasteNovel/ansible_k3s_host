@@ -188,6 +188,7 @@
     - /srv/ansible/var/dex.yaml # dex_port
     - /srv/ansible/var/rustfs.yaml # rustfs_console_port——原本是這支檔案自己 vars: 裡複寫的字面值（跟 rustfs-install.yml 自己的字面值靠註解提醒要一起改），使用者要求統一來源後搬進 var/rustfs.yaml，兩邊現在都用 vars_files 讀同一份；2026-12-17 起同一份也供 rustfs_s3_port（第九個 -T，見開頭說明）
     - /srv/ansible/var/global/k3s-ingress.yaml # k3s_traefik_web_node_port——第 8 個 -T 轉送，給 catch-all.caddy.j2 轉去 k3s 的 Traefik 用，見該檔案跟 var/global/k3s-ingress.yaml 開頭的完整說明
+    - /srv/ansible/var/global/service-aliases.yaml # ca_download_service_alias——渲染 ca-download.caddy 時要用，見 sites.d/ca-download.caddy.j2 跟這份檔案自己開頭的完整說明（2026-12-18 新增，其餘 7 個既有別名這支 playbook 從來不需要知道，不是突然要全部讀）
 
   vars:
     # caddy_proxy_https_port/internal_port/internal_http_port/ci_daemon_port/

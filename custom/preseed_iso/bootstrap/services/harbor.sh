@@ -178,16 +178,14 @@ harbor_install() {
     harbor_username="$HARBOR_USERNAME"
     harbor_password="$HARBOR_PASSWORD"
 
-    # 外部 Harbor 用的是它自己那台機器的反代，跟這台 VM 自己的 caddy-proxy
-    # 完全無關，不需要等任何東西啟動，裝機過程中這個時間點抓、信任都沒問題。
-    echo "==> 抓外部 Harbor 的 CA 憑證並信任它（第一次抓的當下系統還不認得對方的 CA，本來就沒辦法驗證，用 -k 是先有雞還是先有蛋的必要例外）..."
-    curl -ksS "https://${harbor_registry}/api/v2.0/systeminfo/getcert" -o "$EXTERNAL_CA_TRUST_PATH"
-    update-ca-certificates
-
-    # CA 信任之後才驗證——這支外部 Harbor 不是本機裝的，沒有
-    # harbor-install.yml 那套「渲染完就自刪」的裝機流程，上面抓 CA 那個
-    # curl 成功只代表這一個端點回應了，不代表 Harbor 真的 healthy（跟
-    # /health 回報的 "healthy" 狀態是兩件事），一樣要用同一套
+    # CA 信任 + /etc/hosts 解析這兩步都搬到 apply.sh 最上方了（排在這支
+    # 腳本被呼叫、甚至 squid.sh 都還沒跑之前——見該檔案「外部 Harbor 的
+    # CA 信任」那段的完整說明：這裡原本抓的 Harbor 官方 API
+    # `/api/v2.0/systeminfo/getcert` 其實是 Harbor 自己可能生成的「預設
+    # 根憑證」，跟終止 TLS 連線的對方 caddy-proxy CA 完全是兩回事，trust
+    # 了也沒用，是真的撞到的 bug，不是搬動位置的風格偏好）。這裡只需要
+    # 驗證 Harbor 真的 healthy——這支外部 Harbor 不是本機裝的，沒有
+    # harbor-install.yml 那套「渲染完就自刪」的裝機流程，一樣要用同一套
     # harbor_healthcheck() 驗證，不能因為是外部服務就跳過。
     harbor_healthcheck "https://${harbor_registry}"
   fi

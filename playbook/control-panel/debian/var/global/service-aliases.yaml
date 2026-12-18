@@ -50,3 +50,23 @@ perses_service_alias: "perses.svc.internal"
 dex_service_alias: "dex.svc.internal"
 openbao_service_alias: "openbao.svc.internal"
 ci_daemon_service_alias: "ci-daemon.svc.internal"
+
+# ca_download_service_alias——2026-12-18 新增，第 8 個，但消費者性質跟上面
+# 7 個都不一樣：不是 k3s 側要連，是「另一台 VM」要連——接外部既有 Harbor
+# 的 VM，一開始完全不認得對方 caddy-proxy 的本地 CA，trust 之前任何 HTTPS
+# 呼叫都會失敗（真的撞到：apply.sh 的 harbor_install() 外部分支直接卡死在
+# 健康檢查這一步，根因是從頭到尾沒有任何地方真的抓、信任過對方的 CA——
+# 舊版誤以為 Harbor 官方 API `/api/v2.0/systeminfo/getcert` 回的就是這張，
+# 查過文件那其實是 Harbor 自己可能生成的「預設根憑證」，這個專案的 Harbor
+# 只在 127.0.0.1 講明文、TLS 統一在對方 caddy-proxy 終止，兩者完全無關）。
+# 這台連過來的 VM 只知道對方的 IP（表單早就在問的 harbor_ip），不知道對方
+# ca_download_hostname 這個表單填的值是什麼——跟 openbao_service_alias/
+# ci_daemon_service_alias 當初要解決的問題一模一樣：裸 IP 連線沒有 SNI，
+# Caddy 的 tls internal 只認得設定裡寫明的真實 hostname。用法：curl
+# --resolve ca-download.svc.internal:{{ caddy_proxy_https_port }}:<对方 IP>
+# 強迫這個固定別名解析成已知的 IP，SNI/Host 就對得上 ca-download.caddy.j2
+# 裡明確宣告的這個別名，不需要再多問操作者一題「對方的 CA 下載站
+# hostname」。跟 ca_download_hostname 不一樣：那個是表單填的、可能被操作者
+# 改掉；這個寫死、不經表單、不受 tld 影響，任何知道對方 IP 的消費者都能用
+# 同一個名字找到同一個 site。
+ca_download_service_alias: "ca-download.svc.internal"

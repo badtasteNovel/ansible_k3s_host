@@ -45,6 +45,7 @@ answers=$(cat)
 export INSTALL_HARBOR
 export HARBOR_HOSTNAME
 export HARBOR_URL
+export HARBOR_IP
 export HARBOR_USERNAME
 export HARBOR_PASSWORD
 # 下面「ci-daemon push 帳號」那一段用這個值當 Harbor project 名稱——
@@ -65,6 +66,10 @@ export DEX_HOSTNAME
 INSTALL_HARBOR=$(jq -r '.install_harbor' <<<"$answers")
 HARBOR_HOSTNAME=$(jq -r '.harbor_hostname' <<<"$answers")
 HARBOR_URL=$(jq -r '.harbor_url' <<<"$answers")
+# 表單早就在問這個值（main.go 的「Harbor 伺服器的ip」那題），之前從來沒有
+# 任何地方真的讀它、用它——2026-12-18 補上，見下面「外部 Harbor 的 CA
+# 信任」那段，現在是真的會被用到的值，不是死欄位。
+HARBOR_IP=$(jq -r '.harbor_ip' <<<"$answers")
 HARBOR_USERNAME=$(jq -r '.harbor_username' <<<"$answers")
 HARBOR_PASSWORD=$(jq -r '.harbor_password' <<<"$answers")
 HARBOR_LOCAL_PROJECT_NAME=$(jq -r '.harbor_local_project_name' <<<"$answers")
@@ -81,6 +86,55 @@ PERSES_HOSTNAME=$(jq -r '.perses_hostname' <<<"$answers")
 # Dex 待遇跟 Perses 一樣，表單只問 dex_hostname 這一個值，沒有
 # INSTALL_DEX 這種分支（見 main.go 的說明）。
 DEX_HOSTNAME=$(jq -r '.dex_hostname' <<<"$answers")
+
+# ────────────────────────── 外部 Harbor 的 CA 信任 ──────────────────────────
+# 排在這支腳本做任何事情之前（squid.sh 都還沒跑）——install_harbor=false
+# （接外部既有 Harbor）時，這台 VM 從頭到尾不認得對方的 CA：對方的 Harbor
+# 一樣是用它自己那台 VM 的 caddy-proxy 做 TLS 終止（跟這台 VM 自己的
+# harbor.caddy 待遇一樣，Harbor 本體只在 127.0.0.1 講明文 HTTP），不是
+# Harbor 自己簽的憑證。
+#
+# 實機撞到的真正 bug：harbor.sh 舊版以為 Harbor 官方 API
+# `/api/v2.0/systeminfo/getcert` 回的就是終止 TLS 那張 CA，先抓它、trust
+# 它，再直接打 https://${harbor_registry}/api/v2.0/health 做健康檢查——
+# 查過 Harbor 官方文件，那個端點回的其實是 Harbor 自己 prepare 腳本可能
+# 生成的「預設根憑證」，跟這個專案把 TLS 統一交給對方 caddy-proxy 終止
+# 完全是兩回事，trust 了也沒用：健康檢查那個 curl（故意不加 -k，見
+# harbor_healthcheck 自己的說明）直接因為憑證不受信任而失敗，整支
+# apply.sh 卡死在這裡，caddy-proxy 連裝都沒裝起來。
+#
+# 修法：改抓對方 caddy-proxy 真正簽發 TLS 的那張本地 CA，用的是
+# ca_download_service_alias 這個固定別名（跟 openbao_service_alias/
+# ci_daemon_service_alias 同一個理由——裸 IP 連線沒有 SNI，Caddy 的
+# tls internal 只認得設定裡寫明的真實 hostname，見
+# var/global/service-aliases.yaml 那段的完整說明）搭配 curl --resolve
+# 強制指到已知的 harbor_ip，不需要再多問操作者一題「對方的 CA 下載站
+# hostname 是什麼」。-k 是先有雞還是先有蛋的必要例外：這個時間點系統
+# 還不認得對方的 CA，本來就沒辦法驗證。
+#
+# 同一時間順便把 harbor_url 這個名字對應進 /etc/hosts，指到 harbor_ip——
+# 這個名字從來沒有任何地方幫它寫過解析（跟 dns-apply.sh 幫
+# forgejo_hostname/rustfs_hostname 這些本機服務寫解析是同一個道理，只是
+# 這裡要寫的是「外部那台 VM 的名字 -> 外部那台 VM 的 IP」），沒有這一步，
+# CA 信任問題修好之後，後面 harbor_healthcheck/harbor-secret-encode.yml
+# 那些真正打 https://${harbor_url} 的呼叫一樣會因為 hostname 解析不出來
+# 而失敗。
+if [ "$INSTALL_HARBOR" != "true" ]; then
+  if [ -z "$HARBOR_IP" ]; then
+    echo "錯誤：外部 Harbor 的 IP 沒填（harbor_ip）——這個值用來直連對方的 caddy-proxy 抓 CA，不能是空的" >&2
+    exit 1
+  fi
+
+  echo "==> 把外部 Harbor 的名字（${HARBOR_URL}）對應進 /etc/hosts，指到 ${HARBOR_IP}..." >&2
+  sed -i "/^#/!{/[[:space:]]${HARBOR_URL}\([[:space:]]\|\$\)/d}" /etc/hosts
+  printf '%s\t%s\n' "$HARBOR_IP" "$HARBOR_URL" >>/etc/hosts
+
+  ca_download_service_alias=$(yq '.ca_download_service_alias' /srv/ansible/var/global/service-aliases.yaml)
+  echo "==> 抓外部 Harbor 那台 VM 的 caddy-proxy 本地 CA 並信任它（經 ${ca_download_service_alias} 這個固定別名，--resolve 強制指到 ${HARBOR_IP}，不透過對方表單填的 ca_download_hostname）..." >&2
+  curl -ksS --resolve "${ca_download_service_alias}:${CADDY_PROXY_HTTPS_PORT}:${HARBOR_IP}" \
+    "https://${ca_download_service_alias}/ca.crt" -o "$EXTERNAL_CA_TRUST_PATH"
+  update-ca-certificates
+fi
 
 # squid.sh 要排在 ensure_ee_image 之前——EE image build 需要先有 squid
 # 正向代理才連得出去（full bump，見該腳本自己的說明）。squid.sh 不需要

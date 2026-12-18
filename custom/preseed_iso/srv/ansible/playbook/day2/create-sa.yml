@@ -58,11 +58,22 @@
 #     （2026-12-17 同日稍早的單一共用 SA 設計）放在單一 namespace，
 #     跟著模型一起改成 per-dev 各一份
 #
-# **這支不發 kubeconfig/token**——agent 拿什麼憑證連 apiserver（長效
-# token？TokenRequest？怎麼交付？）是下一步還沒定案的流程，參考專案是
-# `kubectl create token --duration=8760h` + root-only 檔案 + SSH 取件，
-# 搬過來之前要先決定這邊的交付通道。最後的 debug 會印出操作者可以手動
-# 跑的指令。
+# **token 直接在這支發、印在最後的輸出裡**（2026-12-18 使用者定案：
+# 操作者自己把它存起來、拿去 agent 側的設定輸入）。形式不是參考專案的
+# `kubectl create token --duration=8760h`（TokenRequest——一次性輸出、
+# 一年到期、遺失不能重印、而且 TokenRequest 是 subresource，
+# kubernetes.core.k8s 做不到，得走 kubectl+shell 違反專案慣例），而是
+# day1.yml 給 openbao-token-reviewer 用的同一招：手動建一個
+# type=kubernetes.io/service-account-token 的 Secret（k8s 1.24+ 不再
+# 自動生成）→ token controller 回填一把**不過期**的 token。好處：
+# 全程 kubernetes.core、重跑這支 playbook 印出**同一把** token（遺失
+# 就重跑，不會每重跑一次就累積一把新的）；代價：長效不過期、且存在
+# 叢集的 Secret 裡（cluster-admin 隨時讀得到——這正是「可重印」的來源，
+# 跟 rustfs-secret 那些本來就是同一個信任層）。要撤銷就刪這個 Secret
+# （token 立刻失效）再重跑 create-sa 發新的。
+#
+# token 會印在 stdout（操作者互動執行的終端）——這是使用者明確要求的
+# 交付方式；參考專案那套 root-only 檔案 + SSH 取件沒有搬。
 
 - name: 'day2：建立一個 agent（dev）的 SA + per-dev namespace + RBAC + 憑證配套'
   hosts: localhost
@@ -452,6 +463,47 @@
       delegate_to: ansible_runner_host
       become: true
 
+    # ────────────────── agent 的 apiserver token（長效，印給操作者保存） ──────────────────
+    #
+    # 機制說明見檔案開頭「token 直接在這支發」那段。跟 day1.yml 的
+    # openbao-token-reviewer 同一個三步：建 Secret → 等 token controller
+    # 回填（非同步，until/retries）→ 讀出來。
+    - name: '幫 agent-{{ dev_name }} 建長效 token Secret（k8s 1.24+ 不再自動生成，要自己建 type=kubernetes.io/service-account-token）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: "agent-{{ dev_name }}-token"
+            namespace: default
+            annotations:
+              kubernetes.io/service-account.name: "agent-{{ dev_name }}"
+          type: kubernetes.io/service-account-token
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '等 token controller 把 token 填進那個 Secret'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: v1
+        kind: Secret
+        name: "agent-{{ dev_name }}-token"
+        namespace: default
+      register: day2_agent_token_secret
+      until: day2_agent_token_secret.resources | length > 0 and day2_agent_token_secret.resources[0].data.token is defined
+      retries: 30
+      delay: 2
+      delegate_to: ansible_runner_host
+      become: true
+      no_log: true
+
+    - name: '解析 token（下面的輸出會印出明文——刻意的，交付方式就是操作者從終端抄走）'
+      ansible.builtin.set_fact:
+        day2_agent_token: "{{ day2_agent_token_secret.resources[0].data.token | b64decode }}"
+      no_log: true
+
     # ────────────────────────── 收尾 ──────────────────────────
     #
     # 不自刪——這支設計上就是每個新 dev 都要再跑一次的。
@@ -460,5 +512,8 @@
         msg:
           - "agent-{{ dev_name }} 已就緒：SA（default/agent-{{ dev_name }}）、namespace {{ dev_name }}-web / {{ dev_name }}-service（project/dev-name label 都是 {{ dev_name }}）、各自的 deploy/view RoleBinding、create-namespace ClusterRoleBinding、node get/delete（只能碰名字叫 {{ dev_name }} 的 node——它的 k3s agent node 必須用這個名字加入）、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套。權限清單跟參考專案 token:create-agent-token 發的一致（差異只有 pulse/gateway domain-ca，見檔案開頭）。"
           - "OpenBao 側不用做任何事——day1.yml 建的 agent-writer role 開放 default namespace 的所有 SA 登入，這個 SA 現在就能拿自己的 token 換 OpenBao token、寫 secret/agent-{{ dev_name }}/*（身份模板強制，寫不進別人的）。"
-          - "這支不發 kubeconfig——agent 連 apiserver 的憑證交付流程還沒定案（見檔案開頭）。要先手動發一把的話：kubectl create token agent-{{ dev_name }} -n default --duration=8760h（參考專案的做法，長效 token + 自行組 kubeconfig）。"
+          - "⬇️⬇️ agent 的 apiserver token（**請把這個值存起來**，agent 側設定時輸入）⬇️⬇️"
+          - "token：{{ day2_agent_token }}"
+          - "apiserver：https://{{ wireguard_cluster_vm_address }}:6443（走 wg-cluster；tls-san 已含這個位址）"
+          - "這把 token 不會過期；遺失就重跑這支（會印出**同一把**，不會生新的）；要撤銷就 kubectl -n default delete secret agent-{{ dev_name }}-token（立刻失效）再重跑發新的。"
           - "端到端未驗證（跟 day1 層同一個 standing caveat）。"

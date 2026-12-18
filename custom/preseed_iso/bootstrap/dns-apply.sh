@@ -28,16 +28,26 @@ set -euo pipefail
 #
 # 目標位址直接查介面目前真正配到的位址，不是靠任何表單值或設定檔去猜。
 # 預設一律用 wg-cluster——只有明確傳第二個參數 prefer-basic，且這台 VM
-# 真的有 wg-basic 這個介面（只有 is_basic_host 的那台才會有），才改用
-# wg-basic。
+# 真的有 wg-basic 這個介面，才改用 wg-basic。
 #
-# prefer-basic 目前只有 harbor_hostname 這個呼叫情境會傳：Harbor 概念上
+# prefer-basic 目前只有「Harbor 的名字」這個呼叫情境會傳：Harbor 概念上
 # 是 basic 網段（多個 cluster 共用的基礎設施，見 debian.yml 兩套
 # WireGuard 身分的說明）的東西，不是這個 cluster 自己的——VM 本機對
 # Harbor 的連線走 wg-basic，才跟其他 cluster 將來連這個 Harbor 走的是
 # 同一條路徑（同一個 caddy-proxy 綁定位址、同一條 firewall.sh.j2 的
 # REDIRECT 規則），順便在裝機當下就驗證那條路徑是通的，不用等到真的有
 # 其他 cluster 接上來才第一次測到。
+#
+# **prefer-basic 寫的是「wg-basic 子網的 .1」，不是這台 VM 自己的介面
+# 位址（2026-12-18 修正）**：basic 網段的 host（is_basic_host 那台，
+# Harbor 所在）永遠佔子網的 .1——這個名字要指的是 Harbor，不是這台 VM
+# 自己。原本直接拿自己介面的位址，在 Harbor host 上碰巧是對的（它自己
+# 就是 .1），但接外部既有 Harbor 的 VM（install_harbor=false，跑過
+# join.sh 加入 wg-basic 的 client）自己的位址是 .2/.3/...，照舊邏輯會把
+# harbor 的名字指到自己——真實撞到的 bug，不是理論風險。從自己介面位址
+# 取前三段 + .1 推導，跟 VM 端 srv/network/cluster/add-peer.sh 從 conf
+# 自己的 Address 行推導網段前綴是同一套慣例；在 Harbor host 上推導結果
+# 跟原本一模一樣（自己就是 .1），既有行為零改變。
 #
 # forgejo_hostname（跟其他這個 cluster 自己的服務）則不傳 prefer-basic，
 # 一律走 wg-cluster——10.104.0.0/24（wg-basic）目前只保留給 Harbor 用，
@@ -73,6 +83,12 @@ if [ -z "$target_address" ]; then
   echo "錯誤：查不到 ${target_interface} 介面目前的位址" >&2
   exit 1
 fi
+# 一律指到該子網的 host（.1），不是這台 VM 自己的介面位址——wg-basic
+# 的情境這是真正的修正（client 自己是 .2/.3/...，Harbor 在 .1，見檔案
+# 開頭 prefer-basic 那段的說明）；wg-cluster 的情境這是恆等運算（每台
+# VM 在自己的 cluster 網段永遠就是 .1，專案慣例），無條件套用省掉一個
+# 介面分支。
+target_address="${target_address%.*}.1"
 
 # 先濾掉舊的對應（如果有，例如這支腳本被重複呼叫），避免重複/過期的
 # 紀錄——冪等，雖然這支正常只會被呼叫一次，跟呼叫它的 bootstrap-services

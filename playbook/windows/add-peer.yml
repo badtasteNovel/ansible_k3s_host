@@ -254,7 +254,7 @@
 
         - name: '寫 WireGuard for Windows 可以直接 Import tunnel(s) from file 的 .conf（跟 wg-quick 用的是同一種格式）——每次都是這次 playbook 剛產生的全新身分，直接覆蓋，不問、不保留舊檔：舊的那組已經在上面被從 VM 移除，留著舊 .conf 只會讓人誤用一組已經失效的身分'
           ansible.windows.win_template:
-            src: "{{ playbook_dir }}/../../custom/template/wireguard_agent/wg0.conf.j2"
+            src: "{{ playbook_dir }}/../../custom/template/wireguard_agent/wg-cluster.conf.j2"
             dest: "{{ windows_conf_path }}"
           vars:
             wireguard_private_key: "{{ hostvars['localhost'].windows_peer_private_key_result.stdout }}"

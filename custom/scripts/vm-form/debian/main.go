@@ -154,7 +154,7 @@ func main() {
 				}, &vmName),
 			// 刻意不給預設值、也不給 Placeholder——production 跟
 			// range 必須用不同的網段（兩者共用同一個控制端 WSL2 的
-			// known_hosts/wg0.conf，撞同一個網段會互相污染，實機撞過，見
+			// known_hosts/wg-cluster.conf，撞同一個網段會互相污染，實機撞過，見
 			// var/global/wireguard.yaml 開頭的完整說明），而這支表單是兩邊
 			// 共用的、不知道自己正在幫哪一邊 build：輸入框裡出現任何一邊的
 			// 慣例值（就算只是 Placeholder 的灰字）都會誘導操作者照抄撞

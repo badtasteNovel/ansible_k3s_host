@@ -17,18 +17,18 @@
 # （debian.yml 呼叫時本來就在範圍內）。
 #
 # 金鑰/PresharedKey 靠 creates: 做 idempotent，重複跑 build:debian 不會
-# 重新產生、不會換掉現有的 WSL2 身分（換掉的話，本機已經在用的 wg0.conf
-# 會跟 VM 上即將重新渲染的 wg-cluster.conf 對不起來）。address 檔案刻意
-# 相反、無條件覆寫（force 預設 true）：網段是每次 build 的表單輸入，換了
-# 網段位址就該跟著換——同一次 build 裡 wg-cluster.conf 是在這之後才渲染
-# 的（讀的就是這個檔案），所以兩邊永遠一致；金鑰才是不能換的身分本體，
-# 位址不是。已知的邊角（跟單一 wg0.conf 的既有設計一致，不是這次引入
-# 的）：這個檔案是跨 VM 共用的單一份，先後 build 兩台「不同網段」的 VM
-# 之後，較舊那台 VM 的 wg-cluster.conf 裡 WSL2 peer 的 AllowedIPs 還是
-# 它自己 build 當下的 .2，跟這裡已經被新 build 覆寫的值對不上——要連回
-# 較舊那台，重跑一次它的 build（金鑰不會變，只會把位址檔/它的 conf 重新
-# 對齊）。一次只維護一條作用中的隧道本來就是 wg0.conf 單一檔案設計的
-# 前提。
+# 重新產生、不會換掉現有的 WSL2 身分（換掉的話，本機已經在用的
+# wg-cluster.conf 會跟 VM 上即將重新渲染的 wg-cluster.conf 對不起來）。
+# address 檔案刻意相反、無條件覆寫（force 預設 true）：網段是每次 build
+# 的表單輸入，換了網段位址就該跟著換——同一次 build 裡 wg-cluster.conf
+# 是在這之後才渲染的（讀的就是這個檔案），所以兩邊永遠一致；金鑰才是
+# 不能換的身分本體，位址不是。已知的邊角（跟單一 wg-cluster.conf 的
+# 既有設計一致，不是這次引入的）：這個檔案是跨 VM 共用的單一份，先後
+# build 兩台「不同網段」的 VM 之後，較舊那台 VM 的 wg-cluster.conf 裡
+# WSL2 peer 的 AllowedIPs 還是它自己 build 當下的 .2，跟這裡已經被新
+# build 覆寫的值對不上——要連回較舊那台，重跑一次它的 build（金鑰不會
+# 變，只會把位址檔/它的 conf 重新對齊）。一次只維護一條作用中的隧道
+# 本來就是本機 wg-cluster.conf 單一檔案設計的前提。
 #
 # 呼叫前要先 set 好 wireguard_peers_dir。
 

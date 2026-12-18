@@ -8,9 +8,10 @@
 # build 表單現場填的（10.0.0.0/8 內的任一 /24，見下面
 # wireguard_cluster_cidr_default 那段的完整說明），production 跟本機靶場
 # （range）要刻意填不同網段——不是因為網段本身會衝突，而是因為 range 是
-# 唯一跟 production 共用同一個控制端（WSL2）工具鏈/known_hosts/wg0.conf
-# 的環境，兩邊用同一個位址時，WSL2 自己的 known_hosts/wg0.conf 狀態會在
-# 兩者之間互相污染（實機撞過）。basic 是另一套
+# 唯一跟 production 共用同一個控制端（WSL2）工具鏈/known_hosts/
+# wg-cluster.conf 的環境，兩邊用同一個位址時，WSL2 自己的
+# known_hosts/wg-cluster.conf 狀態會在兩者之間互相污染（實機撞過）。
+# basic 是另一套
 # 完全獨立的 WireGuard 網段，給「不屬於任何單一 cluster、但多個 cluster
 # 都要共用」的基礎設施用（目前只有 Harbor——一個 Harbor 要給多個 k3s
 # cluster 當 pull-through cache，如果 Harbor 只能透過 cluster 自己的
@@ -40,9 +41,9 @@
 # 就不該帶任何一台 VM 的網段，只拿這個值渲染之後一定會被 Stage 2 覆寫的
 # firewall-day0.sh 安全預設版）、本機直接 ansible-playbook 測試。
 # deploy_environment 分流維持原本 is_dev 的理由：production/stage 跟
-# range 共用同一個控制端（WSL2）的 known_hosts/wg0.conf，撞同一個網段會
-# 互相污染（實機撞過：WSL2 的 wg0 指向過 range 之後，known_hosts 裡那行
-# 留的是 range 的 host key，之後 task add-peer 連 production 直接被 SSH
+# range 共用同一個控制端（WSL2）的 known_hosts/wg-cluster.conf，撞同一個
+# 網段會互相污染（實機撞過：WSL2 的 wg-cluster 指向過 range 之後，
+# known_hosts 裡那行留的是 range 的 host key，之後 task add-peer 連 production 直接被 SSH
 # 判定 REMOTE HOST IDENTIFICATION HAS CHANGED）——表單自由填之後，「要
 # 跟其他環境錯開」變成操作者自己的責任，表單的題目說明有寫。stage 跟
 # production 刻意共用同一個預設網段（不是各自一個）：2026-12-16 使用者

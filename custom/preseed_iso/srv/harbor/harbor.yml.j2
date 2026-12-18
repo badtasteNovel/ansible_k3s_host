@@ -1,4 +1,4 @@
-# Harbor 設定模板——跟 wg0.conf.j2/preseed.cfg.j2 同一套做法：所有值在控制節點
+# Harbor 設定模板——跟 wg-cluster.conf.j2/preseed.cfg.j2 同一套做法：所有值在控制節點
 # 裝機前就已經全部知道（密碼來自 custom/.env），直接整份渲染好注入 ISO，VM 開機後
 # 不用再用 sed/現場組這個檔案。對照的原始版本（lg-laravel 專案
 # deploy/podman/harbor/harbor.yml.tpl）是用佔位符 + sed 替換，這裡改成 Jinja2

@@ -53,7 +53,7 @@ tasks:
         fi
         # wg-cluster 的網段跟 build:debian 一樣是表單問的——記得跟
         # production 用的網段錯開（慣例 range 用 10.105.0.0/24），兩邊共用
-        # 同一個控制端的 known_hosts/wg0.conf，撞同一個網段會互相污染。
+        # 同一個控制端的 known_hosts/wg-cluster.conf，撞同一個網段會互相污染。
         wireguard_cluster_cidr=$(jq -r '.wireguard_cluster_cidr' <<<"$vm_form_result")
         is_basic_host=$(jq -r '.is_basic_host' <<<"$vm_form_result")
         use_nas=$(jq -r '.use_nas' <<<"$vm_form_result")

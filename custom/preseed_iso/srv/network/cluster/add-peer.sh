@@ -107,7 +107,7 @@ echo "已新增 ${peer_name}（${peer_address}），已經即時套用到 wg-clu
 echo "" >&2
 echo "=== 把下面這段貼到新 peer 自己的 wg-cluster.conf ===" >&2
 # client 端的 AllowedIPs 只填 VM 自己的單一位址（/32），不是整個 /24 子網
-# ——跟現有 custom/template/wireguard_agent/wg0.conf.j2 的既有慣例一致：
+# ——跟現有 custom/template/wireguard_agent/wg-cluster.conf.j2 的既有慣例一致：
 # AllowedIPs 決定的是「peer 會把哪些流量丟進這條隧道」，這個 peer 只需要
 # 連到 VM 本身，不需要也不該把整個子網的流量都導過來（這個 mesh 裡目前
 # peer 之間互相不通，只有「連到 VM」這一種用途）。

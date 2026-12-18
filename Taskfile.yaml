@@ -98,7 +98,7 @@ tasks:
         # 開頭的說明），跟 add-peer.yml 完全不相關的「幫 Windows 動態
         # 註冊」邏輯分開。
         #
-        # --ask-become-pass：connect.yml 要寫本機的 /etc/wireguard/wg0.conf、
+        # --ask-become-pass：connect.yml 要寫本機的 /etc/wireguard/wg-cluster.conf、
         # 跑 wg-quick up，都要 become: true；如果這台機器的 sudo 不是
         # NOPASSWD，沒有這個旗標 Ansible 會直接丟 "sudo: a password is
         # required" 失敗——這裡就是在本機跑、本來就能互動，問一次密碼很

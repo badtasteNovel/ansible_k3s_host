@@ -184,8 +184,8 @@ windows 加入ssh 方法如下
 │   ├── template/                  # Jinja2 模板——本來放在 roles/*/templates/，後來發現這個專案根本
 │   │   │                          # 沒在用真正的 Ansible role 機制（role 不能有自己的 hosts:，這裡
 │   │   │                          # 全部靠明確路徑引用），搬過來跟其他 custom/ 底下的東西放一起
-│   │   ├── wireguard_control_panel/   # VM 端 wg0.conf.j2（server）
-│   │   └── wireguard_agent/           # 控制端 wg0.conf.j2（peer，含 WSL2 跟原生 Windows 共用）
+│   │   ├── wireguard_control_panel/   # VM 端 wg-cluster.conf.j2（server）
+│   │   └── wireguard_agent/           # 控制端 wg-cluster.conf.j2（peer，含 WSL2 跟原生 Windows 共用）
 │   ├── preseed_iso/                # Debian 無人值守安裝的完整來源：template/（preseed.cfg.j2、
 │   │   │                           # debian.vmx.j2，純粹是渲染/打包用的工作目錄，不對應 VM 上任何
 │   │   │                           # 路徑）、bootstrap/（裝機時烘焙進去、一次性的）跟 srv/（VM 的

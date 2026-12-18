@@ -22,7 +22,7 @@
 # 跟 add-peer.yml 一樣，VM 的 IP 是開機後才知道的，不可能在 build 時就填。
 #
 # 這是目前整個專案裡唯一一支會動到「執行 Ansible 這台機器自己」系統設定的
-# playbook（寫 /etc/wireguard/wg0.conf、wg-quick up），所以需要 sudo。
+# playbook（寫 /etc/wireguard/wg-cluster.conf、wg-quick up），所以需要 sudo。
 
 - name: '把 WSL2 這台機器自己接通到某台 VM 的 WireGuard 隧道'
   hosts: localhost
@@ -119,11 +119,11 @@
         state: directory
         mode: "0700"
 
-    - name: '渲染 WSL2 自己的 wg0.conf（Endpoint 直接填實際 IP，不再留空）'
+    - name: '渲染 WSL2 自己的 wg-cluster.conf（Endpoint 直接填實際 IP，不再留空）'
       become: true
       ansible.builtin.template:
-        src: "{{ playbook_dir }}/../../custom/template/wireguard_agent/wg0.conf.j2"
-        dest: /etc/wireguard/wg0.conf
+        src: "{{ playbook_dir }}/../../custom/template/wireguard_agent/wg-cluster.conf.j2"
+        dest: /etc/wireguard/wg-cluster.conf
         mode: "0600"
       vars:
         wireguard_private_key: "{{ (wsl_peer_private_key_raw.content | b64decode).strip() }}"
@@ -136,16 +136,16 @@
 
     - name: '如果隧道之前已經是 up 的狀態，先關掉，等一下用新設定重新接通（第一次執行時這步本來就會失敗，忽略即可）'
       become: true
-      ansible.builtin.command: wg-quick down wg0
+      ansible.builtin.command: wg-quick down wg-cluster
       changed_when: true
       failed_when: false
 
-    - name: '接通 WSL2 的 WireGuard 隧道（wg-quick up wg0）'
+    - name: '接通 WSL2 的 WireGuard 隧道（wg-quick up wg-cluster）'
       become: true
-      ansible.builtin.command: wg-quick up wg0
+      ansible.builtin.command: wg-quick up wg-cluster
       changed_when: true
 
-    - name: '送一個封包主動觸發 handshake（wg-quick up 剛建好介面時不會主動送封包，要等 wg0.conf.j2 裡 PersistentKeepalive 的間隔時間到了才會送出第一次——這裡故意送一個 ping 讓它立刻動起來，ping 本身成不成功不重要，重點只是讓 wg0 有封包要送，才會觸發 WireGuard 協定層的 handshake）'
+    - name: '送一個封包主動觸發 handshake（wg-quick up 剛建好介面時不會主動送封包，要等 wg-cluster.conf.j2 裡 PersistentKeepalive 的間隔時間到了才會送出第一次——這裡故意送一個 ping 讓它立刻動起來，ping 本身成不成功不重要，重點只是讓 wg-cluster 有封包要送，才會觸發 WireGuard 協定層的 handshake）'
       become: true
       ansible.builtin.command: "ping -c 1 -W 2 {{ wireguard_cluster_vm_address }}"
       changed_when: false
@@ -153,7 +153,7 @@
 
     - name: '反覆查 wg show，直到跟 VM 真的發生過一次 handshake（不能只看 wg-quick up 有沒有報錯——沒報錯只代表本機介面建立成功，不代表 VM 那端真的有回應）'
       become: true
-      ansible.builtin.shell: wg show wg0 latest-handshakes | awk '{print $2}'
+      ansible.builtin.shell: wg show wg-cluster latest-handshakes | awk '{print $2}'
       args:
         executable: /bin/bash
       register: wg_handshake_check
@@ -166,7 +166,7 @@
     - name: '擋下「重試完還是沒有 handshake」的情況'
       ansible.builtin.assert:
         that: (wg_handshake_check.stdout | trim | int) > 0
-        fail_msg: "重試 10 次（每次間隔 3 秒，共約 30 秒）後，wg0 仍然沒有跟 VM 的 WireGuard 發生過 handshake，隧道可能沒有真的接通。請確認：VM 已經開機、VM 上的 wg-cluster.service 已經啟動、{{ vm_endpoint_ip }} 這個 IP 填對、本機防火牆沒有擋 UDP {{ wireguard_cluster_listen_port }}。"
+        fail_msg: "重試 10 次（每次間隔 3 秒，共約 30 秒）後，wg-cluster 仍然沒有跟 VM 的 WireGuard 發生過 handshake，隧道可能沒有真的接通。請確認：VM 已經開機、VM 上的 wg-cluster.service 已經啟動、{{ vm_endpoint_ip }} 這個 IP 填對、本機防火牆沒有擋 UDP {{ wireguard_cluster_listen_port }}。"
 
     - name: '確認 VM 的 SSH host key 已經存在（control-panel/debian/debian.yml 產生的，這裡只是要讀，不會幫忙產生）'
       ansible.builtin.stat:

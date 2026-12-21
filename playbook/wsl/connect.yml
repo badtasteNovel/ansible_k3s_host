@@ -254,24 +254,29 @@
     # 送進先建立的那條隧道，另一台 VM 收不到、WireGuard 無聲丟包，SSH 整
     # 個卡死（見 wsl_peer.yml 開頭對這整個問題的說明）。這是結構性的網段
     # 衝突，不是哪個設定檔寫錯——唯一能做的就是確保「等一下要用的這個
-    # 介面」生效，衝突的那個先關掉。掃全部 VM 的網段登記檔（不是只看目前
-    # 誰的介面真的是 up 的——wg-quick down 對沒有 up 的介面本來就會失敗，
-    # failed_when: false 忽略即可，不需要額外先判斷）。
-    - name: '偵測並關掉跟這次要用的網段撞號的其他 VM 隧道'
+    # 介面」生效，衝突的那個先關掉。
+    #
+    # 2026-12-21 改成直接查「核心現在真正活著的介面」（ip addr show），
+    # 不再比對 wireguard-keys/ 底下的網段登記檔——登記檔可以被 task clean
+    # 清掉（git clean -fdX custom/generated/keys，從不碰任何活著的網路
+    # 介面），清掉之後介面名稱分配從 0 重新算起，舊的、沒有登記檔但還沒
+    # 被 wg-quick down 過的介面依然活著、依然佔著路由，比對登記檔的版本
+    # 找不到任何東西可以比對，真正撞號的幽靈介面反而被放過，實測撞過
+    # （task clean 之後重建的新 VM 分到 wg-cluster0，跟清檔案之前留下來、
+    # 同網段卻早就沒有登記檔的舊 wg-cluster2 撞號，SSH 卡死）。直接查
+    # ip addr show 永遠是真相，不管登記檔對不對得起來都抓得到。
+    - name: '偵測並關掉跟這次要用的網段撞號的其他介面（不管它有沒有登記檔，只看核心現在真正活著的）'
       become: true
       ansible.builtin.shell: |
         set -euo pipefail
-        this_subnet_file={{ wireguard_cluster_subnet_path | quote }}
-        for subnet_file in {{ wireguard_keys_base_dir | quote }}/*_wireguard_cluster_subnet; do
-          [ -f "$subnet_file" ] || continue
-          [ "$subnet_file" = "$this_subnet_file" ] && continue
-          iface_file="${subnet_file%_wireguard_cluster_subnet}_wireguard_cluster_interface"
-          [ -f "$iface_file" ] || continue
-          if [ "$(cat "$subnet_file")" = "$(cat "$this_subnet_file")" ]; then
-            other_iface=$(cat "$iface_file")
-            echo "網段撞號：$other_iface（$(basename "$subnet_file" _wireguard_cluster_subnet)）" \
-              "跟這次要用的 {{ wireguard_cluster_interface_name }} 是同一個網段，先關掉 $other_iface" >&2
-            wg-quick down "$other_iface" || true
+        this_iface={{ wireguard_cluster_interface_name | quote }}
+        this_network=$(printf '%s' {{ wireguard_cluster_vm_address | quote }} | awk -F. '{print $1"."$2"."$3}')
+        ip -o -4 addr show 2>/dev/null | awk '$2 ~ /^wg-cluster/ {print $2, $4}' | while read -r iface cidr; do
+          [ "$iface" = "$this_iface" ] && continue
+          other_network=$(printf '%s' "${cidr%/*}" | awk -F. '{print $1"."$2"."$3}')
+          if [ "$other_network" = "$this_network" ]; then
+            echo "網段撞號：$iface（目前位址 $cidr）跟這次要用的 $this_iface（$this_network.0/24）是同一個網段，先關掉 $iface" >&2
+            wg-quick down "$iface" || true
           fi
         done
       args:

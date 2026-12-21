@@ -273,6 +273,22 @@
                 enabled: false
               prometheus:
                 enabled: false
+                # 2026-12-21 real bug（真機跑 day1/apply.sh 撞到，bootstrap
+                # 這一步也噴跟 day1.yaml.gotmpl 那段「kubelet 等
+                # control-plane ServiceMonitor 預設帶 authorization」同一個
+                # fail()——這個開關跟 prometheus.enabled 彼此獨立：即使
+                # prometheus 元件本身關掉，kubelet.enabled 預設仍是
+                # true，它的 ServiceMonitor 範本照樣 render，照樣去檢查
+                # prometheus.serviceAccount.createTokenSecret.enabled，預設
+                # false 就會被 chart 自己擋下來。bootstrap_values 原本只關了
+                # 五個重元件，沒跟著補這個開關，所以 CRD 落地這一步直接炸
+                # 在 render 階段。修法跟 day1.yaml.gotmpl 一樣——明確打開；
+                # serviceAccount.create 只是多生一個沒人用的 SA，不影響
+                # 「bootstrap 不建重元件」的原意。
+                serviceAccount:
+                  create: true
+                  createTokenSecret:
+                    enabled: true
       delegate_to: ansible_runner_host
       become: true
 

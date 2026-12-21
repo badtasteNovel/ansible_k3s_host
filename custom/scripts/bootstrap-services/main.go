@@ -45,9 +45,12 @@ import (
 //
 // /srv/harbor/offline-installer/ 存在（本機裝 Harbor）：直接問 hostname，
 // 不用再問一次「要不要裝」。
-// /srv/harbor/offline-installer/ 不存在（接外部既有的 Harbor）：追問外部
-// Harbor 的網址 + 登入用的帳密（robot 或一般帳號都可以），任何一個欄位
-// 空白都視為沒填好、整支程式 exit 1，不會呼叫 apply.sh。
+// /srv/harbor/offline-installer/ 不存在（接外部既有的 Harbor）：先確認
+// 這台 VM 已經加入 wg-basic（沒有就直接擋下、印加入流程），然後只問
+// 登入帳密（robot 或一般帳號都可以）——不問網址/IP，外部 Harbor 的
+// server-name 用寫死的 harbor_service_alias、位址是 wg-basic 網段固定
+// 的 .1（見外部分支自己的註解），任何一個欄位空白都視為沒填好、整支
+// 程式 exit 1，不會呼叫 apply.sh。
 //
 // 本機裝 Harbor 那個分支問完 hostname 之後，還會呼叫
 // dns-apply.sh（跟 services/ 平級，不是 apply.sh 那條鏈的一環，見該腳本
@@ -62,8 +65,6 @@ import (
 type answers struct {
 	InstallHarbor          bool   `json:"install_harbor"`
 	HarborHostname         string `json:"harbor_hostname"`
-	HarborURL              string `json:"harbor_url"`
-	HarborIp               string `json:"harbor_ip"`
 	HarborUsername         string `json:"harbor_username"`
 	HarborPassword         string `json:"harbor_password"`
 	HarborLocalProjectName string `json:"harbor_local_project_name"`
@@ -195,9 +196,10 @@ func main() {
 			os.Exit(1)
 		}
 
-		// 把這個 hostname 對應進 /etc/hosts，指到 VM 自己 wg-basic（優先，
-		// 這台 VM 真的有這個介面的話）或 wg-cluster 介面目前的位址——交給
-		// 獨立的 dns-apply.sh 做（見該腳本開頭的完整說明：為什麼要獨立成
+		// 把這個 hostname 對應進 /etc/hosts，指到 wg-basic 子網的 .1
+		// （這台 VM 是 basic host，.1 就是它自己；prefer-basic 的完整
+		// 語意見 dns-apply.sh 2026-12-18 的修正說明）——交給獨立的
+		// dns-apply.sh 做（見該腳本開頭的完整說明：為什麼要獨立成
 		// 一支腳本、為什麼 Harbor 要傳 prefer-basic 而 Forgejo 不傳），這支
 		// 程式這裡只負責呼叫它、把表單問到的 hostname 當參數傳過去。這個
 		// 步驟要排在呼叫 apply.sh 之前——apply.sh 的 harbor_finalize 要在
@@ -211,14 +213,34 @@ func main() {
 			os.Exit(1)
 		}
 	} else {
+		// 接外部既有 Harbor 的前提：這台 VM 要先加入 wg-basic——外部
+		// Harbor 一律走 wg-basic 存取（這個網段存在的理由就是讓多個
+		// cluster 共用同一個 Harbor，見 var/global/wireguard.yaml 開頭的
+		// 說明），接上之後 Harbor 永遠在網段固定的 .1，所以這個分支
+		// 不用問任何網址/IP：server-name 用寫死的 harbor_service_alias
+		// （var/global/service-aliases.yaml，對方 caddy 的 harbor site
+		// 本來就掛著這個固定別名當第二位址），位址由 apply.sh 從
+		// wg-basic 介面現場推導（dns-apply.sh 的 prefer-basic），兩個
+		// 舊表單欄位（harbor_url/harbor_ip）2026-12-18 整個拿掉。
+		//
+		// 加入 wg-basic 是手動配對流程，程式沒辦法代勞——介面不存在就
+		// 直接中止、印出跟 VM 端 task wireguard（home/scripts/
+		// wireguard.yaml 的 default task）一字不差的流程摘要，不要放行
+		// 讓後面 apply.sh 在 CA/healthcheck 那邊用更難懂的方式失敗
+		// （真實撞過：外部分支一路跑到 curl 才爆 Could not resolve
+		// host，查了半天才發現根本沒有人把名字跟網段接起來）。
+		if err := exec.Command("ip", "link", "show", "wg-basic").Run(); err != nil {
+			fmt.Fprintln(os.Stderr, "錯誤：這台 VM 還沒加入 wg-basic（查不到 wg-basic 介面）——接外部既有 Harbor 一律走 wg-basic。")
+			fmt.Fprintln(os.Stderr, "wg-basic 加入流程（方向不要搞反）：")
+			fmt.Fprintln(os.Stderr, "  1. server（Harbor 那台）：task wireguard:add（選 wg-basic），複製印出的整段設定")
+			fmt.Fprintln(os.Stderr, "  2. client（要加入那台）：task wireguard:join，貼上、Ctrl-D")
+			fmt.Fprintln(os.Stderr, "  3. client 驗證：ping 10.104.0.1")
+			fmt.Fprintln(os.Stderr, "詳細版：task --summary wireguard:default")
+			os.Exit(1)
+		}
+
 		externalForm := huh.NewForm(
 			huh.NewGroup(
-				huh.NewInput().
-					Title("外部 Harbor 伺服器解析的server-name（例如 harbor.internal ）").
-					Value(&ans.HarborURL),
-				huh.NewInput().
-					Title("Harbor 伺服器的ip").
-					Value(&ans.HarborIp),
 				huh.NewInput().
 					Title("登入帳號（一般帳號或 robot 帳號都可以）").
 					Value(&ans.HarborUsername),
@@ -230,15 +252,6 @@ func main() {
 		)
 		if err := externalForm.Run(); err != nil {
 			fmt.Fprintf(os.Stderr, "表單已取消或發生錯誤：%v\n", err)
-			os.Exit(1)
-		}
-		if strings.TrimSpace(ans.HarborURL) == "" {
-			fmt.Fprintln(os.Stderr, "錯誤：沒有填外部 Harbor 的網址，不會做任何變更")
-			os.Exit(1)
-		}
-
-		if strings.TrimSpace(ans.HarborIp) == "" {
-			fmt.Fprintln(os.Stderr, "錯誤: harbor server-ip 必填")
 			os.Exit(1)
 		}
 		if strings.TrimSpace(ans.HarborUsername) == "" || strings.TrimSpace(ans.HarborPassword) == "" {

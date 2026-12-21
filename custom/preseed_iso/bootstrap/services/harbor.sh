@@ -4,7 +4,10 @@ set -euo pipefail
 # 處理 Harbor：本機裝一份，或接一個已經存在的外部 Harbor。INSTALL_HARBOR/
 # HARBOR_URL/HARBOR_USERNAME/HARBOR_PASSWORD/HARBOR_LOCAL_PROJECT_NAME 這五個
 # 環境變數由 apply.sh 設好才呼叫這支——這支不重新剖析表單 JSON，呼叫端已經
-# 做過這件事、也已經確認欄位填好了。
+# 做過這件事、也已經確認欄位填好了。HARBOR_URL 自 2026-12-18 起不再是表單
+# 欄位：外部 Harbor 一律走 wg-basic，apply.sh 直接從
+# var/global/service-aliases.yaml 讀 harbor_service_alias 當值（見 apply.sh
+# 「外部 Harbor」那段的完整說明），本機裝的分支這個變數維持空字串、用不到。
 #
 # apply.sh 是用 source（不是直接執行）讀這支，跟 source config.sh 同一個
 # 道理：source 進去只是「定義」harbor_install/harbor_finalize 這兩個函式，
@@ -171,7 +174,7 @@ harbor_install() {
     harbor_password="$harbor_admin_bootstrap_password"
   else
     if [ -z "$HARBOR_URL" ] || [ -z "$HARBOR_USERNAME" ] || [ -z "$HARBOR_PASSWORD" ]; then
-      echo "錯誤：外部 Harbor 的網址/帳密沒填完整" >&2
+      echo "錯誤：外部 Harbor 的帳密沒填完整，或 HARBOR_URL 是空的（apply.sh 應該已經從 service-aliases.yaml 讀出 harbor_service_alias——空值代表那段前置沒跑到，不要直接呼叫這支腳本的函式）" >&2
       exit 1
     fi
     harbor_registry="$HARBOR_URL"

@@ -44,8 +44,14 @@ fi
 answers=$(cat)
 export INSTALL_HARBOR
 export HARBOR_HOSTNAME
+# HARBOR_URL 不再是表單欄位（2026-12-18 拿掉，連同 harbor_ip 一起）——
+# 外部 Harbor 一律走 wg-basic，server-name 固定用 harbor_service_alias
+# （對方 caddy 的 harbor site 本來就掛著這個別名當第二位址），在下面
+# 「外部 Harbor 的 CA 信任」區塊從 var/global/service-aliases.yaml 讀出
+# 來賦值；本機裝 Harbor 的分支用不到這個變數（harbor.sh 的 else 分支才
+# 讀），先給空字串當預設讓 set -u 不炸。
 export HARBOR_URL
-export HARBOR_IP
+HARBOR_URL=""
 export HARBOR_USERNAME
 export HARBOR_PASSWORD
 # 下面「ci-daemon push 帳號」那一段用這個值當 Harbor project 名稱——
@@ -65,11 +71,6 @@ export PERSES_HOSTNAME
 export DEX_HOSTNAME
 INSTALL_HARBOR=$(jq -r '.install_harbor' <<<"$answers")
 HARBOR_HOSTNAME=$(jq -r '.harbor_hostname' <<<"$answers")
-HARBOR_URL=$(jq -r '.harbor_url' <<<"$answers")
-# 表單早就在問這個值（main.go 的「Harbor 伺服器的ip」那題），之前從來沒有
-# 任何地方真的讀它、用它——2026-12-18 補上，見下面「外部 Harbor 的 CA
-# 信任」那段，現在是真的會被用到的值，不是死欄位。
-HARBOR_IP=$(jq -r '.harbor_ip' <<<"$answers")
 HARBOR_USERNAME=$(jq -r '.harbor_username' <<<"$answers")
 HARBOR_PASSWORD=$(jq -r '.harbor_password' <<<"$answers")
 HARBOR_LOCAL_PROJECT_NAME=$(jq -r '.harbor_local_project_name' <<<"$answers")
@@ -87,51 +88,61 @@ PERSES_HOSTNAME=$(jq -r '.perses_hostname' <<<"$answers")
 # INSTALL_DEX 這種分支（見 main.go 的說明）。
 DEX_HOSTNAME=$(jq -r '.dex_hostname' <<<"$answers")
 
-# ────────────────────────── 外部 Harbor 的 CA 信任 ──────────────────────────
+# ────────────────────────── 外部 Harbor：wg-basic／名字／CA 信任 ──────────────────────────
 # 排在這支腳本做任何事情之前（squid.sh 都還沒跑）——install_harbor=false
-# （接外部既有 Harbor）時，這台 VM 從頭到尾不認得對方的 CA：對方的 Harbor
-# 一樣是用它自己那台 VM 的 caddy-proxy 做 TLS 終止（跟這台 VM 自己的
-# harbor.caddy 待遇一樣，Harbor 本體只在 127.0.0.1 講明文 HTTP），不是
-# Harbor 自己簽的憑證。
+# （接外部既有 Harbor）的三個前置，少一個後面全部動不了：
 #
-# 實機撞到的真正 bug：harbor.sh 舊版以為 Harbor 官方 API
-# `/api/v2.0/systeminfo/getcert` 回的就是終止 TLS 那張 CA，先抓它、trust
-# 它，再直接打 https://${harbor_registry}/api/v2.0/health 做健康檢查——
-# 查過 Harbor 官方文件，那個端點回的其實是 Harbor 自己 prepare 腳本可能
-# 生成的「預設根憑證」，跟這個專案把 TLS 統一交給對方 caddy-proxy 終止
-# 完全是兩回事，trust 了也沒用：健康檢查那個 curl（故意不加 -k，見
-# harbor_healthcheck 自己的說明）直接因為憑證不受信任而失敗，整支
-# apply.sh 卡死在這裡，caddy-proxy 連裝都沒裝起來。
+# ① wg-basic 必須已經加入。外部 Harbor 一律走 wg-basic 存取（這個網段
+#   存在的理由就是讓多個 cluster 共用同一個 Harbor，見
+#   var/global/wireguard.yaml 的說明），接上之後 Harbor 永遠在網段固定
+#   的 .1——所以表單不問任何網址/IP（harbor_url/harbor_ip 兩個舊欄位
+#   2026-12-18 整個拿掉）。加入是手動配對流程，程式代勞不了，查不到
+#   介面只能擋下來印流程。main.go 在問表單前已經擋過一次，這裡再擋是
+#   給「直接重跑 apply.sh」這條路徑用的（bootstrap-services 失敗時提示
+#   的重跑指令繞過 main.go）。
 #
-# 修法：改抓對方 caddy-proxy 真正簽發 TLS 的那張本地 CA，用的是
-# ca_download_service_alias 這個固定別名（跟 openbao_service_alias/
-# ci_daemon_service_alias 同一個理由——裸 IP 連線沒有 SNI，Caddy 的
-# tls internal 只認得設定裡寫明的真實 hostname，見
-# var/global/service-aliases.yaml 那段的完整說明）搭配 curl --resolve
-# 強制指到已知的 harbor_ip，不需要再多問操作者一題「對方的 CA 下載站
-# hostname 是什麼」。-k 是先有雞還是先有蛋的必要例外：這個時間點系統
-# 還不認得對方的 CA，本來就沒辦法驗證。
+# ② server-name 固定用 harbor_service_alias（寫死常數，對方 caddy 的
+#   harbor site 本來就掛著它當第二位址——別名存在的意義正是「不依賴
+#   操作者表單值的固定身分」），用 dns-apply.sh 的 prefer-basic 寫進
+#   /etc/hosts：那個模式寫的是 wg-basic 子網的 .1（見該腳本 2026-12-18
+#   的語意修正說明），在這台 client VM 上算出來就是外部 Harbor。沒有
+#   這筆解析，後面 harbor_healthcheck/harbor-secret-encode.yml 打
+#   https://${HARBOR_URL} 全都 Could not resolve host（實機撞過）。
 #
-# 同一時間順便把 harbor_url 這個名字對應進 /etc/hosts，指到 harbor_ip——
-# 這個名字從來沒有任何地方幫它寫過解析（跟 dns-apply.sh 幫
-# forgejo_hostname/rustfs_hostname 這些本機服務寫解析是同一個道理，只是
-# 這裡要寫的是「外部那台 VM 的名字 -> 外部那台 VM 的 IP」），沒有這一步，
-# CA 信任問題修好之後，後面 harbor_healthcheck/harbor-secret-encode.yml
-# 那些真正打 https://${harbor_url} 的呼叫一樣會因為 hostname 解析不出來
-# 而失敗。
+# ③ CA 信任。對方的 Harbor 是用它那台 VM 的 caddy-proxy 做 TLS 終止
+#   （Harbor 本體只在 127.0.0.1 講明文 HTTP），實機撞到的真正 bug：
+#   harbor.sh 舊版以為 Harbor 官方 API `/api/v2.0/systeminfo/getcert`
+#   回的就是這張 CA——查過 Harbor 官方文件，那其實是 Harbor 自己
+#   prepare 腳本可能生成的「預設根憑證」，trust 了也沒用，健康檢查
+#   （故意不加 -k）直接憑證不受信任失敗，整支 apply.sh 卡死。改抓對方
+#   caddy-proxy 真正的本地 CA：經 ca_download_service_alias 這個固定
+#   別名（裸 IP 沒有 SNI，跟 openbao_service_alias 同一個問題同一招）
+#   --resolve 到 wg-basic 的 .1。-k 是先有雞還是先有蛋的必要例外：這個
+#   時間點系統還不認得對方的 CA，本來就沒辦法驗證。
 if [ "$INSTALL_HARBOR" != "true" ]; then
-  if [ -z "$HARBOR_IP" ]; then
-    echo "錯誤：外部 Harbor 的 IP 沒填（harbor_ip）——這個值用來直連對方的 caddy-proxy 抓 CA，不能是空的" >&2
+  if ! ip link show wg-basic >/dev/null 2>&1; then
+    echo "錯誤：這台 VM 還沒加入 wg-basic（查不到 wg-basic 介面）——接外部既有 Harbor 一律走 wg-basic。" >&2
+    echo "wg-basic 加入流程（方向不要搞反）：" >&2
+    echo "  1. server（Harbor 那台）：task wireguard:add（選 wg-basic），複製印出的整段設定" >&2
+    echo "  2. client（要加入那台）：task wireguard:join，貼上、Ctrl-D" >&2
+    echo "  3. client 驗證：ping 10.104.0.1" >&2
+    echo "詳細版：task --summary wireguard:default" >&2
     exit 1
   fi
 
-  echo "==> 把外部 Harbor 的名字（${HARBOR_URL}）對應進 /etc/hosts，指到 ${HARBOR_IP}..." >&2
-  sed -i "/^#/!{/[[:space:]]${HARBOR_URL}\([[:space:]]\|\$\)/d}" /etc/hosts
-  printf '%s\t%s\n' "$HARBOR_IP" "$HARBOR_URL" >>/etc/hosts
+  HARBOR_URL=$(yq '.harbor_service_alias' /srv/ansible/var/global/service-aliases.yaml)
+  "$SCRIPT_DIR/../dns-apply.sh" "$HARBOR_URL" prefer-basic
+
+  # wg-basic 子網的 .1（Harbor 所在）——跟 dns-apply.sh 的 prefer-basic
+  # 同一套推導，這裡自己再算一次是因為 --resolve 要的是裸 IP 參數，
+  # 不走 /etc/hosts 解析（ca_download_service_alias 沒有、也不需要寫進
+  # /etc/hosts——只有這一個 curl 用它）。
+  basic_host_address=$(ip -4 -o addr show dev wg-basic | grep -oP 'inet \K[0-9.]+')
+  basic_host_address="${basic_host_address%.*}.1"
 
   ca_download_service_alias=$(yq '.ca_download_service_alias' /srv/ansible/var/global/service-aliases.yaml)
-  echo "==> 抓外部 Harbor 那台 VM 的 caddy-proxy 本地 CA 並信任它（經 ${ca_download_service_alias} 這個固定別名，--resolve 強制指到 ${HARBOR_IP}，不透過對方表單填的 ca_download_hostname）..." >&2
-  curl -ksS --resolve "${ca_download_service_alias}:${CADDY_PROXY_HTTPS_PORT}:${HARBOR_IP}" \
+  echo "==> 抓外部 Harbor 那台 VM 的 caddy-proxy 本地 CA 並信任它（經 ${ca_download_service_alias} 這個固定別名，--resolve 強制指到 ${basic_host_address}）..." >&2
+  curl -ksS --resolve "${ca_download_service_alias}:${CADDY_PROXY_HTTPS_PORT}:${basic_host_address}" \
     "https://${ca_download_service_alias}/ca.crt" -o "$EXTERNAL_CA_TRUST_PATH"
   update-ca-certificates
 fi

@@ -322,7 +322,7 @@
         type: ed25519
         comment: "{{ vm_user }}@{{ vm_name }}"
 
-    - name: '讀取 client 公鑰內容'
+    - name: '讀取 client 公鑰內容（2026-12-21 起不再餵進 Packer——authorized_keys 在 build 時刻意留空，見 day1 pkr.hcl 的說明——純粹留著給最後印操作提示用，讓操作者知道要貼什麼進 VM console 跑的 task ssh:add）'
       ansible.builtin.slurp:
         src: "{{ ssh_key_path }}.pub"
       register: ssh_public_key_raw
@@ -534,21 +534,18 @@
         mode: "0600"
       when: is_basic_host | bool
 
-    - name: "編譯 bootstrap-sudo/bootstrap-services，放進 day1_payload_dir/home/{{ vm_user }}/bootstrap/"
+    - name: "編譯 bootstrap-services，放進 day1_payload_dir/home/{{ vm_user }}/bootstrap/"
       ansible.builtin.command:
-        cmd: "go build -o {{ day1_payload_dir }}/home/{{ vm_user }}/bootstrap/{{ item.name }} ."
-        chdir: "{{ playbook_dir }}/../../../custom/scripts/{{ item.dir }}"
+        cmd: "go build -o {{ day1_payload_dir }}/home/{{ vm_user }}/bootstrap/bootstrap-services ."
+        chdir: "{{ playbook_dir }}/../../../custom/scripts/bootstrap-services"
       environment:
         CGO_ENABLED: "0"
         GOOS: linux
         GOARCH: amd64
       changed_when: true
-      loop:
-        - { dir: bootstrap-sudo, name: bootstrap-sudo }
-        - { dir: bootstrap-services, name: bootstrap-services }
 
     # trust-local-ca（CA 下載頁用，見 custom/scripts/trust-local-ca/main.go
-    # 開頭的完整說明）要交叉編譯兩份——跟 bootstrap-sudo/bootstrap-services
+    # 開頭的完整說明）要交叉編譯兩份——跟 bootstrap-services
     # 只編一份 linux/amd64 不一樣，它的消費端是操作者自己的機器（WSL2 或
     # 原生 Windows），不是這台 VM 本身，所以要兩個 GOOS 各編一次。輸出
     # 位置是 day1_payload_dir/srv/caddy/static/，不是 .../bootstrap/——
@@ -590,7 +587,7 @@
     # 一開始只建好自己本身,.../bootstrap/k3s/ 這層要等上面那個 copy task
     # 把來源目錄整棵複製過去才會存在。輸出路徑是 .../bootstrap/k3s/
     # 底下（不是扁平的 .../bootstrap/），因為它是 bootstrap/k3s/ 底下那幾支
-    # wrapper 腳本專用的共用工具，不是像 bootstrap-sudo/bootstrap-services
+    # wrapper 腳本專用的共用工具，不是像 bootstrap-services
     # 那種跨整個 VM 的頂層程式——見該程式自己開頭的說明：它跟
     # dns-apply.sh（.../bootstrap/ 底下）是「上下兩層」的相對關係，不是
     # 平級，放錯資料夾會讓它自己 filepath.Join(...,"..", "dns-apply.sh")
@@ -853,8 +850,6 @@
           - "-var"
           - "vm_hostname={{ vm_name }}"
           - "-var"
-          - "charlie_authorized_keys_content=from=\"{{ wireguard_cluster_peer_subnet }}{{ ',' + lan_subnet + ',' + range_qemu_gateway if deploy_environment == 'range' else '' }}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ssh_public_key_raw.content | b64decode).strip() }}"
-          - "-var"
           - "ansible_runner_authorized_keys_content=from=\"127.0.0.1,10.90.0.0/24\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding {{ (ansible_runner_public_key_raw.content | b64decode).strip() }}"
           - "-var"
           - "ansible_runner_private_key_path={{ ansible_runner_key_path }}"
@@ -978,9 +973,10 @@
           - "1. 登入 Host Client，瀏覽 datastore 到 {{ datastore_vmx_path }}，Register VM"
           - "2. 手動 Power On——開機不會跑任何安裝/設置流程（day-0、day-1 都已經裝好了），只有額外磁碟（如果有）會在這第一次開機自動分割格式化"
           - "3. 開機後自己查一下 VM 的 LAN IP（唯一用途：等一下 task ssh:connect 要用）"
-          - "4. 跑 task ssh:connect——接通 WSL2 自己到這台 VM 的隧道、寫 known_hosts（原生 Windows 要連的話，之後再跑 task ssh:join）"
-          - "5. 接通之後，SSH 連線固定走 WireGuard 位址 {{ wireguard_cluster_vm_address }}，不是 VM 的 LAN IP"
-          - "6. SSH 進去之後跑 sudo ~/bootstrap/bootstrap-services——Harbor 裝不裝已經由這次 build 表單的「要不要當 Harbor 伺服器」決定，offline installer tgz 已經隨著 day1.deb 一起裝進去了，不需要再手動搬"
+          - "4. charlie 的 authorized_keys build 時刻意留空（SSH 從這一步才真正開始），透過 Host Client 的 Console 用 charlie 登入（密碼就是剛剛 vm-form 設定的那組），跑 task ssh:add，貼上這把公鑰：{{ (ssh_public_key_raw.content | b64decode).strip() }}"
+          - "5. 跑 task ssh:connect——接通 WSL2 自己到這台 VM 的隧道、寫 known_hosts（原生 Windows 要連的話，之後再跑 task ssh:join）"
+          - "6. 接通之後，SSH 連線固定走 WireGuard 位址 {{ wireguard_cluster_vm_address }}，不是 VM 的 LAN IP"
+          - "7. SSH 進去之後跑 sudo ~/bootstrap/bootstrap-services——Harbor 裝不裝已經由這次 build 表單的「要不要當 Harbor 伺服器」決定，offline installer tgz 已經隨著 day1.deb 一起裝進去了，不需要再手動搬"
       when: deploy_environment != 'range'
 
     - name: '寫這台 VM 的 meta.json（vm_cpus/vm_memory_mb/is_basic_host/vm_extra_disks）——task range:deploy 要用這幾個值在 WSL2 本機組出對應規格的 QEMU 指令列（-smp/-m、要不要多轉發 wg-basic 的 UDP 埠、對上面建好的每顆額外磁碟各自建一張 COW overlay 掛上去），debian.yml 自己已經讀到這些值，不需要讓 Taskfile 另外去解析 YAML，直接讓這支 playbook 寫出來最簡單。vm_extra_disks 直接把整份清單（name/size_gb/partitions……）塞進去，不特地精簡成只留 name/size_gb——range:deploy 那邊用 jq 挑自己要的欄位就好，這裡不需要為了省幾個 bytes 多包一層篩選邏輯'

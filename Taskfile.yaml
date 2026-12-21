@@ -12,6 +12,7 @@ includes:
   day0: ./custom/scripts/tasks/go-task/day0.yaml
   decode: ./custom/scripts/tasks/go-task/decode.yaml
   ssh: ./custom/scripts/tasks/go-task/ssh.yaml
+  wireguard: ./custom/scripts/tasks/go-task/wireguard.yaml
   clean: ./custom/scripts/tasks/go-task/clean.yaml
 
 tasks:

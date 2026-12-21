@@ -35,13 +35,13 @@ import (
 // /srv/harbor/offline-installer/ 存不存在，不用再問一次。
 //
 // services/ 整個資料夾都是一次性的：apply.sh 成功跑完，這支程式會把整個
-// services/ 資料夾跟自己一起刪掉（道理跟 bootstrap-sudo 一樣，見那支程式
-// 開頭的說明）；apply.sh 失敗的話整個資料夾留著，方便修完問題後直接重跑
-// services/apply.sh（不用再填一次表單——失敗時的錯誤訊息裡會提示怎麼重跑）。
+// services/ 資料夾跟自己一起刪掉；apply.sh 失敗的話整個資料夾留著，方便
+// 修完問題後直接重跑 services/apply.sh（不用再填一次表單——失敗時的錯誤
+// 訊息裡會提示怎麼重跑）。
 //
-// 沒有另外用一個標記檔案判斷「跑過沒有」——跟 bootstrap-sudo/bootstrap-firewall.sh
-// 一樣，自我刪除本身就是「已經跑過」的紀錄：成功之後 bootstrap-services 跟
-// services/ 都不在了，想重跑也找不到東西可以跑，不需要額外的標記檔案來擋。
+// 沒有另外用一個標記檔案判斷「跑過沒有」——自我刪除本身就是「已經跑過」
+// 的紀錄：成功之後 bootstrap-services 跟 services/ 都不在了，想重跑也找
+// 不到東西可以跑，不需要額外的標記檔案來擋。
 //
 // /srv/harbor/offline-installer/ 存在（本機裝 Harbor）：直接問 hostname，
 // 不用再問一次「要不要裝」。

@@ -85,7 +85,7 @@ tasks:
       - sudo apt-get install -y rclone
 
   go:
-    desc: "安裝 Go 工具鏈（custom/scripts/vm-form/ 的互動表單用 go run 現場跑；custom/scripts/bootstrap-sudo/ 要交叉編譯成靜態執行檔塞進 ISO，兩者都在 control-panel/debian/debian.yml 跑的時候才會用到，這裡先把依賴下載好）"
+    desc: "安裝 Go 工具鏈（custom/scripts/vm-form/ 的互動表單用 go run 現場跑，control-panel/debian/debian.yml 跑的時候才會用到，這裡先把依賴下載好）"
     silent: true
     cmds:
       - sudo apt-get update
@@ -93,10 +93,6 @@ tasks:
       - |
         set -euo pipefail
         cd custom/scripts/vm-form
-        go mod download
-      - |
-        set -euo pipefail
-        cd custom/scripts/bootstrap-sudo
         go mod download
 
   default:

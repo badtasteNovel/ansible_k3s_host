@@ -1,0 +1,100 @@
+---
+# 這份 playbook 刻意不走 ansible-navigator/EE container——跟這個資料夾
+# 底下其他每一份 playbook都不一樣。原因：這是 charlie 這個 VM 帳號自己
+# 的維運動作（開一把新的 SSH 存取金鑰），不是在管理任何一個 day-1 podman
+# 服務，所以不屬於 CLAUDE.md 定義的「碰 /srv/<service> 要走 EE」那條規則
+# 範圍；而且 EE image（localhost/vm-ansible-ee:latest）要等操作者第一次
+# 手動跑 bootstrap-services/apply.sh 才會被 build 出來（見 config.sh 的
+# ensure_ee_image()，唯一呼叫點是 apply.sh），但這支 playbook 存在的目的
+# 正是給「VM 剛開機、SSH 還完全打不通、操作者第一次從 console/VNC 用
+# vm-form 設的密碼登入」這個時間點用的——這個時間點 EE image 根本還沒
+# build，不可能透過 ansible-navigator 跑。
+#
+# 能直接用 `ansible-playbook` 跑，不需要任何容器，是因為 day0 的
+# preseed_packages（playbook/control-panel/debian/var/preseed-packages.yaml）
+# 本來就已經裝了 Debian 的 `ansible` 套件（提供 ansible-core 本體，裝在
+# 系統 python3，不是 EE 的 Containerfile 裡那個獨立 pip venv）跟
+# openssh-server（提供 ssh-keygen）——這支 playbook 完全不需要
+# community.crypto.openssh_keypair 這類額外 collection（Ansible 確實有這個
+# 模組可以產生金鑰對，但會多一個「這個 collection 到底有沒有跟著 `ansible`
+# 這個 Debian 套件的 Recommends 一起裝進來」的未驗證假設），直接用
+# ansible.builtin.command 呼叫 ssh-keygen，跟原本的純 bash 版本做一樣的事，
+# 零新套件依賴。
+#
+# 執行方式：custom/preseed_iso/home/scripts/ssh.yaml 的 `task ssh:add` 直接
+# `ansible-playbook` 呼叫這支檔案，不經過 task/gum/ansible-navigator 以外
+# 的任何中介。connection: local 明確指定、不吃 ansible.cfg 預設值——這份
+# playbook 不需要、也不應該碰任何真正的 inventory。
+- name: 現場產生一把新的 SSH 金鑰，公鑰加進 charlie 自己的 authorized_keys、私鑰印出來後立刻從這台 VM 刪除
+  hosts: localhost
+  connection: local
+  gather_facts: true
+
+  vars:
+    ssh_dir: "{{ ansible_env.HOME }}/.ssh"
+    new_key_comment: "charlie@{{ ansible_hostname }}-{{ ansible_date_time.iso8601_basic_short }}"
+
+  tasks:
+    - name: 確保 ~/.ssh 存在、權限正確
+      ansible.builtin.file:
+        path: "{{ ssh_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: 確保 authorized_keys 存在、權限正確（不存在就建一個空的）
+      ansible.builtin.file:
+        path: "{{ ssh_dir }}/authorized_keys"
+        state: touch
+        mode: "0600"
+        modification_time: preserve
+        access_time: preserve
+
+    # block/always 對應純 bash 版本的 trap EXIT：不管下面哪一步失敗，
+    # always 區塊都保證會執行，私鑰暫存目錄不會因為中途出錯而漏刪、留在
+    # 磁碟上。
+    - name: 產生金鑰、寫入 authorized_keys、印出私鑰
+      block:
+        - name: 開一個只放這把私鑰的暫存目錄
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: ssh-add.
+          register: ssh_add_tmpdir
+
+        - name: 產生新的 ed25519 金鑰對（-q 壓掉 ssh-keygen 自己的提示文字，下面私鑰要整份印到終端機，不要讓這些噪音混進去）
+          ansible.builtin.command:
+            cmd: >-
+              ssh-keygen -t ed25519 -N ""
+              -C {{ new_key_comment | quote }}
+              -f {{ (ssh_add_tmpdir.path + '/id_ed25519') | quote }}
+              -q
+          changed_when: true
+
+        - name: 讀出剛剛產生的公鑰
+          ansible.builtin.slurp:
+            src: "{{ ssh_add_tmpdir.path }}/id_ed25519.pub"
+          register: ssh_add_new_pubkey
+
+        - name: 把公鑰加進 authorized_keys
+          ansible.builtin.lineinfile:
+            path: "{{ ssh_dir }}/authorized_keys"
+            line: "{{ (ssh_add_new_pubkey.content | b64decode).strip() }}"
+
+        - name: 讀出剛剛產生的私鑰內容
+          ansible.builtin.slurp:
+            src: "{{ ssh_add_tmpdir.path }}/id_ed25519"
+          register: ssh_add_new_privkey
+          no_log: true
+
+        - name: 印出私鑰——只會印這一次，這台 VM 上不會留存任何副本
+          ansible.builtin.debug:
+            msg: |-
+              已經把新產生的公鑰（comment：{{ new_key_comment }}）加進 {{ ssh_dir }}/authorized_keys。
+              下面是對應的私鑰——只會印這一次，這台 VM 上不會留存任何副本，請現在就把它複製存到你自己的機器（例如存成 ~/.ssh/<檔名>，chmod 600）：
+
+              {{ (ssh_add_new_privkey.content | b64decode) }}
+      always:
+        - name: 清掉私鑰暫存目錄（私鑰只應該活在上面那個區塊執行期間）
+          ansible.builtin.file:
+            path: "{{ ssh_add_tmpdir.path }}"
+            state: absent
+          when: ssh_add_tmpdir is defined

@@ -1,0 +1,109 @@
+---
+# 把原生 Windows 接上某台 VM 的「WireGuard peer」半場——由 task
+# wireguard:join 呼叫（見 custom/scripts/tasks/go-task/wireguard.yaml）。
+# 2026-12-21 從原本合在一起的 playbook/windows/join.yml 拆出來：SSH 身分
+# （私鑰 + known_hosts，見 join.yml）跟這裡要做的事各自的輸入完全獨立，
+# 沒有理由綁在同一支 playbook 裡。
+#
+# peer 本身不是在這裡產生的——是操作者先在 VM 上跑 task wireguard:add
+# （選 wg-cluster，等同 sudo /srv/network/cluster/add-peer.sh）產生的，
+# 那支腳本會把新 peer 持久化寫進 VM 自己的 wg-cluster.conf（重開機不會
+# 消失，這是跟舊 playbook/windows/add-peer.yml 相反的刻意翻案：舊設計用
+# wg set 純 run-time 註冊、VM 一重開機 Windows 就斷線要重跑，而「重開機
+# 自動撤銷」換到的安全性在 WSL2 跟 Windows 同一台實體機器、WSL2 本來就
+# 持有全套長期憑證的現實下是假的，見 CLAUDE.md WireGuard 那節），然後
+# 印出一段完整的 [Interface]/[Peer] client 設定。操作者把那段設定複製
+# 下來、貼進 task wireguard:join 的 stdin（Ctrl-D 結束），這支 playbook
+# 把它原封不動寫進 Windows 的 <家目錄>\.wireguard\<vm_name>.conf——
+# WireGuard for Windows 用「Import tunnel(s) from file」匯入，tunnel 名稱
+# 取自檔名，所以檔名用 vm_name。
+#
+# vm_name 這裡不是從已經 build 過的 VM 清單選出來的，是操作者在
+# task wireguard:join 現場用 gum input 打的純文字（跟 task ssh:join 需要
+# 挑一台「真的存在」的 VM 來讀 known_hosts/wg 位址是兩回事）——純粹用來
+# 決定這個 .conf 檔名，避免跟其他 VM 的設定搞混。
+#
+# 貼上的設定內容（含 client 私鑰）走 WIREGUARD_PASTED_CONF 環境變數進來，
+# 不走 --extra-vars：--extra-vars 會整段出現在 argv，/proc/<pid>/cmdline 對
+# 同主機所有行程可讀；環境變數只有同使用者/root 讀得到 /proc/<pid>/environ，
+# 對「內容就是一把私鑰」的值來說是嚴格更好的通道。
+#
+# 需要的 --extra-vars（task wireguard:join 會自動帶好）：
+#   vm_name —— 操作者現場輸入的名字，純粹決定 .conf 檔名
+#
+# 原生 Windows 那段走真正的 SSH 連線（hosts: windows，見 inventory/
+# windows.ini），不是 /mnt/c/...（DrvFS）直接寫檔——跟 join.yml 相同的
+# 既有決策，理由見 inventory/windows.ini 開頭說明。
+
+- name: '讀取並驗證要裝進原生 Windows 的 WireGuard 設定（localhost 半場）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: '確認有指定必要的參數（task wireguard:join 會自動帶好，直接跑這支檔案才需要自己給）'
+      ansible.builtin.assert:
+        that:
+          - vm_name is defined
+          - vm_name | length > 0
+        fail_msg: "請用 --extra-vars 指定 vm_name，或直接跑 task wireguard:join 讓它自動帶好"
+
+    - name: "讀取貼上的 WireGuard client 設定（WIREGUARD_PASTED_CONF 環境變數，task wireguard:join 收完 Ctrl-D 之後塞進來的；內容含私鑰，no_log 蓋住）"
+      ansible.builtin.set_fact:
+        wireguard_pasted_conf: "{{ lookup('ansible.builtin.env', 'WIREGUARD_PASTED_CONF') }}"
+      no_log: true
+
+    - name: '驗證貼上的內容真的是一段完整的 client 設定（assert 失敗只會印出條件式本身，不會把含私鑰的內容印出來）'
+      ansible.builtin.assert:
+        that:
+          - wireguard_pasted_conf | length > 0
+          - "'[Interface]' in wireguard_pasted_conf"
+          - "'[Peer]' in wireguard_pasted_conf"
+          - "'PrivateKey' in wireguard_pasted_conf"
+        fail_msg: "WIREGUARD_PASTED_CONF 是空的，或不是完整的 WireGuard client 設定（要同時有 [Interface]、[Peer]、PrivateKey）——請貼 VM 上 task wireguard:add（選 wg-cluster）印出的那一整段"
+
+    - name: '從貼上的設定抽出這組 peer 分到的位址（純顯示用，最後印結果給操作者看）'
+      ansible.builtin.set_fact:
+        windows_peer_address_display: "{{ wireguard_pasted_conf | regex_search('Address *= *([0-9.]+)', '\\1') | first | default('（解析不出 Address 行）') }}"
+      no_log: true
+
+    - name: '載入 custom/.env（SSH 連線到原生 Windows 用的密碼備援，見 inventory/group_vars/windows.yml 開頭說明——跟這支 playbook 要做的事本身無關，是連到 Windows 這個 play 本來就需要的前提）'
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/../../custom/scripts/tasks/ansible/load_env.yml"
+      vars:
+        dotenv_path: "{{ playbook_dir }}/../../custom/.env"
+
+- name: '把 WireGuard 設定裝進原生 Windows（走 SSH，不用 /mnt/c/... 掛載路徑）'
+  hosts: windows
+  gather_facts: false
+
+  tasks:
+    - name: '查詢 Windows 原生的使用者家目錄'
+      ansible.windows.win_shell: echo $env:USERPROFILE
+      register: windows_profile_result
+      changed_when: false
+
+    - name: '算出 Windows 原生路徑（用 \，不是 WSL2 掛載路徑的 /）'
+      ansible.builtin.set_fact:
+        windows_home_path: "{{ windows_profile_result.stdout | trim }}"
+
+    - name: '算出 .conf 的完整路徑（檔名用操作者現場輸入的 vm_name——WireGuard for Windows 的 tunnel 名稱取自匯入的檔名）'
+      ansible.builtin.set_fact:
+        windows_conf_path: "{{ windows_home_path }}\\.wireguard\\{{ vm_name }}.conf"
+
+    - name: '確保 Windows 那邊的 .wireguard\ 存在'
+      ansible.windows.win_file:
+        path: "{{ windows_home_path }}\\.wireguard"
+        state: directory
+
+    - name: '把貼上的 client 設定原封不動寫成 WireGuard for Windows 可以直接 Import tunnel(s) from file 的 .conf——內容完全是 VM 端 add-peer.sh 印出來的那段，這裡不渲染、不改寫；同一個名字重跑直接覆蓋（VM 端每跑一次 task wireguard:add 都是一組全新身分+新位址，舊的 .conf 留著只會讓人誤用一組還活著但你已經不想用的身分——不想累積舊 peer 的話記得回 VM 上跑 task wireguard:remove 清掉）'
+      ansible.windows.win_copy:
+        content: "{{ hostvars['localhost'].wireguard_pasted_conf }}"
+        dest: "{{ windows_conf_path }}"
+      no_log: true
+
+    - name: '印出 Windows 那邊還要做的事'
+      ansible.builtin.debug:
+        msg:
+          - "這組 peer 的位址是 {{ hostvars['localhost'].windows_peer_address_display }}（VM 端已經持久化寫進它的 wg-cluster.conf，重開機不會消失）。"
+          - "WireGuard 設定檔：{{ windows_conf_path }}——打開 WireGuard for Windows，Import tunnel(s) from file 選這個檔案，按 Activate 就接通了（同名 tunnel 已存在的話先移除舊的再匯入）。"

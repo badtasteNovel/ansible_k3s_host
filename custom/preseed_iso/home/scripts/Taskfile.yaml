@@ -16,24 +16,19 @@ version: '3'
 includes:
   wireguard: ./wireguard.yaml
   rustfs: ./rustfs.yaml
+  ssh: ./ssh.yaml
 
 tasks:
-  # 先用 sudo -n true 非互動探測，失敗才提示、才跑 sudo -v——不能像原本
-  # 那樣無條件 sudo -v，實機撞過的真 bug：charlie 同時命中兩條 sudoers
-  # 規則（d-i 裝機把它加進 sudo 群組 → /etc/sudoers 的
-  # 「%sudo ALL=(ALL:ALL) ALL」要密碼；preseed late_command 又寫了
-  # /etc/sudoers.d/charlie 的 NOPASSWD:ALL）。跑一般指令時 last-match
-  # wins，sudoers.d 在主檔最後被 include，NOPASSWD 蓋過前者，所以所有
-  # sudo <指令> 都不用密碼；但 sudo -v 不走 last-match，它由 verifypw
-  # 控制、預設值是 all——「命中的每一條規則都要 NOPASSWD 才免密碼」，
-  # %sudo 那條沒有 NOPASSWD，-v 就堅持要密碼，而 charlie 這時根本沒有
-  # 密碼（SSH-key-only 的刻意設計），提示永遠不可能通過，整個 task 直接
-  # 變死路。現在的寫法兩種機器狀態都對：
-  # - 全新 VM（NOPASSWD:ALL 還在）：sudo -n true 走 last-match 靜默成功，
-  #   不印任何東西。
-  # - 跑過 bootstrap-sudo 的 VM（救援退路開了、NOPASSWD:ALL 被刪、charlie
-  #   已有密碼）：sudo -n true 失敗 → 印提示、sudo -v 問一次密碼並預熱
-  #   快取，後面子任務的一串 sudo 不會在流程中間才跳提示。
+  # 2026-12-21：charlie 從一開始就有真正的密碼（vm-form 現場問的，build
+  # 時用 chpasswd -e 設定），/etc/sudoers.d/charlie 的 NOPASSWD:ALL 這條
+  # 例外已經整個拿掉（見 day0-preseed.cfg.j2 的說明）——charlie 只命中
+  # /etc/sudoers 的 %sudo 規則，要密碼。先用 sudo -n true 非互動探測，
+  # 失敗才印提示、才跑 sudo -v 問一次密碼並預熱快取，後面子任務的一串
+  # sudo 不會在流程中間才跳提示；sudo -n true 理論上永遠會失敗（沒有
+  # 任何規則給 NOPASSWD 了），但保留探測而不是無條件 sudo -v，純粹是
+  # 跟 sudo 本身的 timestamp 快取機制相容——同一個登入 session 裡短時間
+  # 內重跑這個 task，快取還沒過期的話 sudo -n true 會直接成功，不用
+  # 每次都重新問密碼。
   require-sudo:
     desc: "🔑 預先確認 sudo 權限"
     silent: true

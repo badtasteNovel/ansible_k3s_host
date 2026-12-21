@@ -147,7 +147,7 @@ task build
 2. 手動 Power On
 3. preseed 無人值守安裝跑完後，查一下 VM 的 LAN IP（唯一用途：等 task ssh:connect 要用)
 4. task ssh:connect 將會詢問 vm 的 lan ip (請確認執行的內網網域與vm 在同一個網段)——接通 WSL2 自己的 wireguard 隧道與 ssh
-5. 原生 Windows 要連的話，先在 VM 上跑 task wireguard:add（選 wg-cluster）取得 client 設定，再回控制台跑 task ssh:join 貼上
+5. 原生 Windows 要連的話：先跑 task ssh:join 同步 SSH 金鑰；WireGuard 另外在 VM 上跑 task wireguard:add（選 wg-cluster）取得 client 設定，再回控制台跑 task wireguard:join 貼上（會問要存成哪個 VM 的名字）
 ```
 ```text
 windows 加入ssh 方法如下

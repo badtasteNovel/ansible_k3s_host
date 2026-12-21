@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: '3'
+
+# task ssh:add——跟 wireguard/rustfs/openbao 同一個慣例，單一檔案一個
+# namespace（見根目錄 Taskfile.yaml 自己的說明）。
+#
+# 2026-12-21 新增，取代舊的「build 時把操作者的公鑰直接寫進 charlie 的
+# authorized_keys」設計：charlie 的 authorized_keys 現在 build 時刻意
+# 留空（見 custom/day1/packer/debian.pkr.hcl 的說明），第一次登入改走
+# vm-form 現場問的那組真正密碼，從 ESXi console／VNC 進來，再用這支
+# task 把 SSH 存取真正打開。
+#
+# 金鑰現場在 VM 上產生，不是操作者自己帶一把公鑰過來貼——公鑰留在這台
+# VM 的 authorized_keys 裡（本來就該留），私鑰印出來給操作者自己複製
+# 存走之後，立刻從這台 VM 上刪掉，不留存：私鑰只應該存在操作者自己的
+# 機器上，VM 上留一份等於多一個外洩風險點，而且私鑰一旦印出來給人看過，
+# 這台 VM 上那份副本就沒有繼續留著的理由。
+#
+# 實際動作寫成 playbook（/srv/ansible/playbook/host/ssh-add.yml），不是
+# 像這裡一開始那版直接寫一段 bash——這支 playbook 刻意不透過
+# ansible-navigator/EE container 跑（那一整套是給「操作 day-1 podman
+# 服務」用的，EE image 也要等 apply.sh 第一次跑過才會被 build 出來），
+# 直接吃 day0 preseed_packages 已經裝好的 `ansible`（ansible-core 本體）
+# 套件，用最單純的 `ansible-playbook` 執行——理由跟那支檔案開頭的註解
+# 完整寫在一起，不在這裡重複一份。
+#
+# deps: [require-sudo]——跟 ~/.ssh/authorized_keys 本身要不要 sudo 權限
+# 無關（charlie 自己的家目錄，本來就有權限寫，這點跟上面 keys: task一樣）；
+# 這裡是把「必須先證明自己知道 charlie 的密碼」當成授權新一把 SSH 金鑰
+# 的前置關卡——charlie 的 sudoers.d NOPASSWD 已經整個拿掉，sudo -v 问
+# 密碼是這台 VM 上唯一一個「現場驗證操作者真的握有這組密碼」的動作，
+# 不應該讓任何一個已經開著的 terminal session 就能直接開新金鑰。
+
+tasks:
+  add:
+    desc: "🔑 現場產生一把新的 SSH 金鑰，公鑰加進 authorized_keys、私鑰印出來後立刻從這台 VM 刪除"
+    silent: true
+    deps: [require-sudo]
+    cmds:
+      - ansible-playbook /srv/ansible/playbook/host/ssh-add.yml

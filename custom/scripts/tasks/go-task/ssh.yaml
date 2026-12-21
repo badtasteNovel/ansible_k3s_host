@@ -17,13 +17,14 @@ version: '3'
 # - connect：接通 WSL2 自己到某台正式/stage VM 的隧道（跑 playbook/wsl/
 #   connect.yml，寫持久化 known_hosts）——task ssh:default、task remote:sync
 #   的前提；靶場不需要（sshd 本來就開放 lan_subnet）。
-# - join：把原生 Windows 接上某台 VM——WireGuard peer 改成在 VM 端用
-#   task wireguard:add 產生（持久化寫進 VM 的 wg-cluster.conf，重開機不會
-#   消失——舊 add-peer 的 wg set 純 run-time 註冊每次 VM 重開機就斷線，
-#   而「重開機自動撤銷」換到的安全性在 WSL2/Windows 同一台實體機、WSL2
-#   本來就持有全套長期憑證的現實下是假的，所以翻案），操作者把 VM 印出的
-#   client 設定貼回來（Ctrl-D 結束），這裡負責裝進 Windows（.conf + SSH
-#   金鑰 + known_hosts，見 playbook/windows/join.yml）。
+# - join：把原生 Windows 接上某台 VM——只負責 SSH 身分（私鑰 + known_hosts），
+#   都是透過 SSH 連線直接把檔案 copy 進 Windows（inventory/windows.ini 的
+#   ansible_connection=ssh，ansible.windows.win_copy 走這條連線執行，不是
+#   WinRM/SMB）。WireGuard peer 不在這裡——2026-12-21 拆成獨立的
+#   task wireguard:join（見 custom/scripts/tasks/go-task/wireguard.yaml），
+#   兩者各自的輸入（一把 SSH 私鑰 vs. VM 上 task wireguard:add 印出、貼上
+#   的設定）、各自要不要挑一台「真的存在」的 VM，完全是兩回事，沒有理由
+#   綁在同一個 task/同一支 playbook 裡。
 
 tasks:
   default:
@@ -112,7 +113,7 @@ tasks:
           --extra-vars "vm_name=${vm_name}"
 
   join:
-    desc: "把原生 Windows 接上某台 VM——選一把 SSH 金鑰同步過去，然後貼上 VM 端 task wireguard:add 印出的 WireGuard client 設定（Ctrl-D 結束）"
+    desc: "把原生 Windows 接上某台 VM 的 SSH 身分——選一把 SSH 私鑰同步過去，順便更新 known_hosts（WireGuard peer 另外跑 task wireguard:join）"
     silent: true
     cmds:
       - |
@@ -154,30 +155,7 @@ tasks:
           "要把 Windows 接到哪一台 VM？" \
           "$build_hint"
 
-        echo "" >&2
-        echo "請先在 ${vm_name} 上跑 task wireguard:add（~/scripts 底下，選 wg-cluster——它會把新 peer 持久化寫進 VM 的 conf，重開機不會消失），" >&2
-        echo "把它印出的整段 [Interface]/[Peer] client 設定貼在下面，貼完按 Ctrl-D：" >&2
-        if [ "$iso_dir" = "custom/range/generated/iso" ]; then
-          # 靶場 VM 在 passt user-mode 網路裡，自動偵測的對外 IP 是
-          # 10.0.2.15，Windows 根本連不到——Windows 要連的是 passt 轉發在
-          # 本機 loopback 的 127.0.0.1:51820（mirrored networking 下
-          # Windows/WSL2 共用 loopback，見 CLAUDE.md 的 range networking
-          # 一節）。
-          echo "（靶場 VM 注意：不要用自動偵測的 Endpoint——請在 VM 上直接跑 sudo /srv/network/cluster/add-peer.sh 127.0.0.1）" >&2
-        fi
-        pasted_conf=$(cat)
-        if [ -z "$pasted_conf" ] \
-          || ! printf '%s\n' "$pasted_conf" | grep -q '^\[Interface\]' \
-          || ! printf '%s\n' "$pasted_conf" | grep -q '^\[Peer\]'; then
-          echo "錯誤：貼上的內容不是完整的 WireGuard client 設定（要同時有 [Interface] 跟 [Peer] 區段）" >&2
-          exit 1
-        fi
-
-        # 貼上的內容含 client 私鑰，走環境變數傳給 playbook、不走
-        # --extra-vars：--extra-vars 整段出現在 argv，/proc/<pid>/cmdline
-        # 對同主機所有行程可讀；環境變數只有同使用者/root 讀得到
-        # /proc/<pid>/environ。
-        WIREGUARD_PASTED_CONF="$pasted_conf" ansible-playbook playbook/windows/join.yml \
+        ansible-playbook playbook/windows/join.yml \
           -i inventory/windows.ini \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "identity_path=$(pwd)/${identity}" \

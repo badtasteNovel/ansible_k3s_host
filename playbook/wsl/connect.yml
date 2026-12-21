@@ -265,29 +265,29 @@
     # （task clean 之後重建的新 VM 分到 wg-cluster0，跟清檔案之前留下來、
     # 同網段卻早就沒有登記檔的舊 wg-cluster2 撞號，SSH 卡死）。直接查
     # ip addr show 永遠是真相，不管登記檔對不對得起來都抓得到。
-    - name: '偵測並關掉跟這次要用的網段撞號的其他介面（不管它有沒有登記檔，只看核心現在真正活著的）'
+    #
+    # 這次要用的這個名字本身如果已經是 up 的狀態（例如重跑同一台 VM），
+    # 也在同一個迴圈裡一起判斷、一起關掉——跟「撞網段、名字不同」合併成
+    # 同一個 task、同一個條件式（名字相同 OR 網段相同），不分成兩個各自
+    # 處理一半的 task：這兩種情況的目的其實是同一件事（確保等一下
+    # wg-quick up 的這個介面不會有任何東西跟它衝突），沒有理由讓同名的
+    # 那一半在這裡 continue 跳過、丟給下一個 task 處理。
+    - name: '偵測並關掉跟這次要用的介面（同名或撞網段）衝突的其他介面——不管它有沒有登記檔，只看核心現在真正活著的'
       become: true
       ansible.builtin.shell: |
         set -euo pipefail
         this_iface={{ wireguard_cluster_interface_name | quote }}
         this_network=$(printf '%s' {{ wireguard_cluster_vm_address | quote }} | awk -F. '{print $1"."$2"."$3}')
         ip -o -4 addr show 2>/dev/null | awk '$2 ~ /^wg-cluster/ {print $2, $4}' | while read -r iface cidr; do
-          [ "$iface" = "$this_iface" ] && continue
           other_network=$(printf '%s' "${cidr%/*}" | awk -F. '{print $1"."$2"."$3}')
-          if [ "$other_network" = "$this_network" ]; then
-            echo "網段撞號：$iface（目前位址 $cidr）跟這次要用的 $this_iface（$this_network.0/24）是同一個網段，先關掉 $iface" >&2
+          if [ "$iface" = "$this_iface" ] || [ "$other_network" = "$this_network" ]; then
+            echo "關掉 $iface（目前位址 $cidr）——跟這次要用的 $this_iface（$this_network.0/24）同名或撞網段" >&2
             wg-quick down "$iface" || true
           fi
         done
       args:
         executable: /bin/bash
       changed_when: true
-
-    - name: '如果這台 VM 的隧道之前已經是 up 的狀態，先關掉，等一下用新設定重新接通（第一次執行時這步本來就會失敗，忽略即可；只會動到這台 VM 自己的介面，不影響同時接著的其他 VM）'
-      become: true
-      ansible.builtin.command: "wg-quick down {{ wireguard_cluster_interface_name }}"
-      changed_when: true
-      failed_when: false
 
     - name: '接通 WSL2 到這台 VM 的 WireGuard 隧道（wg-quick up {{ wireguard_cluster_interface_name }}）'
       become: true

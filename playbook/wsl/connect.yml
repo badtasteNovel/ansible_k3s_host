@@ -70,6 +70,7 @@
     # 的 slurp/set_fact task。
     wireguard_cluster_subnet_path: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster_subnet"
     wireguard_cluster_interface_name_path: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster_interface" # 這台 VM 分到的短介面名稱登記檔，見本檔開頭「WSL2 本機的介面名稱」那段的完整說明
+    wireguard_cluster_wsl_address_path: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster_wsl_address" # WSL2 這組身分在這台 VM 網段裡的位址（build 時 wsl_peer.yml 寫的，per-VM，2026-12-21 修正——原本是跨 VM 共用單一檔，同時對多台不同網段 VM 維持隧道時會讀到別台的值，WireGuard 在 VM 端因 AllowedIPs 對不上而無聲丟包，見 wsl_peer.yml 開頭說明）
     wireguard_cluster_listen_port: 51820
     ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519" # control-panel/debian/debian.yml 產生的 VM host key，路徑要跟那邊一致
     known_hosts_path: "{{ keys_dir }}/known-hosts/known_hosts"
@@ -205,9 +206,19 @@
         src: "{{ wireguard_peers_dir }}/wsl/private"
       register: wsl_peer_private_key_raw
 
+    - name: '確認這台 VM 專屬的 WSL2 位址檔已經存在（per-VM，見 wireguard_cluster_wsl_address_path 的說明；位址檔改成 per-VM 之前 build 的舊 VM 不會有這個檔案）'
+      ansible.builtin.stat:
+        path: "{{ wireguard_cluster_wsl_address_path }}"
+      register: wireguard_cluster_wsl_address_stat
+
+    - name: '擋下「這台 VM 專屬的 WSL2 位址檔還不存在」的情況'
+      ansible.builtin.assert:
+        that: wireguard_cluster_wsl_address_stat.stat.exists
+        fail_msg: "找不到 {{ wireguard_cluster_wsl_address_path }}——這台 VM 是位址檔改成 per-VM 之前 build 的舊版，請重跑一次 task build:debian 補上這個檔案（金鑰有 creates: 保護，不會換掉既有身分，只會補齊這個檔案）"
+
     - name: '讀取 WSL2 的 peer 配到的 IP'
       ansible.builtin.slurp:
-        src: "{{ wireguard_peers_dir }}/wsl/address"
+        src: "{{ wireguard_cluster_wsl_address_path }}"
       register: wsl_peer_address_raw
 
     - name: '讀取 WSL2 的 peer 專用 PresharedKey'

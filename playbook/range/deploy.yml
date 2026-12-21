@@ -332,4 +332,4 @@
           - 'SSH：ssh -p 52222 charlie@127.0.0.1（原生 Windows 一樣連 127.0.0.1:52222，mirrored networking 下兩邊都通）——或直接用 task ssh:range。'
           - '想看開機畫面除錯：用任意 VNC client 連 127.0.0.1:5900（QEMU 的 -vnc :0）。'
           - '額外磁碟（data/harbor/rustfs……）第一次真正開機時會自動分割格式化（format-extra-disks.service），不需要手動處理。'
-          - '接下來跑 task range:add-peer，把原生 Windows 加進這台 VM 的 WireGuard。'
+          - '原生 Windows 要連這台 VM 的話：先 task ssh:range 進去跑 sudo /srv/network/cluster/add-peer.sh 127.0.0.1（passt 轉發，自動偵測的 Endpoint 不能用）拿 client 設定，再回控制台跑 task ssh:join 貼進去。'

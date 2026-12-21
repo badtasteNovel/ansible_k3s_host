@@ -10,7 +10,7 @@
 #      每次重開機就換掉的。known_hosts 刻意「持久化查」而不是
 #      UserKnownHostsFile=/dev/null：這台 VM 的 host key 長期不變，跟
 #      task ssh 的假設一致——如果查不到對應的這一行，代表還沒跑過
-#      task add-peer 把這台 VM 的 host key 記錄下來，應該直接失敗、
+#      task ssh:connect 把這台 VM 的 host key 記錄下來，應該直接失敗、
 #      提示使用者先跑那個 task，而不是這裡默默 accept-new 繞過去。
 #   3. 可能同時有多台正式/stage VM（見 CLAUDE.md 的多 VM 測試情境），
 #      呼叫端必須明確帶 vm_name/vm_wg_address，不能像靶場那樣假設只有
@@ -33,7 +33,7 @@
           - vm_wg_address | length > 0
         fail_msg: "沒有帶 vm_name/vm_wg_address，中止——這支 playbook 不應該被直接呼叫，見 task remote:sync 的說明"
 
-    - name: '確認這台 VM 的 host key 已經記錄在 known_hosts（代表跑過 task add-peer）'
+    - name: '確認這台 VM 的 host key 已經記錄在 known_hosts（代表跑過 task ssh:connect）'
       ansible.builtin.command: "ssh-keygen -F [{{ vm_wg_address }}]:52222 -f {{ playbook_dir }}/../../custom/generated/keys/known-hosts/known_hosts"
       register: known_hosts_check
       failed_when: false
@@ -43,7 +43,7 @@
       ansible.builtin.assert:
         that:
           - known_hosts_check.rc == 0
-        fail_msg: "known_hosts 裡沒有 [{{ vm_wg_address }}]:52222 這一行——這台 VM 可能還沒跑過 task add-peer 接通隧道，請先跑 task add-peer"
+        fail_msg: "known_hosts 裡沒有 [{{ vm_wg_address }}]:52222 這一行——這台 VM 可能還沒跑過 task ssh:connect 接通隧道，請先跑 task ssh:connect"
 
     - name: '動態加入 remote_vm 這個暫時性的 host'
       ansible.builtin.add_host:

@@ -92,6 +92,11 @@ variable "charlie_authorized_keys_content" {
   type        = string
   description = "這台 VM 真正的 charlie authorized_keys 內容（from= 限制 WireGuard peer 子網），取代 virt-customize 注入的臨時金鑰"
 }
+variable "charlie_password_hash" {
+  type        = string
+  sensitive   = true
+  description = "charlie 的登入密碼，已經是 SHA-512 crypt 雜湊（$6$……），不是明文（2026-12-21 新增——vm_user 不再靠 /etc/sudoers.d 的 NOPASSWD 拿 sudo，見 day0-preseed.cfg.j2，改成真正的密碼，TTY/console 登入跟 sudo 都靠它）。debian.yml 在控制端用 openssl passwd -6 現場算好雜湊才傳進來——明文密碼完全不會離開控制端，目標 VM 從頭到尾只看得到雜湊；下面 shell provisioner 直接用 chpasswd -e 寫入（-e＝輸入已經是加密過的格式，不會再雜湊一次）。傳遞走 PKR_VAR_charlie_password_hash 環境變數，不是 -var（argv 在 /proc 對本機所有行程可讀）。字元集（$、.、/、英數字）在 shell 單引號裡本來就安全，不需要再包一層 base64。sensitive = true 讓 Packer 自己的輸出/log 不印出這個值（這個專案目前唯一一個這樣標記的變數，因為也是目前唯一一個真正密碼等級的 Packer 變數——雖然傳的已經是雜湊，仍然值得遮）。"
+}
 variable "ansible_runner_authorized_keys_content" {
   type = string
 }
@@ -284,6 +289,18 @@ build {
       "echo '${var.charlie_authorized_keys_content}' | sudo tee /home/charlie/.ssh/authorized_keys >/dev/null",
       "sudo chmod 600 /home/charlie/.ssh/authorized_keys",
       "sudo chown charlie:charlie /home/charlie/.ssh/authorized_keys",
+      # charlie 真正的登入密碼——vm-form 現場問的那組，傳到這裡時已經是
+      # 控制端算好的 SHA-512 crypt 雜湊（見 charlie_password_hash 變數
+      # 自己的說明），明文從頭到尾沒有離開過控制端。chpasswd -e 的輸入
+      # 格式是 user:加密過的密碼（-e 代表輸入已經是雜湊，不會再雜湊一
+      # 次），用 printf 組好整行餵給它的 stdin，不是當成某個指令的參數
+      # ——雜湊本身雖然不是明文，一樣不當 argv 參數，跟專案裡 WireGuard
+      # PresharedKey 一律用 /dev/stdin 傳、不當 wg 指令的參數同一個理由。
+      # 雜湊字元集（$、.、/、英數字）在單引號裡天生安全，不需要跳脫。
+      # day0-preseed.cfg.j2 那邊已經拿掉 charlie 的 NOPASSWD sudoers.d，
+      # 這一步設了真正的密碼之後，charlie 原本就在的 sudo 群組會走
+      # Debian 預設的「要密碼」規則，不用額外再寫任何 sudoers 規則。
+      "printf 'charlie:%s\\n' '${var.charlie_password_hash}' | sudo chpasswd -e",
       "echo '${var.ansible_runner_authorized_keys_content}' | sudo tee /home/ansible-runner/.ssh/authorized_keys >/dev/null", # /home/ansible-runner/.ssh 這個目錄（連同權限）day0-preseed.cfg.j2 自己的 late_command 已經建好了，不需要在這裡重複 mkdir -p
       "sudo chmod 700 /home/ansible-runner/.ssh",
       "sudo chmod 600 /home/ansible-runner/.ssh/authorized_keys",

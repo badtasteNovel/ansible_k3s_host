@@ -35,7 +35,7 @@ VM（`custom/generated/iso/` 底下每個 VM 一個子資料夾）。`task ssh:d
 - port 固定 `52222`
 - **持久化 `known_hosts`**（`custom/generated/keys/known-hosts/known_hosts`，
   跟靶場那種每次重開機就換 host key、不留 known_hosts 的拋棄式做法不同）——
-  查不到這台 VM 的紀錄代表還沒跑過 `task add-peer` 把隧道接通，應該直接失敗，
+  查不到這台 VM 的紀錄代表還沒跑過 `task ssh:connect` 把隧道接通，應該直接失敗，
   不要自己 accept-new 繞過去
 
 ## 用法
@@ -65,14 +65,14 @@ VM（`custom/generated/iso/` 底下每個 VM 一個子資料夾）。`task ssh:d
 
 ## 連不上時
 
-- 先確認已經跑過 `task add-peer` 把這台 VM 的位址記進
+- 先確認已經跑過 `task ssh:connect` 把這台 VM 的位址記進
   `custom/generated/keys/known-hosts/known_hosts`——腳本會檢查這件事，查不到
-  會直接報錯並提示跑 `task add-peer`，不要自己改用 `StrictHostKeyChecking=accept-new`
+  會直接報錯並提示跑 `task ssh:connect`，不要自己改用 `StrictHostKeyChecking=accept-new`
   繞過去。
-- 如果使用者最近才多 build 一台新的 VM，記得 `task add-peer` 現在是用
-  `ansible.builtin.lineinfile` 逐行更新 `known_hosts`（不是整份覆寫），所以多台
-  VM 的紀錄可以共存——如果發現某台連不上，通常是那台自己還沒跑過
-  `task add-peer`，不是被別台蓋掉。
+- 如果使用者最近才多 build 一台新的 VM，記得 `task ssh:connect`（底層的
+  `connect.yml`）是用 `ansible.builtin.lineinfile` 逐行更新 `known_hosts`（不是
+  整份覆寫），所以多台 VM 的紀錄可以共存——如果發現某台連不上，通常是那台
+  自己還沒跑過 `task ssh:connect`，不是被別台蓋掉。
 - 不要假設網段是 `10.106.0.0/24`（那只是 production 的*預設值*，表單可以改）——
   腳本自己會從 `<vm_name>_wireguard_cluster_subnet` 現場算，不要在這裡硬編碼
   任何網段。
@@ -80,7 +80,7 @@ VM（`custom/generated/iso/` 底下每個 VM 一個子資料夾）。`task ssh:d
 ## 找不到金鑰/VM 時
 
 如果 `custom/generated/keys/ssh/charlie_ed25519` 不存在，代表還沒跑過
-`task add-peer`（會順便產生這把金鑰）；如果 `custom/generated/iso/` 底下沒有
+`task build:debian`（金鑰是 build 時產生的）；如果 `custom/generated/iso/` 底下沒有
 任何子資料夾，代表還沒跑過 `task build:debian`——都不要自己生一把新的金鑰、
 改用別的身分，或自己動手建 VM，照腳本印出的錯誤訊息，請使用者先跑對應的
 task。

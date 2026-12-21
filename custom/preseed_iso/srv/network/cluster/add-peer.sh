@@ -7,14 +7,14 @@ set -euo pipefail
 #
 # 這是全新寫的機制，沒有實機跑過，用之前自己先核對一次輸出的內容。
 #
-# 跟 playbook/wsl/add-peer.yml 那套既有的 Ansible 自動化是兩條完全獨立、
-# 互不取代的路徑（見 playbook/control-panel/debian/debian.yml 裡「兩套獨立的
-# WireGuard 身分」那段說明）：那套是「build 時先批次生成一批匿名 peer
-# slot，事後認領」，設計給管理面存取用，數量/身分在 build 時就該決定好；
-# 這支是「現場產生、現場印出來」，原本只有 basic 需要（沒有
-# 對應的 build-time 機制），但這支腳本本身對 cluster 一樣適用，當一條
-# 額外的手動路徑——兩套機制並存，這支不會動到既有的 peer slot 系統，也
-# 不會跟它搶 IP（見下面 IP 分配邏輯的說明）。
+# 這支是原生 Windows（或任何新 client）加入 wg-cluster 的正式路徑
+# （2026-12-21 起）：在 VM 上跑 task wireguard:add 選 wg-cluster（等同直接
+# 跑這支），把印出的 client 設定拿回控制台貼進 task ssh:join，就會裝進
+# Windows 的 WireGuard/SSH（見 playbook/windows/join.yml）。跟舊的
+# playbook/windows/add-peer.yml（已刪除）最大的差別：這支把新 peer 持久化
+# 寫進 .conf，VM 重開機後 peer 還在，不用重新註冊——舊設計的 wg set 純
+# run-time 註冊每次重開機就斷線。WSL2 自己的隧道是另一條獨立路徑
+# （build 時固定生成的 wsl 身分 + playbook/wsl/connect.yml），不走這支。
 #
 # 要以 root 身份執行（改 /etc/wireguard/ 底下的檔案、呼叫 wg syncconf）。
 

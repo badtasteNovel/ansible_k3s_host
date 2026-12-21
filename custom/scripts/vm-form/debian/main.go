@@ -102,6 +102,7 @@ func main() {
 	var isBasicHost bool
 	var useNas bool
 	var nasPath string
+	var userPassword string
 
 	// 使用者填的 vm_name 只是個友善標籤，真正往下游（hostname、
 	// custom/generated/<vm_name>/ 這些建置路徑、WireGuard 命名……全部
@@ -192,6 +193,25 @@ func main() {
 					huh.NewOption("No", false),
 				).
 				Value(&useNas),
+				// 2026-12-21：vm_user（charlie）不再靠 /etc/sudoers.d 的
+				// NOPASSWD 規則取得 sudo（那條規則整個拿掉了，見
+				// day0-preseed.cfg.j2），改成給一個真正的登入密碼——這台 VM
+				// 的 TTY/console 直接用密碼登入，不再完全依賴 WireGuard 隧道
+				// 才能動這台機器（隧道本身的複雜度——mirrored networking
+				// 路由搶占、多台 VM 共用網段——已經證明是個麻煩來源）。變數
+				// 故意叫 userPassword 不是 charliePassword：這題問的是
+				// 「這個帳號」的密碼，不是寫死某個特定使用者名稱。EchoMode
+				// 設成 Password：終端機輸入時不回顯字元。
+				huh.NewInput().
+					Title("登入密碼（TTY/console 用，sudo 也靠這組密碼）").
+					EchoMode(huh.EchoModePassword).
+					Value(&userPassword).
+					Validate(func(s string) error {
+						if len(s) < 8 {
+							return fmt.Errorf("至少 8 個字元")
+						}
+						return nil
+					}),
 		),
 		// 獨立一個 group、用 WithHideFunc 動態隱藏——useNas 選 No 的時候
 		// 這題完全不需要出現，不是「出現但留空」；envNasPath 有值的時候
@@ -245,6 +265,7 @@ func main() {
 		"is_basic_host":          isBasicHost,
 		"use_nas":                useNas,
 		"nas_path":               nasPath,
+		"user_password":          userPassword,
 	}
 
 	out, err := json.Marshal(answers)

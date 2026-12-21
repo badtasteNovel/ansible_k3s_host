@@ -33,7 +33,7 @@ known_hosts="${keys_dir}/known-hosts/known_hosts"
 identity="${keys_dir}/ssh/charlie_ed25519"
 
 if [ ! -f "$known_hosts" ] || [ ! -f "$identity" ]; then
-  echo "錯誤：找不到 $known_hosts 或 $identity，請先跑 task add-peer 把這台機器加進 WireGuard（會順便產生這兩個檔案）" >&2
+  echo "錯誤：找不到 $known_hosts 或 $identity——金鑰是 task build:debian 產生的，known_hosts 是 task ssh:connect 接通隧道時寫的，請先跑過這兩個" >&2
   exit 1
 fi
 
@@ -69,7 +69,7 @@ cluster_prefix=$(cut -d/ -f1 "$cluster_subnet_file" | cut -d. -f1-3)
 vm_wg_address="${cluster_prefix}.1"
 
 if ! grep -q "^\[${vm_wg_address}\]:52222 " "$known_hosts"; then
-  echo "錯誤：$known_hosts 裡沒有 [${vm_wg_address}]:52222 這一行，這台 VM（${vm_name}）可能還沒跑過 task add-peer 接通隧道——請先跑 task add-peer" >&2
+  echo "錯誤：$known_hosts 裡沒有 [${vm_wg_address}]:52222 這一行，這台 VM（${vm_name}）可能還沒跑過 task ssh:connect 接通隧道——請先跑 task ssh:connect" >&2
   exit 1
 fi
 

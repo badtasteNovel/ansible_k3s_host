@@ -49,6 +49,14 @@ tasks:
         is_basic_host=$(jq -r '.is_basic_host' <<<"$vm_form_result")
         use_nas=$(jq -r '.use_nas' <<<"$vm_form_result")
         nas_path=$(jq -r '.nas_path' <<<"$vm_form_result")
+        # vm_user（charlie）的登入密碼（2026-12-21，vm-form 新增——這個
+        # 帳號不再靠 /etc/sudoers.d 的 NOPASSWD 拿 sudo，見
+        # day0-preseed.cfg.j2）——密碼等級的值，走環境變數傳給下面的
+        # ansible-playbook（USER_PASSWORD，debian.yml 用 lookup('env', ...)
+        # 讀），不透過 --extra-vars，理由跟 DOCKER_ACCOUNT/DOCKER_PAT 那組
+        # 一樣：argv 在這台機器上任何人跑 ps aux/看 /proc/<pid>/cmdline
+        # 都讀得到。
+        user_password=$(jq -r '.user_password' <<<"$vm_form_result")
 
         # Harbor/Forgejo 的 admin 密碼跟各自資料庫密碼現在全部由
         # harbor-install.yml/forgejo-install.yml 自己在執行期用
@@ -80,12 +88,13 @@ tasks:
 
         # 這台 VM 一定會被設成 WireGuard server，這不是選用功能——debian.yml
         # 會無條件固定產生一組「WSL2 專用」的身分（見 wireguard_keys/
-        # wsl_peer.yml），這裡不需要再問要生成幾個匿名 peer 位置：之後任何
-        # 其他機器都是透過 WSL2 接通的隧道動態加入（見 playbook/wsl/
-        # add-peer.yml），不是 build 時就要決定好的數字。「把目前這台機器
-        # 認領成 peer」刻意不在這裡問、也不在這裡做——這個動作需要填 VM 的
-        # Endpoint（真實 IP），但這個當下 VM 根本還沒開機，不可能知道 IP。
-        # 等 VM 建好、開機、查到 IP 之後，另外跑 task add-peer。
+        # wsl_peer.yml），這裡不需要再問要生成幾個匿名 peer 位置：之後其他
+        # 機器都是 run-time 才加入（WSL2 跑 task ssh:connect、原生 Windows
+        # 跑 task ssh:join + VM 端 task wireguard:add），不是 build 時就要
+        # 決定好的數字。「把目前這台機器認領成 peer」刻意不在這裡問、也不在
+        # 這裡做——這個動作需要填 VM 的 Endpoint（真實 IP），但這個當下 VM
+        # 根本還沒開機，不可能知道 IP。等 VM 建好、開機、查到 IP 之後，
+        # 另外跑 task ssh:connect。
 
         # 部署環境（deploy_environment，2026-12-16 把原本獨立的 is_dev
         # 布林值 + hardware_profile 字串兩條線合併成這一個三選一變數，
@@ -171,7 +180,7 @@ tasks:
         # `set -a; source custom/.env; set +a` 已經把整份 .env 匯出成真正
         # 的環境變數了，control-panel/debian/debian.yml 直接用
         # lookup('env', ...) 讀，跟 hypervisor_password 的做法一致。
-        ansible-playbook "$build_path" \
+        USER_PASSWORD="$user_password" ansible-playbook "$build_path" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "wireguard_cluster_cidr=${wireguard_cluster_cidr}" \
           --extra-vars "is_basic_host=${is_basic_host}" \
@@ -184,4 +193,4 @@ tasks:
 
         echo "" >&2
         echo "這份磁碟已經在建置期間裝好 day-0+day-1 全部內容（含 Harbor offline installer，如果這次選了要當 Harbor 伺服器）——VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services 就會自動偵測、接著裝 caddy-proxy。" >&2
-        echo "要把這台機器加進 WireGuard、成為 peer，VM 開機、查到 IP 之後，請跑：task add-peer" >&2
+        echo "VM 開機、查到 IP 之後，請跑：task ssh:connect（接通 WSL2 自己的隧道、寫 known_hosts）；原生 Windows 要連的話再跑 task ssh:join（先在 VM 上 task wireguard:add 拿 client 設定）" >&2

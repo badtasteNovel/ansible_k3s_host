@@ -18,11 +18,12 @@
 # WireGuard 網段存取，其他 cluster 的節點就連不到，這正是這套獨立網段
 # 存在的理由）。兩套的 peer 加入方式也不一樣：cluster 只在 build 時固定
 # 生成一組「WSL2 專用」的身分（見 wireguard_keys/wsl_peer.yml）——這是
-# 唯一需要在 build 時就決定好的 peer，之後任何其他機器都是透過 WSL2
-# 接通的隧道，在 playbook/windows/add-peer.yml 裡用 SSH + wg set 即時動態
-# 加入，不需要 build 時預先知道/決定「總共會有幾台機器」；basic 沒有對應
-# 的 Ansible 自動化，是用 /srv/network/basic/ 底下的 shell script 在 VM 上
-# 現場產生/加入 peer——兩套機制並存，彼此不取代。basic 的加入流程摘要
+# 唯一需要在 build 時就決定好的 peer，之後任何其他機器都是 run-time 才在
+# VM 端用 task wireguard:add（/srv/network/cluster/add-peer.sh，持久化寫進
+# conf）產生、再由控制台 task ssh:join 把印出的設定裝進去（原生 Windows
+# 的情況），不需要 build 時預先知道/決定「總共會有幾台機器」；basic 用的
+# 是 /srv/network/basic/ 底下同一家族的 shell script 在 VM 上現場產生/
+# 加入 peer——兩套網段各自獨立，彼此不取代。basic 的加入流程摘要
 # （兩支腳本跑在相反的兩邊、順序固定）：先在 basic host（is_basic_host
 # 那台、Harbor 所在）跑 add-peer.sh（產生新 peer 的金鑰/位址、即時套用、
 # 印出一段設定），再把印出的那段拿到 client（要加入的那台）跑 join.sh

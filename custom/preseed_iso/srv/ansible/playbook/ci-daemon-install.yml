@@ -20,9 +20,9 @@
 # {{ caddy_proxy_ci_daemon_port }} 這個埠的來源鎖死在
 # {{ wireguard_cluster_peer_subnet }}（wg-cluster 這個網段，build 表單
 # 填的——見 var/global/wireguard.yaml 的說明）
-# 本身，之後 k3s cluster 加入 wg-cluster 當 peer（跟現在 Windows/WSL2 同一套
-# add-peer.yml 流程）就自動滿足這個邊界，不需要應用層再多一道驗證。完整
-# 討論見 var/ci-daemon.yaml 開頭的說明。
+# 本身，之後 k3s cluster 加入 wg-cluster 當 peer（跟現在 Windows 同一套
+# VM 端 task wireguard:add 流程）就自動滿足這個邊界，不需要應用層再多一道
+# 驗證。完整討論見 var/ci-daemon.yaml 開頭的說明。
 #
 # 全程以 ci-daemon 這個 rootless 專屬系統使用者的身份跑 podman（容器逃逸
 # 拿不到主機 root，也跟 harbor/caddy-proxy/forgejo/rustfs 使用者彼此隔
@@ -325,7 +325,7 @@
       ansible.builtin.debug:
         msg:
           - "ci-daemon（buildkitd）已就緒，只對 {{ wireguard_cluster_peer_subnet }} 開放：tcp://<wg-cluster 位址>:{{ caddy_proxy_ci_daemon_port }}（caddy-proxy 終止 TLS，見 firewall.sh.j2/sites.d/ci-daemon.caddy.j2）"
-          - "k3s cluster 要連這個服務，得先加入 wg-cluster 當 WireGuard peer（跟現在 Windows/WSL2 同一套 playbook/windows/add-peer.yml 流程），之後 buildctl --addr tcp://<這台 VM 的 wg-cluster 位址>:{{ caddy_proxy_ci_daemon_port }} --tlscacert <caddy-proxy 本地 CA 的路徑>（跟連 Harbor registry 同一張 CA）——buildctl 的 TLS 是另外用 --tlscacert/--tlscert/--tlskey 這組旗標疊加在 tcp:// 位址上，不是位址本身換成 tls:// 這個 scheme（這裡原本寫 tls:// 是沒查過 buildctl 真正語法的猜測，已經修正）"
+          - "k3s cluster 要連這個服務，得先加入 wg-cluster 當 WireGuard peer（跟現在 Windows 同一套流程：VM 端 task wireguard:add 產生 peer），之後 buildctl --addr tcp://<這台 VM 的 wg-cluster 位址>:{{ caddy_proxy_ci_daemon_port }} --tlscacert <caddy-proxy 本地 CA 的路徑>（跟連 Harbor registry 同一張 CA）——buildctl 的 TLS 是另外用 --tlscacert/--tlscert/--tlskey 這組旗標疊加在 tcp:// 位址上，不是位址本身換成 tls:// 這個 scheme（這裡原本寫 tls:// 是沒查過 buildctl 真正語法的猜測，已經修正）"
 
     - name: '刪掉 ci-daemon-install.yml（playbook 自己——跑完就沒用了，跟 rustfs-install.yml 同一個理由）'
       ansible.builtin.file:

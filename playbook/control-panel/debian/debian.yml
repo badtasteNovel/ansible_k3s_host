@@ -165,6 +165,14 @@
     hypervisor_datastore: "{{ lookup('env', 'HYPERVISOR_DATASTORE') }}"
     hypervisor_network: "{{ lookup('env', 'HYPERVISOR_NETWORK') }}"
 
+    # vm-form 現場問的這台 VM 登入密碼（2026-12-21——vm_user 不再靠
+    # /etc/sudoers.d 的 NOPASSWD 拿 sudo，見 day0-preseed.cfg.j2），走
+    # USER_PASSWORD 環境變數進來，跟 hypervisor_password 同一個理由：
+    # 密碼等級的值不透過 --extra-vars 傳（argv 在 /proc 對本機所有行程
+    # 可讀），build-vm.yaml/range.yaml 的 Taskfile 層在呼叫這支 playbook
+    # 前先 export 這個環境變數。
+    user_password: "{{ lookup('env', 'USER_PASSWORD') }}"
+
     ssh_opts: >-
       -o StrictHostKeyChecking=accept-new
       -o UserKnownHostsFile={{ hypervisor_known_hosts_path }}
@@ -177,11 +185,21 @@
           - vm_name | length > 0
           - wireguard_cluster_cidr is defined
           - wireguard_cluster_peer_subnet is match('^10\.[0-9]{1,3}\.[0-9]{1,3}\.0/24$')
+          - user_password | length > 0
         fail_msg: >-
           請確認透過 --extra-vars 傳入 vm_name 跟 wireguard_cluster_cidr
           （這個值沒有預設值，一定要明確給），且後者是 10.0.0.0/8 內
-          的 /24（例如 10.106.0.0/24）——正常透過 task build:debian 跑就不用
-          自己管這個
+          的 /24（例如 10.106.0.0/24），並且 USER_PASSWORD 環境變數有值
+          （vm_user 這台 VM 的登入密碼，不透過 --extra-vars 傳）——正常
+          透過 task build:debian 跑就不用自己管這個
+
+    - name: "把 user_password 在控制端現場算成 SHA-512 crypt 雜湊（$6$……），明文密碼不再往下傳——只有雜湊本身會透過 Packer 傳到目標 VM 上給 chpasswd -e 寫入，明文完全不出目標主機（見 custom/day1/packer/debian.pkr.hcl 的 charlie_password_hash 變數說明）。用 openssl passwd -6（不是 htpasswd/bcrypt——Linux /etc/shadow 的密碼欄位要吃 crypt(3) 支援的格式，bcrypt 不是其中一種，openssl passwd 原生支援 -6/SHA-512，見 var/preseed-packages.yaml 已有的同款說明）；明文走 command 模組的 stdin 參數餵進去，不是當成指令的參數字串——argv 在這台控制機上任何人跑 ps aux 都讀得到，stdin 不會，跟 chpasswd 收密碼的方式同一個理由。no_log 蓋住這個 task 本身的輸出（stdin 參數值、cmd 都不留在 log 裡），後面 task 透過 register 的變數照常讀得到真正的值。"
+      ansible.builtin.command:
+        cmd: openssl passwd -6 -stdin
+        stdin: "{{ user_password }}"
+      register: user_password_hash_result
+      changed_when: false
+      no_log: true
 
     - name: '確認 day0 的 qcow2 已經建好'
       ansible.builtin.stat:
@@ -347,8 +365,8 @@
 
     # wg-cluster 的網段現在是表單現場填的（見 var/global/wireguard.yaml），
     # 不再是全專案共用的固定常數——build 之後才會跑的 runtime 工具
-    # （task ssh 經由 connect.yml 寫的 known_hosts、task add-peer/
-    # task range:add-peer、playbook/wsl/connect.yml）沒有別的管道知道
+    # （task ssh 經由 connect.yml 寫的 known_hosts、task ssh:connect/
+    # task ssh:join、playbook/wsl/connect.yml）沒有別的管道知道
     # 這台 VM 當初選了哪個網段，所以在這裡落地成每 VM 一份的純文字檔
     # 讓它們讀。放 wireguard-keys/ 底下跟金鑰同層（同樣是「這台 VM 的
     # WireGuard 身分」的一部分），檔名跟 <vm_name>_wireguard_cluster(.pub)
@@ -847,6 +865,14 @@
           - "-var"
           - "cpus={{ vm_cpus }}"
           - "{{ stage2_packer_template }}"
+      environment:
+        # charlie_password_hash（SHA-512 crypt 雜湊，上面那個 task 現場
+        # 算出來的）不走 -var（argv 在 /proc 對本機所有行程可讀）——
+        # Packer 自己支援 PKR_VAR_<name> 這個環境變數慣例，跟下面上傳
+        # hypervisor 那幾個 task 用 environment: 傳 SSHPASS 同一個模式。
+        # 傳的是雜湊不是明文——明文密碼在控制端算完雜湊就丟棄，不會傳到
+        # 目標 VM 上，見 charlie_password_hash 變數自己的說明。
+        PKR_VAR_charlie_password_hash: "{{ user_password_hash_result.stdout }}"
       changed_when: true
 
     - name: "把 Packer 的輸出（已經裝好 day-0+day-1 的最終磁碟，檔名就是 disk，Packer 的 qemu builder 不會自動加上 format 的副檔名——見 day0.yml 同一個任務的說明，同一個 bug）轉成這次部署目標需要的格式（{{ system_disk_format }}）——同上，刻意不加 creates:，理由跟上面 day0 工作副本那個任務一樣：這個檔案是每次建置都該反映當下 Packer 輸出內容的衍生物，不是建一次就不會再變的東西；qemu-img convert 對已存在的目的檔案一樣是直接覆寫，不會互動詢問"
@@ -951,8 +977,8 @@
           - "VM 相關檔案都已經上傳完成——這份磁碟已經在建置期間裝好 day-0+day-1 全部內容，接下來要手動做（這幾步是 ESXi Host Client 專屬操作，換平台要重寫）："
           - "1. 登入 Host Client，瀏覽 datastore 到 {{ datastore_vmx_path }}，Register VM"
           - "2. 手動 Power On——開機不會跑任何安裝/設置流程（day-0、day-1 都已經裝好了），只有額外磁碟（如果有）會在這第一次開機自動分割格式化"
-          - "3. 開機後自己查一下 VM 的 LAN IP（唯一用途：等一下 task add-peer 要用）"
-          - "4. 跑 task add-peer——把目前這台機器加進 WireGuard、接通隧道"
+          - "3. 開機後自己查一下 VM 的 LAN IP（唯一用途：等一下 task ssh:connect 要用）"
+          - "4. 跑 task ssh:connect——接通 WSL2 自己到這台 VM 的隧道、寫 known_hosts（原生 Windows 要連的話，之後再跑 task ssh:join）"
           - "5. 接通之後，SSH 連線固定走 WireGuard 位址 {{ wireguard_cluster_vm_address }}，不是 VM 的 LAN IP"
           - "6. SSH 進去之後跑 sudo ~/bootstrap/bootstrap-services——Harbor 裝不裝已經由這次 build 表單的「要不要當 Harbor 伺服器」決定，offline installer tgz 已經隨著 day1.deb 一起裝進去了，不需要再手動搬"
       when: deploy_environment != 'range'

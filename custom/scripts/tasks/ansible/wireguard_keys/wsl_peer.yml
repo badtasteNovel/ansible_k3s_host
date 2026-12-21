@@ -1,13 +1,13 @@
 ---
 # 產生「WSL2 第一次接通 wg-cluster 隧道」要用的那一組固定 WireGuard 身分。
 # 取代原本的 generate_one_peer_slot.yml/claim_peer.yml/mark_peer_claimed.yml
-# 整套「build 時先批量生成 N 個匿名 slot、事後用 playbook/windows/add-peer.yml
-# 的 glob 認領一個」機制——拿掉的理由：WSL2 的隧道一旦接通，之後任何其他
-# 機器（例如原生 Windows）都直接透過這條已經通的隧道 SSH 進 VM、用
-# wg set 即時註冊成新 peer（見 add-peer.yml），完全不需要 build 時就知道
-# 「總共會有幾台機器」這個數字；唯一真正需要在 build 時就固定好身分的，
-# 只有 WSL2 自己這一組——它是第一個要接通隧道的，沒有它就沒有起點，之後
-# 的機器才能透過它動態加入。
+# 整套「build 時先批量生成 N 個匿名 slot、事後認領一個」機制——拿掉的
+# 理由：其他機器（例如原生 Windows）的 peer 都是 run-time 才在 VM 端用
+# task wireguard:add（/srv/network/cluster/add-peer.sh）產生、再由控制台
+# task ssh:join 裝進去的，完全不需要 build 時就知道「總共會有幾台機器」
+# 這個數字；唯一真正需要在 build 時就固定好身分的，只有 WSL2 自己這一組
+# ——它是第一個要接通隧道的，沒有它就沒有起點（VM 的 sshd 只聽 WireGuard
+# 位址，總得有一條路做第一次連線）。
 #
 # 固定用 "wsl" 當目錄名稱（不再是 peer1/peer2 這種匿名編號），固定配給
 # WSL2 自己（VM 自己是 .1、WSL2 固定是 .2）——只有這一組，不需要用編號
@@ -28,9 +28,10 @@
 # ——舊版「這個檔案是跨 VM 共用的單一份，先後 build 兩台不同網段的 VM
 # 之後，較舊那台對不上」那段已知邊角，在 WSL2 本機介面名稱改成動態分配、
 # 能同時對多台不同網段 VM 維持活著的隧道之後，從「單一隧道前提下的無害
-# 邊角」變成「會讓 task add-peer 無聲卡死」的真 bug（SSH 封包來源位址跟
-# VM 端 AllowedIPs 對不上，WireGuard 直接丟包），已修正；connect.yml 讀
-# 位址也已經改成讀對應的 per-VM 檔案。
+# 邊角」變成「會讓接通隧道的 task（當時叫 task add-peer，現為 task
+# ssh:connect）無聲卡死」的真 bug（SSH 封包來源位址跟 VM 端 AllowedIPs
+# 對不上，WireGuard 直接丟包），已修正；connect.yml 讀位址也已經改成讀
+# 對應的 per-VM 檔案。
 #
 # 呼叫前要先 set 好 wireguard_peers_dir、wireguard_keys_base_dir、vm_name。
 

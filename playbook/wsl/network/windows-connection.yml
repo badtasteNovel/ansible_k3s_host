@@ -9,12 +9,12 @@
 # 已經刪掉——它只為了幫一個現在已經移除的 Windows 固定 IP 機制啟用完整
 # Hyper-V，見 network.yml 自己的說明。）
 #
-# 自成一個檔案（跟 playbook/windows/add-peer.yml 同一個模式）：開頭自己的
+# 自成一個檔案（跟 playbook/windows/join.yml 同一個模式）：開頭自己的
 # hosts: localhost play 重新產生/讀取 SSH 金鑰 + 載入 .env（inventory/
 # group_vars/windows.yml 的密碼認證要靠這個），不依賴跟 network.yml 同一次
 # ansible-playbook 呼叫共享 hostvars——Ansible 沒有「呼叫子 playbook」的
 # 機制，這段小小的重複（金鑰產生、.env 載入）是目前唯一的做法，跟
-# add-peer.yml 開頭的重複邏輯是同一個理由。
+# join.yml 開頭的重複邏輯是同一個理由。
 
 - name: '準備連 Windows 用的 SSH 金鑰 + 載入 .env'
   hosts: localhost

@@ -58,6 +58,8 @@ tasks:
         is_basic_host=$(jq -r '.is_basic_host' <<<"$vm_form_result")
         use_nas=$(jq -r '.use_nas' <<<"$vm_form_result")
         nas_path=$(jq -r '.nas_path' <<<"$vm_form_result")
+        # 同 build-vm.yaml 的說明——走環境變數，不透過 --extra-vars。
+        user_password=$(jq -r '.user_password' <<<"$vm_form_result")
 
         if [ "$use_nas" = "true" ] && { [ -z "${NAS_HOST:-}" ] || [ -z "${NAS_USERNAME:-}" ] || [ -z "${NAS_PASSWORD:-}" ]; }; then
           echo "錯誤：custom/.env 要先填好 NAS_HOST / NAS_USERNAME / NAS_PASSWORD（見 custom/.env.example）——剛剛表單選了要把 RustFS 備份同步到 NAS" >&2
@@ -78,7 +80,7 @@ tasks:
         printf '%s' "$vm_name" >"$vm_name_tmp"
         mv "$vm_name_tmp" custom/range/temporary/range-vm-name
 
-        ansible-playbook "$build_path" \
+        USER_PASSWORD="$user_password" ansible-playbook "$build_path" \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "wireguard_cluster_cidr=${wireguard_cluster_cidr}" \
           --extra-vars "is_basic_host=${is_basic_host}" \
@@ -204,70 +206,18 @@ tasks:
         ansible-playbook playbook/wsl/sync-range.yml \
           --extra-vars "vm_ip=127.0.0.1"
 
-  add-peer:
-    desc: "把目前這台機器加進靶場 VM 的 WireGuard 點對點網路（VM 要先 task range:deploy 開機才能跑這個）"
-    silent: true
-    cmds:
-      - |
-        set -euo pipefail
-        # 跟根目錄 task add-peer 幾乎一樣的邏輯（windows:test 連線檢查、選
-        # vm_name、呼叫同一支 playbook/windows/add-peer.yml——逐字相同的
-        # 檔案，它完全不知道 deploy_environment 是什麼，見該檔案開頭的說明），差別
-        # 只在：掃的是 custom/range/generated/iso/（不是
-        # custom/generated/iso/）；driving_ssh_target 固定傳
-        # 127.0.0.1——這段是 WSL2 自己對 VM（透過 QEMU hostfwd）發起的
-        # SSH 連線，同一個 network namespace，不會踩到下面這個問題；也
-        # 不需要先跑 playbook/wsl/connect.yml 接通任何隧道。
-        #
-        # vm_endpoint_ip 這個值是寫進原生 Windows 那份 WireGuard .conf 的
-        # Endpoint，要讓 Windows「自己」連過來，跨出了 WSL2 這個
-        # namespace——跟上面 driving_ssh_target 那個同一個 namespace 內
-        # 發起的連線不是同一件事。曾經改成 10.254.254.1（額外幫 Windows
-        # 建一張 Internal VMSwitch、固定一個位址），因為當時認定
-        # 127.0.0.1 對 WireGuard 的 UDP handshake 有 mirrored networking
-        # 本身的已知限制；後來用 tcpdump 在 VM 的 ens3 上實測，找到真正
-        # 根因其實在 QEMU 這一側：原本的 user-mode networking（SLIRP）
-        # 把來源是 127.0.0.1 的連線原封不動轉進 guest，guest 核心把這種
-        # 從外部網卡收到、來源卻是 127.0.0.0/8 的封包當 martian packet
-        # 直接丟棄，跟 mirrored networking/UFW 規則都無關。已經改用 passt
-        # 從根源修掉（見 playbook/range/deploy.yml），所以這裡改回
-        # 127.0.0.1——跟 WSL2 自己連 QEMU 的 hostfwd port 是同一個位址，
-        # mirrored networking 下兩邊都通。那個 10.254.254.1 的 VMSwitch
-        # 機制（playbook/wsl/network/network.yml 的第三個 play、
-        # hyper-v-activation.yml）已經整個刪掉——驗證時發現它自己也沒有
-        # 真的成功過（Windows 跟 WSL2 mirrored 的 eth3 拿到完全相同的
-        # 位址，Windows 核心把它當自己，封包根本沒送出去），不是真正的
-        # 解法，問題本來就該在 QEMU 這一側修。
-        if ! task windows:test; then
-          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network/，或跑 task network:wsl 重新部署），再跑 task range:add-peer" >&2
-          exit 1
-        fi
-
-        # 跟根目錄 task add-peer 同一套「掃目錄+gum choose+從每 VM 網段檔
-        # 算位址」邏輯，抽成 select-vm.sh 共用一份，差別只在這裡傳的是
-        # range 自己那份獨立的 iso/keys 目錄。
-        source custom/scripts/tasks/select-vm.sh
-        select_vm_wg_address \
-          "custom/range/generated/iso" \
-          "custom/range/generated/keys" \
-          "要幫哪一台靶場 VM 加 peer？" \
-          "task range:build"
-
-        windows_peer_address=$(gum input --header '請輸入要配給原生 Windows 這組 peer 的 WireGuard 內部位址' --value "${vm_wg_address%.*}.3")
-        if [ -z "$windows_peer_address" ]; then
-          echo "錯誤：WireGuard 內部位址不能是空的" >&2
-          exit 1
-        fi
-
-        ansible-playbook playbook/windows/add-peer.yml \
-          -i inventory/windows.ini \
-          --extra-vars "vm_endpoint_ip=127.0.0.1" \
-          --extra-vars "vm_name=${vm_name}" \
-          --extra-vars "windows_peer_address=${windows_peer_address}" \
-          --extra-vars "keys_dir=$(pwd)/custom/range/generated/keys" \
-          --extra-vars "driving_ssh_target=127.0.0.1" \
-          --extra-vars "driving_known_hosts_path=/dev/null" \
-          --extra-vars "wireguard_cluster_vm_address=${vm_wg_address}"
+  # 原生 Windows 要接靶場 VM 的話，走跟正式環境同一套 task ssh:join（挑
+  # 靶場那把金鑰就會自動掃 custom/range/generated/ 的 VM 清單）——peer 在
+  # VM 端用 task wireguard:add 產生（靶場要手動帶 Endpoint：
+  # sudo /srv/network/cluster/add-peer.sh 127.0.0.1，因為 passt user-mode
+  # 網路下自動偵測的 10.0.2.15 Windows 連不到；Windows 實際連的是 passt
+  # 轉發在本機 loopback 的 127.0.0.1:51820，mirrored networking 下
+  # Windows/WSL2 共用 loopback——這段 127.0.0.1 之所以可行的完整歷史，
+  # 包括 SLIRP martian packet 根因與已刪除的 10.254.254.1 VMSwitch 歧途，
+  # 見 git 歷史裡舊 task range:add-peer 的註解與 CLAUDE.md 的 range
+  # networking 一節）。舊的 task range:add-peer/playbook/windows/
+  # add-peer.yml（wg set 純 run-time 註冊，VM 重開機就斷）已於 2026-12-21
+  # 刪除，理由見 ssh.yaml 開頭的說明。
 
   clean:
     desc: "停掉本機還在跑的 QEMU 靶場 process、刪除靶場專用的 build 產物（custom/range/generated/ 底下的 run/iso/preseed/keys），強制刪除被 gitignore 的東西——根目錄的 task clean 刻意不管這整個目錄，靶場跟正式環境的磁碟/金鑰現在完全分開放（見 debian.yml 的 generated_dir/keys_dir），不會互相蓋到"

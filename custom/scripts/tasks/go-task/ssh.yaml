@@ -11,6 +11,19 @@ version: '3'
 # debian.yml 的 keys_dir：deploy_environment=range 分支落在
 # custom/range/generated/keys/，不是 custom/generated/keys/（stage/
 # production 共用這份），拋棄式測試環境不跟其他環境共用私鑰）。
+#
+# 另外兩個子 task 管「讓機器連得上 VM」這件事本身（2026-12-21 取代整個
+# task add-peer/range:add-peer 機制，playbook/windows/add-peer.yml 已刪）：
+# - connect：接通 WSL2 自己到某台正式/stage VM 的隧道（跑 playbook/wsl/
+#   connect.yml，寫持久化 known_hosts）——task ssh:default、task remote:sync
+#   的前提；靶場不需要（sshd 本來就開放 lan_subnet）。
+# - join：把原生 Windows 接上某台 VM——WireGuard peer 改成在 VM 端用
+#   task wireguard:add 產生（持久化寫進 VM 的 wg-cluster.conf，重開機不會
+#   消失——舊 add-peer 的 wg set 純 run-time 註冊每次 VM 重開機就斷線，
+#   而「重開機自動撤銷」換到的安全性在 WSL2/Windows 同一台實體機、WSL2
+#   本來就持有全套長期憑證的現實下是假的，所以翻案），操作者把 VM 印出的
+#   client 設定貼回來（Ctrl-D 結束），這裡負責裝進 Windows（.conf + SSH
+#   金鑰 + known_hosts，見 playbook/windows/join.yml）。
 
 tasks:
   default:
@@ -22,13 +35,13 @@ tasks:
         known_hosts="custom/generated/keys/known-hosts/known_hosts"
         identity="custom/generated/keys/ssh/charlie_ed25519"
         if [ ! -f "$known_hosts" ] || [ ! -f "$identity" ]; then
-          echo "錯誤：找不到 $known_hosts 或 $identity，請先跑 task add-peer 把這台機器加進 WireGuard（會順便產生這兩個檔案）" >&2
+          echo "錯誤：找不到 $known_hosts 或 $identity——金鑰是 task build:debian 產生的，known_hosts 是 task ssh:connect 接通隧道時寫的，請先跑過這兩個" >&2
           exit 1
         fi
 
         # 同時測多台正式/stage VM 時，known_hosts 是共用一份、裡面會疊好
         # 幾台的 host key——不能再像以前只有一台時那樣直接抓第一行當成
-        # 「唯一一台」。改成跟 task add-peer 同一套做法（抽成 select-vm.sh
+        # 「唯一一台」。改成跟 task ssh:connect 同一套做法（抽成 select-vm.sh
         # 共用）：列出所有建過的 VM 讓使用者自己選，再用選到的那台自己的
         # 網段檔算出它的 WireGuard 位址，不用去猜 known_hosts 裡哪一行
         # 屬於哪台。
@@ -40,7 +53,7 @@ tasks:
           "task build:debian"
 
         if ! grep -q "^\[${vm_wg_address}\]:52222 " "$known_hosts"; then
-          echo "錯誤：$known_hosts 裡沒有 [${vm_wg_address}]:52222 這一行，這台 VM 可能還沒跑過 task add-peer 接通隧道——請先跑 task add-peer" >&2
+          echo "錯誤：$known_hosts 裡沒有 [${vm_wg_address}]:52222 這一行，這台 VM 可能還沒跑過 task ssh:connect 接通隧道——請先跑 task ssh:connect" >&2
           exit 1
         fi
 
@@ -50,6 +63,126 @@ tasks:
           -p 52222 \
           -i "$identity" \
           charlie@"$vm_wg_address"
+
+  connect:
+    desc: "接通 WSL2 自己到某台正式/stage VM 的 WireGuard 隧道（寫持久化 known_hosts——task ssh、task remote:sync 的前提；靶場 VM 不需要這一步）"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        # 先在這裡（乾淨的互動 TTY）預熱一次 sudo，而不是讓 Ansible 的
+        # --ask-become-pass 第一次呼叫 become 時才處理：sudo 時間戳過期後
+        # 第一次呼叫常會印一次性的 lecture 提示文字（"We trust you have
+        # received..."），這段文字夾在正常的密碼提示前面時，Ansible 解析
+        # become 密碼提示的邏輯偶爾會卡住、不是報錯而是整個不動——實測遇過
+        # 卡在 playbook/wsl/connect.yml 裡第一個 become: true 的 task
+        # （確保 /etc/wireguard/ 存在那個），手動跑一次 sudo 之後重跑就
+        # 正常，這裡把那個手動步驟直接內建進來，不用每次卡住都靠使用者自己
+        # 發現、自己補。
+        sudo -v
+
+        # VM 的 IP 是 DHCP/表單配的，build 跑的當下 VM 根本還沒開機，不可能
+        # 知道 IP；只有在 VM 已經建好、Register、Power On、你自己查到它的 IP
+        # 之後，才有辦法回答這個問題，所以這裡現場問。
+        vm_ip=$(gum input --header '請輸入virtual machine ip')
+        if [ -z "$vm_ip" ]; then
+          echo "錯誤：VM 的 IP 不能是空的" >&2
+          exit 1
+        fi
+
+        # vm_name 不是存在哪個設定檔裡的靜態值（build:debian 是用表單現場
+        # 問的，不會留下來），掃 custom/generated/iso/ 底下有哪些已經
+        # build 過的 VM 讓使用者自己選——VM 可能不只一台，不能用猜的或寫死。
+        # 「掃目錄+gum choose+從每 VM 網段檔算位址」抽成 select-vm.sh 共用。
+        source custom/scripts/tasks/select-vm.sh
+        select_vm_wg_address \
+          "custom/generated/iso" \
+          "custom/generated/keys" \
+          "要接通哪一台 VM 的隧道？" \
+          "task build:debian"
+
+        # --ask-become-pass：connect.yml 要寫本機的 /etc/wireguard/、跑
+        # wg-quick up，都要 become: true；如果這台機器的 sudo 不是
+        # NOPASSWD，沒有這個旗標 Ansible 會直接丟 "sudo: a password is
+        # required" 失敗——這裡就是在本機跑、本來就能互動，問一次密碼很
+        # 合理，不需要額外存起來。
+        ansible-playbook playbook/wsl/connect.yml \
+          --ask-become-pass \
+          --extra-vars "vm_endpoint_ip=${vm_ip}" \
+          --extra-vars "vm_name=${vm_name}"
+
+  join:
+    desc: "把原生 Windows 接上某台 VM——選一把 SSH 金鑰同步過去，然後貼上 VM 端 task wireguard:add 印出的 WireGuard client 設定（Ctrl-D 結束）"
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        # 最先確認 task windows:test 連得上本機 Windows——連不上就直接擋下，
+        # 不進入後面的互動輸入，不要問完一輪才在最後失敗。
+        if ! task windows:test; then
+          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network/，或跑 task network:wsl 重新部署），再跑 task ssh:join" >&2
+          exit 1
+        fi
+
+        # 挑要同步到 Windows 的 SSH 私鑰：正式/stage 跟靶場各自是完全獨立
+        # 的一把（見本檔開頭說明），挑哪一把同時就決定了後面要掃哪個環境
+        # 的 VM 清單——金鑰目錄跟 iso 目錄是同一個環境的一對，不能混搭。
+        identity=$(find custom/generated/keys/ssh custom/range/generated/keys/ssh \
+          -maxdepth 1 -type f ! -name '*.pub' 2>/dev/null \
+          | gum choose --header "要同步哪一把 SSH 私鑰到 Windows？")
+        if [ -z "$identity" ]; then
+          echo "錯誤：沒有選擇金鑰（一把都列不出來的話，請先跑 task build:debian 或 task range:build 產生）" >&2
+          exit 1
+        fi
+
+        case "$identity" in
+          custom/range/*)
+            iso_dir="custom/range/generated/iso"
+            keys_dir="custom/range/generated/keys"
+            build_hint="task range:build"
+            ;;
+          *)
+            iso_dir="custom/generated/iso"
+            keys_dir="custom/generated/keys"
+            build_hint="task build:debian"
+            ;;
+        esac
+
+        source custom/scripts/tasks/select-vm.sh
+        select_vm_wg_address \
+          "$iso_dir" "$keys_dir" \
+          "要把 Windows 接到哪一台 VM？" \
+          "$build_hint"
+
+        echo "" >&2
+        echo "請先在 ${vm_name} 上跑 task wireguard:add（~/scripts 底下，選 wg-cluster——它會把新 peer 持久化寫進 VM 的 conf，重開機不會消失），" >&2
+        echo "把它印出的整段 [Interface]/[Peer] client 設定貼在下面，貼完按 Ctrl-D：" >&2
+        if [ "$iso_dir" = "custom/range/generated/iso" ]; then
+          # 靶場 VM 在 passt user-mode 網路裡，自動偵測的對外 IP 是
+          # 10.0.2.15，Windows 根本連不到——Windows 要連的是 passt 轉發在
+          # 本機 loopback 的 127.0.0.1:51820（mirrored networking 下
+          # Windows/WSL2 共用 loopback，見 CLAUDE.md 的 range networking
+          # 一節）。
+          echo "（靶場 VM 注意：不要用自動偵測的 Endpoint——請在 VM 上直接跑 sudo /srv/network/cluster/add-peer.sh 127.0.0.1）" >&2
+        fi
+        pasted_conf=$(cat)
+        if [ -z "$pasted_conf" ] \
+          || ! printf '%s\n' "$pasted_conf" | grep -q '^\[Interface\]' \
+          || ! printf '%s\n' "$pasted_conf" | grep -q '^\[Peer\]'; then
+          echo "錯誤：貼上的內容不是完整的 WireGuard client 設定（要同時有 [Interface] 跟 [Peer] 區段）" >&2
+          exit 1
+        fi
+
+        # 貼上的內容含 client 私鑰，走環境變數傳給 playbook、不走
+        # --extra-vars：--extra-vars 整段出現在 argv，/proc/<pid>/cmdline
+        # 對同主機所有行程可讀；環境變數只有同使用者/root 讀得到
+        # /proc/<pid>/environ。
+        WIREGUARD_PASTED_CONF="$pasted_conf" ansible-playbook playbook/windows/join.yml \
+          -i inventory/windows.ini \
+          --extra-vars "vm_name=${vm_name}" \
+          --extra-vars "identity_path=$(pwd)/${identity}" \
+          --extra-vars "keys_dir=$(pwd)/${keys_dir}" \
+          --extra-vars "wireguard_cluster_vm_address=${vm_wg_address}"
 
   range:
     desc: "SSH 進本機靶場 VM（QEMU hostfwd 轉發到 127.0.0.1:52222，見 task range:deploy；charlie 身分，用靶場自己獨立那把金鑰）"

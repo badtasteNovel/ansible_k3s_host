@@ -62,7 +62,11 @@ tasks:
     cmds:
       - |
         set -euo pipefail
-        interface=$(sudo wg show interfaces | gum choose --header "要新增 peer 到哪個網段？")
+        # wg show interfaces 的輸出是「一行、空白分隔」（例如
+        # "wg-basic wg-cluster"），gum choose 讀 stdin 卻是一行一個
+        # 選項——不先 tr 斷行的話，兩個介面會被擠成同一個選不了的選項
+        # （實機撞過）。
+        interface=$(sudo wg show interfaces | tr ' ' '\n' | gum choose --header "要新增 peer 到哪個網段？")
         if [ -z "$interface" ]; then
           echo "錯誤：沒有選擇任何網段" >&2
           exit 1
@@ -77,7 +81,9 @@ tasks:
     cmds:
       - |
         set -euo pipefail
-        interface=$(sudo wg show interfaces | gum choose --header "要從哪個網段移除 peer？")
+        # tr 斷行的理由同 add（wg show interfaces 一行空白分隔 vs
+        # gum choose 一行一個選項）。
+        interface=$(sudo wg show interfaces | tr ' ' '\n' | gum choose --header "要從哪個網段移除 peer？")
         if [ -z "$interface" ]; then
           echo "錯誤：沒有選擇任何網段" >&2
           exit 1

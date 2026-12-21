@@ -18,13 +18,32 @@ includes:
   rustfs: ./rustfs.yaml
 
 tasks:
+  # 先用 sudo -n true 非互動探測，失敗才提示、才跑 sudo -v——不能像原本
+  # 那樣無條件 sudo -v，實機撞過的真 bug：charlie 同時命中兩條 sudoers
+  # 規則（d-i 裝機把它加進 sudo 群組 → /etc/sudoers 的
+  # 「%sudo ALL=(ALL:ALL) ALL」要密碼；preseed late_command 又寫了
+  # /etc/sudoers.d/charlie 的 NOPASSWD:ALL）。跑一般指令時 last-match
+  # wins，sudoers.d 在主檔最後被 include，NOPASSWD 蓋過前者，所以所有
+  # sudo <指令> 都不用密碼；但 sudo -v 不走 last-match，它由 verifypw
+  # 控制、預設值是 all——「命中的每一條規則都要 NOPASSWD 才免密碼」，
+  # %sudo 那條沒有 NOPASSWD，-v 就堅持要密碼，而 charlie 這時根本沒有
+  # 密碼（SSH-key-only 的刻意設計），提示永遠不可能通過，整個 task 直接
+  # 變死路。現在的寫法兩種機器狀態都對：
+  # - 全新 VM（NOPASSWD:ALL 還在）：sudo -n true 走 last-match 靜默成功，
+  #   不印任何東西。
+  # - 跑過 bootstrap-sudo 的 VM（救援退路開了、NOPASSWD:ALL 被刪、charlie
+  #   已有密碼）：sudo -n true 失敗 → 印提示、sudo -v 問一次密碼並預熱
+  #   快取，後面子任務的一串 sudo 不會在流程中間才跳提示。
   require-sudo:
-    desc: "🔑 預先取得 sudo 權限"
+    desc: "🔑 預先確認 sudo 權限"
     silent: true
     interactive: true
     cmds:
-      - echo "此任務需要管理員權限，請輸入密碼："
-      - sudo -v
+      - |
+        if ! sudo -n true 2>/dev/null; then
+          echo "此任務需要管理員權限，請輸入密碼："
+          sudo -v
+        fi
 
   ps:
     desc: "📦 列出 harbor/caddy-proxy/forgejo/rustfs 四個 rootless 使用者各自的 podman 容器狀態"

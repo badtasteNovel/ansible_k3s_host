@@ -20,10 +20,12 @@ fi
 
 # CONF_PATH 用這支腳本自己所在目錄下的同名檔案，不是 /etc/wireguard 的
 # 絕對路徑——跟 /srv/network/cluster/add-peer.sh 同一個道理，見該檔案的
-# 說明。.key 沒有這層連結，PRIVATE_KEY_FILE 還是直接寫絕對路徑。
+# 說明。私鑰直接從這份 .conf 自己的 PrivateKey 行取（見下面
+# server_public_key 那段）——不再引用獨立的 wg-basic.key：那個檔案從來
+# 沒有任何地方建過（Stage 2 只推 .conf、私鑰內嵌在 PrivateKey 行），
+# 實機撞過 cat: No such file or directory。
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF_PATH="$SCRIPT_DIR/wg-basic.conf"
-PRIVATE_KEY_FILE=/etc/wireguard/basic/wg-basic.key
 SUBNET_PREFIX=10.104.0
 LISTEN_PORT=51821
 
@@ -63,7 +65,15 @@ peer_address="${SUBNET_PREFIX}.${next_octet}"
 peer_private_key=$(wg genkey)
 peer_public_key=$(echo "$peer_private_key" | wg pubkey)
 peer_preshared_key=$(wg genpsk)
-server_public_key=$(sudo cat "$PRIVATE_KEY_FILE" | wg pubkey)
+# 私鑰從 .conf 自己的 PrivateKey 行取——跟上面 SUBNET_PREFIX 從 Address
+# 行推導同一個哲學：這份 .conf 就是唯一權威來源。整支腳本已經是 root
+# （開頭擋過了），不需要再 sudo。
+server_private_key=$(grep -oP '^PrivateKey *= *\K\S+' "$CONF_PATH")
+if [ -z "$server_private_key" ]; then
+  echo "錯誤：從 ${CONF_PATH} 的 PrivateKey 行解析不出私鑰" >&2
+  exit 1
+fi
+server_public_key=$(printf '%s' "$server_private_key" | wg pubkey)
 peer_name="peer-$(date +%Y%m%d%H%M%S)"
 
 # 直接把新的 [Peer] 區段 append 到真正的 .conf 檔案——這份 .conf 本身就是

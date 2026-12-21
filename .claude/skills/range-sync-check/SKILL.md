@@ -52,7 +52,6 @@ printf '%s\n' "${changed_files[@]}" | .claude/skills/range-sync-check/scripts/cl
 
 - **原始碼在 `custom/preseed_iso/` 以外、但編譯產物會落在範圍內的檔案**：
   例如 `custom/scripts/bootstrap-services/main.go`、
-  `custom/scripts/bootstrap-sudo/main.go`、
   `custom/scripts/vm-form/debian/main.go`。這些是裝機前用 `go build`
   編譯、產物才塞進 ISO（見 `playbook/control-panel/debian/debian.yml`
   裡 `go build -o {{ preseed_bootstrap_output_dir }}/...` 這幾個

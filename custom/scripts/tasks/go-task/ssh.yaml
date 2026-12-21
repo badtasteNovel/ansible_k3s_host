@@ -3,28 +3,41 @@ version: '3'
 
 # 把手動 SSH 進 VM 的那一長串 flag 包成 task，依連線對象分成兩個子
 # task——default 連正式的 debian-vm、range 連本機靶場（QEMU 本機開機，
-# 見 custom/range/ 自己的說明）。兩者刻意分開，不是同一個 task 加參數
-# 判斷：連線位址、金鑰目錄、known_hosts 的處理方式三個都不一樣——正式
-# 環境走 WireGuard、位址固定、金鑰長期有效，靶場是 QEMU hostfwd 轉發到
-# 127.0.0.1:52222、每次 task range:deploy 都是一台全新的 VM（host key
-# 會換），而且用的是完全獨立一份的金鑰（見 playbook/control-panel/debian/
-# debian.yml 的 keys_dir：deploy_environment=range 分支落在
-# custom/range/generated/keys/，不是 custom/generated/keys/（stage/
-# production 共用這份），拋棄式測試環境不跟其他環境共用私鑰）。
+# 見 custom/range/ 自己的說明）。
+#
+# charlie 的 authorized_keys 現在 build 時刻意留空（2026-12-21，見
+# day0-preseed.cfg.j2／day1 pkr.hcl 的說明）——這裡沒有任何一把「build
+# 時就生好」的共用身分可以直接用了：真正的金鑰是操作者用 vm-form 密碼
+# 從 console 登入、跑 VM 上的 task ssh:add 現場產生，VM 不留底、只印出來
+# 一次，操作者再把印出的私鑰貼進 task ssh:join（見下面 join 的說明）存回
+# 控制台本機——default/range 兩個子 task 讀的 {{ keys_dir }}/ssh/
+# {{ vm_name }}_ed25519 就是 join 存下來的那個檔案，不會自己另外產生。
+# 兩個子 task 刻意分開、不是同一個 task 加參數判斷：連線位址、金鑰目錄、
+# known_hosts 的處理方式三個都不一樣——正式環境走 WireGuard、位址固定，
+# 靶場是 QEMU hostfwd 轉發到 127.0.0.1:52222、每次 task range:deploy 都是
+# 一台全新的 VM（host key 會換），而且用的是完全獨立一份的金鑰目錄（見
+# playbook/control-panel/debian/debian.yml 的 keys_dir：
+# deploy_environment=range 分支落在 custom/range/generated/keys/，不是
+# custom/generated/keys/——stage/production 共用這份，拋棄式測試環境不跟
+# 其他環境共用私鑰）。
 #
 # 另外兩個子 task 管「讓機器連得上 VM」這件事本身（2026-12-21 取代整個
 # task add-peer/range:add-peer 機制，playbook/windows/add-peer.yml 已刪）：
 # - connect：接通 WSL2 自己到某台正式/stage VM 的隧道（跑 playbook/wsl/
 #   connect.yml，寫持久化 known_hosts）——task ssh:default、task remote:sync
 #   的前提；靶場不需要（sshd 本來就開放 lan_subnet）。
-# - join：把原生 Windows 接上某台 VM——只負責 SSH 身分（私鑰 + known_hosts），
-#   都是透過 SSH 連線直接把檔案 copy 進 Windows（inventory/windows.ini 的
+# - join：把 VM 上 task ssh:add 印出的私鑰存成本機身分，同步到原生
+#   Windows——只負責 SSH 身分（私鑰 + known_hosts），都是透過 SSH 連線
+#   直接把檔案 copy 進 Windows（inventory/windows.ini 的
 #   ansible_connection=ssh，ansible.windows.win_copy 走這條連線執行，不是
-#   WinRM/SMB）。WireGuard peer 不在這裡——2026-12-21 拆成獨立的
-#   task wireguard:join（見 custom/scripts/tasks/go-task/wireguard.yaml），
-#   兩者各自的輸入（一把 SSH 私鑰 vs. VM 上 task wireguard:add 印出、貼上
-#   的設定）、各自要不要挑一台「真的存在」的 VM，完全是兩回事，沒有理由
-#   綁在同一個 task/同一支 playbook 裡。
+#   WinRM/SMB）。入口只有一行 ansible-playbook，連互動輸入（VM 名字、
+#   貼上私鑰）都是 playbook/windows/join.yml 自己問（vars_prompt +
+#   /dev/tty）——Taskfile 是 playbook 的入口，上面只該有跑
+#   ansible-playbook 的語法，不放任何業務邏輯。WireGuard peer 不在
+#   這裡——2026-12-21 拆成獨立的 task wireguard:join（見
+#   custom/scripts/tasks/go-task/wireguard.yaml），兩者各自的輸入（一把
+#   SSH 私鑰 vs. VM 上 task wireguard:add 印出、貼上的設定）完全是兩回
+#   事，沒有理由綁在同一個 task/同一支 playbook 裡。
 
 tasks:
   default:
@@ -34,9 +47,8 @@ tasks:
       - |
         set -euo pipefail
         known_hosts="custom/generated/keys/known-hosts/known_hosts"
-        identity="custom/generated/keys/ssh/charlie_ed25519"
-        if [ ! -f "$known_hosts" ] || [ ! -f "$identity" ]; then
-          echo "錯誤：找不到 $known_hosts 或 $identity——金鑰是 task build:debian 產生的，known_hosts 是 task ssh:connect 接通隧道時寫的，請先跑過這兩個" >&2
+        if [ ! -f "$known_hosts" ]; then
+          echo "錯誤：找不到 $known_hosts——是 task ssh:connect 接通隧道時寫的，請先跑這個" >&2
           exit 1
         fi
 
@@ -52,6 +64,12 @@ tasks:
           "custom/generated/keys" \
           "要 SSH 進哪一台 VM？" \
           "task build:debian"
+
+        identity="custom/generated/keys/ssh/${vm_name}_ed25519"
+        if [ ! -f "$identity" ]; then
+          echo "錯誤：找不到 $identity——這把金鑰是 VM 上跑 task ssh:add 產生、再貼回控制台 task ssh:join 存的，請先完成那兩步" >&2
+          exit 1
+        fi
 
         if ! grep -q "^\[${vm_wg_address}\]:52222 " "$known_hosts"; then
           echo "錯誤：$known_hosts 裡沒有 [${vm_wg_address}]:52222 這一行，這台 VM 可能還沒跑過 task ssh:connect 接通隧道——請先跑 task ssh:connect" >&2
@@ -113,54 +131,11 @@ tasks:
           --extra-vars "vm_name=${vm_name}"
 
   join:
-    desc: "把原生 Windows 接上某台 VM 的 SSH 身分——選一把 SSH 私鑰同步過去，順便更新 known_hosts（WireGuard peer 另外跑 task wireguard:join）"
+    desc: "把 VM 上 task ssh:add 印出的 SSH 私鑰存成本機身分、同步到原生 Windows——VM 名字跟私鑰都由 playbook 自己互動問（WireGuard peer 另外跑 task wireguard:join）"
     silent: true
+    interactive: true
     cmds:
-      - |
-        set -euo pipefail
-        # 最先確認 task windows:test 連得上本機 Windows——連不上就直接擋下，
-        # 不進入後面的互動輸入，不要問完一輪才在最後失敗。
-        if ! task windows:test; then
-          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network/，或跑 task network:wsl 重新部署），再跑 task ssh:join" >&2
-          exit 1
-        fi
-
-        # 挑要同步到 Windows 的 SSH 私鑰：正式/stage 跟靶場各自是完全獨立
-        # 的一把（見本檔開頭說明），挑哪一把同時就決定了後面要掃哪個環境
-        # 的 VM 清單——金鑰目錄跟 iso 目錄是同一個環境的一對，不能混搭。
-        identity=$(find custom/generated/keys/ssh custom/range/generated/keys/ssh \
-          -maxdepth 1 -type f ! -name '*.pub' 2>/dev/null \
-          | gum choose --header "要同步哪一把 SSH 私鑰到 Windows？")
-        if [ -z "$identity" ]; then
-          echo "錯誤：沒有選擇金鑰（一把都列不出來的話，請先跑 task build:debian 或 task range:build 產生）" >&2
-          exit 1
-        fi
-
-        case "$identity" in
-          custom/range/*)
-            iso_dir="custom/range/generated/iso"
-            keys_dir="custom/range/generated/keys"
-            build_hint="task range:build"
-            ;;
-          *)
-            iso_dir="custom/generated/iso"
-            keys_dir="custom/generated/keys"
-            build_hint="task build:debian"
-            ;;
-        esac
-
-        source custom/scripts/tasks/select-vm.sh
-        select_vm_wg_address \
-          "$iso_dir" "$keys_dir" \
-          "要把 Windows 接到哪一台 VM？" \
-          "$build_hint"
-
-        ansible-playbook playbook/windows/join.yml \
-          -i inventory/windows.ini \
-          --extra-vars "vm_name=${vm_name}" \
-          --extra-vars "identity_path=$(pwd)/${identity}" \
-          --extra-vars "keys_dir=$(pwd)/${keys_dir}" \
-          --extra-vars "wireguard_cluster_vm_address=${vm_wg_address}"
+      - ansible-playbook playbook/windows/join.yml -i inventory/windows.ini
 
   range:
     desc: "SSH 進本機靶場 VM（QEMU hostfwd 轉發到 127.0.0.1:52222，見 task range:deploy；charlie 身分，用靶場自己獨立那把金鑰）"
@@ -168,9 +143,15 @@ tasks:
     cmds:
       - |
         set -euo pipefail
-        identity="custom/range/generated/keys/ssh/charlie_ed25519"
+        if [ ! -f custom/range/temporary/range-vm-name ]; then
+          echo "錯誤：找不到 custom/range/temporary/range-vm-name，請先跑 task range:build（會把這次用的 vm_name 記下來）" >&2
+          exit 1
+        fi
+        vm_name=$(cat custom/range/temporary/range-vm-name)
+
+        identity="custom/range/generated/keys/ssh/${vm_name}_ed25519"
         if [ ! -f "$identity" ]; then
-          echo "錯誤：找不到 $identity，請先跑 task range:build（會順便產生這把金鑰）" >&2
+          echo "錯誤：找不到 $identity——這把金鑰是 VM 上跑 task ssh:add 產生、再貼回控制台 task ssh:join 存的（環境選「本機靶場」），請先用 VNC（127.0.0.1:5900）登入完成那兩步" >&2
           exit 1
         fi
         # VM 現在固定透過 QEMU hostfwd 轉發 SSH（見 task range:deploy），

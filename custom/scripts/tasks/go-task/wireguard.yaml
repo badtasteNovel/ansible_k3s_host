@@ -5,8 +5,11 @@ version: '3'
 # 某台 VM 的 wg-cluster peer——2026-12-21 從原本合在 task ssh:join 裡的
 # 同一支 playbook 拆出來（見 custom/scripts/tasks/go-task/ssh.yaml 自己的
 # 說明）：SSH 身分（私鑰、known_hosts）跟 WireGuard peer（貼上的 client
-# 設定）是兩件獨立的事，各自的輸入、各自要不要挑一台「真的存在」的 VM
-# 都不一樣，不該綁在同一個 task/同一支 playbook 裡。
+# 設定）是兩件獨立的事，各自的輸入都不一樣，不該綁在同一個 task/同一支
+# playbook 裡。入口只有一行 ansible-playbook，互動輸入（VM 名字、貼上
+# 設定）由 playbook/windows/wireguard-join.yml 自己問（vars_prompt +
+# /dev/tty）——Taskfile 是 playbook 的入口，上面只該有跑 ansible-playbook
+# 的語法，不放任何業務邏輯。
 #
 # 這個檔名跟 VM 端 ~/scripts/wireguard.yaml（custom/preseed_iso/home/
 # scripts/wireguard.yaml）同名的 task（那邊的 task wireguard:join 是把
@@ -16,43 +19,8 @@ version: '3'
 
 tasks:
   join:
-    desc: "把原生 Windows 接上某台 VM 的 WireGuard peer——VM 上先跑 task wireguard:add 印出設定貼進來（Ctrl-D 結束），存成 Windows 那邊的 <VM 名字>.conf"
+    desc: "把原生 Windows 接上某台 VM 的 WireGuard peer——VM 名字跟貼上的設定都由 playbook 自己互動問，存成 Windows 那邊的 <VM 名字>.conf"
     silent: true
+    interactive: true
     cmds:
-      - |
-        set -euo pipefail
-        if ! task windows:test; then
-          echo "錯誤：task windows:test 連不上本機 Windows，請先排查 SSH 連線問題（見 playbook/wsl/network/，或跑 task network:wsl 重新部署），再跑 task wireguard:join" >&2
-          exit 1
-        fi
-
-        # 現場問名字、不是從已經 build 過的 VM 清單選——這裡只是要決定
-        # Windows 那邊 .wireguard\<名字>.conf 的檔名，避免跟其他 VM 的
-        # 設定搞混，不需要（也不應該）綁死只能是某一台「真的 build 過」
-        # 的 VM：同一台 VM 可能重跑過好幾次 task wireguard:add，操作者
-        # 自己決定這次要叫什麼名字最清楚。
-        vm_name=$(gum input --header "這把 WireGuard 設定要存成哪個 VM 的名字？（決定 Windows 那邊 .wireguard\\<名字>.conf 的檔名）")
-        if [ -z "$vm_name" ]; then
-          echo "錯誤：VM 名字不能是空的" >&2
-          exit 1
-        fi
-
-        echo "" >&2
-        echo "請先在 ${vm_name} 上跑 task wireguard:add（~/scripts 底下，選 wg-cluster——它會把新 peer 持久化寫進 VM 的 conf，重開機不會消失），" >&2
-        echo "把它印出的整段 [Interface]/[Peer] client 設定貼在下面，貼完按 Ctrl-D：" >&2
-        echo "（本機靶場 VM 注意：Endpoint 不要用自動偵測的位址——請在 VM 上直接跑 sudo /srv/network/cluster/add-peer.sh 127.0.0.1，passt 的對外位址 Windows 連不到）" >&2
-        pasted_conf=$(cat)
-        if [ -z "$pasted_conf" ] \
-          || ! printf '%s\n' "$pasted_conf" | grep -q '^\[Interface\]' \
-          || ! printf '%s\n' "$pasted_conf" | grep -q '^\[Peer\]'; then
-          echo "錯誤：貼上的內容不是完整的 WireGuard client 設定（要同時有 [Interface] 跟 [Peer] 區段）" >&2
-          exit 1
-        fi
-
-        # 貼上的內容含 client 私鑰，走環境變數傳給 playbook、不走
-        # --extra-vars：--extra-vars 整段出現在 argv，/proc/<pid>/cmdline
-        # 對同主機所有行程可讀；環境變數只有同使用者/root 讀得到
-        # /proc/<pid>/environ。
-        WIREGUARD_PASTED_CONF="$pasted_conf" ansible-playbook playbook/windows/wireguard-join.yml \
-          -i inventory/windows.ini \
-          --extra-vars "vm_name=${vm_name}"
+      - ansible-playbook playbook/windows/wireguard-join.yml -i inventory/windows.ini

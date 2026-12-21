@@ -1,82 +1,130 @@
 ---
 # 把原生 Windows 接上某台 VM 的「SSH 身分」半場——由 task ssh:join 呼叫
-# （見 custom/scripts/tasks/go-task/ssh.yaml）。只做兩件事：
-#   1. 把選定的 SSH 私鑰（task ssh:join 用 gum choose 挑的那把，正式/stage 跟
-#      靶場各自獨立）複製到 Windows 的 <家目錄>\.ssh\<隨機檔名>。
-#   2. 把 VM 的 SSH host key 寫進/更新 Windows 的 known_hosts。
+# （見 custom/scripts/tasks/go-task/ssh.yaml）。入口（Taskfile）只有一行
+# ansible-playbook；互動輸入也全部由這支 playbook 自己問：vm_name 用
+# vars_prompt、貼上的私鑰用一個從 /dev/tty 讀到 Ctrl-D 的 task（見下面
+# 該 task 自己的說明）。其餘的業務邏輯：
+#   1. 用 vm_name 自己判斷這台 VM 屬於哪個環境（正式/stage 的
+#      custom/generated/keys 還是靶場的 custom/range/generated/keys——
+#      看哪邊有這台 VM 的 host key 檔案），兩邊都有/都沒有就直接擋下。
+#   2. 從該環境的 <vm_name>_wireguard_cluster_subnet 檔案推導 VM 在
+#      wg-cluster 的位址（網段的 .1——跟 select-vm.sh 同一條推導規則）。
+#   3. 把貼上的私鑰存成本機身分（<keys_dir>/ssh/<vm_name>_ed25519）——
+#      charlie 的 authorized_keys 現在 build 時刻意留空，不會再有 build
+#      時就生好的金鑰，task ssh/task ssh:range 之後讀的就是這裡存的檔案。
+#   4. 把同一把私鑰複製到 Windows 的 <家目錄>\.ssh\<隨機檔名>。
+#   5. 把 VM 的 SSH host key 寫進/更新 Windows 的 known_hosts。
 #
 # WireGuard peer 不在這支檔案的範圍——2026-12-21 拆成獨立的
 # playbook/windows/wireguard-join.yml（由 task wireguard:join 呼叫）：SSH
-# 身分跟 WireGuard peer 各自的輸入、各自要不要挑一台「真的存在」的 VM 完全
-# 獨立，沒有理由綁在同一支 playbook 裡。原本這裡也處理 WireGuard 身分的
-# 「產生」，現在那整段完全搬到 wireguard-join.yml（peer 本身仍然是在 VM 上
-# 跑 task wireguard:add 產生、持久化寫進 VM 自己的 wg-cluster.conf，見那支
-# playbook 開頭的說明）。
+# 身分跟 WireGuard peer 各自的輸入完全獨立，沒有理由綁在同一支 playbook 裡。
 #
-# 需要的 --extra-vars（task ssh:join 會自動帶好）：
-#   vm_name                      —— 要接的 VM（host key 路徑用它）
-#   keys_dir                     —— 該環境的金鑰目錄（正式/stage 是
-#                                   custom/generated/keys，靶場是
-#                                   custom/range/generated/keys）
-#   identity_path                —— 要同步到 Windows 的 SSH 私鑰（絕對路徑）
-#   wireguard_cluster_vm_address —— VM 在 wg-cluster 的位址（known_hosts
-#                                   那行要用；呼叫端從每 VM 網段檔推導，見
-#                                   select-vm.sh）
+# 貼上的私鑰從 /dev/tty 直接讀，不經過 argv（/proc/<pid>/cmdline 對同
+# 主機所有行程可讀）也不經過環境變數——內容從操作者的終端機直接進這支
+# playbook 的行程，中間沒有任何其他載體。
 #
 # 原生 Windows 那段走真正的 SSH 連線（hosts: windows，見 inventory/
 # windows.ini），不是 /mnt/c/...（DrvFS）直接寫檔——跟舊 add-peer.yml 相同的
 # 既有決策，理由見 inventory/windows.ini 開頭說明。
 
-- name: '讀取並驗證要裝進原生 Windows 的材料（localhost 半場）'
+- name: '問輸入、判斷環境、存成本機身分（localhost 半場）'
   hosts: localhost
   connection: local
   gather_facts: false
 
+  vars_prompt:
+    - name: vm_name
+      prompt: "要接上哪台 VM？（輸入它的名字——金鑰會存成這個名字；用 --extra-vars 給過的話不會再問）"
+      private: false
+
   vars:
     vm_ssh_port: 52222
-    ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519" # control-panel/debian/debian.yml 產生的 VM host key，路徑要跟那邊一致
+    # 兩個候選環境的金鑰目錄——vm_name 屬於哪邊，看哪邊有這台 VM 的
+    # host key（control-panel/debian/debian.yml 產生的，正式/stage 跟
+    # 靶場的 keys_dir 分支見該檔案自己的說明）。
+    production_keys_dir: "{{ playbook_dir }}/../../custom/generated/keys"
+    range_keys_dir: "{{ playbook_dir }}/../../custom/range/generated/keys"
 
   tasks:
-    - name: '確認有指定必要的參數（task ssh:join 會自動帶好，直接跑這支檔案才需要自己給）'
+    - name: '確認 vm_name 不是空的（vars_prompt 直接按 Enter 會是空字串）'
       ansible.builtin.assert:
         that:
           - vm_name is defined
           - vm_name | length > 0
-          - keys_dir is defined
-          - keys_dir | length > 0
-          - identity_path is defined
-          - identity_path | length > 0
-          - wireguard_cluster_vm_address is defined
-          - wireguard_cluster_vm_address | length > 0
-        fail_msg: "請用 --extra-vars 指定 vm_name、keys_dir、identity_path、wireguard_cluster_vm_address，或直接跑 task ssh:join 讓它自動帶好這些值"
+        fail_msg: "VM 名字不能是空的"
 
-    - name: "把 play 層級的 vm_ssh_port 提升成 fact（hosts: windows 那個 play 要透過 hostvars['localhost'] 讀，play vars 不會自己進 hostvars）"
+    - name: '檢查正式/stage 環境有沒有這台 VM 的 host key'
+      ansible.builtin.stat:
+        path: "{{ production_keys_dir }}/known-hosts/{{ vm_name }}/ed_25519.pub"
+      register: production_hostkey_stat
+
+    - name: '檢查靶場環境有沒有這台 VM 的 host key'
+      ansible.builtin.stat:
+        path: "{{ range_keys_dir }}/known-hosts/{{ vm_name }}/ed_25519.pub"
+      register: range_hostkey_stat
+
+    - name: '擋下「兩個環境都找不到這台 VM」的情況'
+      ansible.builtin.assert:
+        that:
+          - production_hostkey_stat.stat.exists or range_hostkey_stat.stat.exists
+        fail_msg: "正式/stage（{{ production_keys_dir }}）跟靶場（{{ range_keys_dir }}）都沒有 {{ vm_name }} 的 host key（known-hosts/{{ vm_name }}/ed_25519.pub）——VM 名字打錯了，或這台 VM 還沒 build 過（task build:debian / task range:build）"
+
+    - name: '擋下「兩個環境同名撞車」的情況——分不出要用哪邊的 host key/網段檔，寧可直接失敗也不要猜'
+      ansible.builtin.assert:
+        that:
+          - not (production_hostkey_stat.stat.exists and range_hostkey_stat.stat.exists)
+        fail_msg: "{{ vm_name }} 在正式/stage 跟靶場兩邊都有 host key——同名撞車，請先把其中一邊清掉（或換個名字重 build）再跑"
+
+    - name: '定案這台 VM 屬於哪個環境的金鑰目錄'
       ansible.builtin.set_fact:
-        vm_ssh_port: "{{ vm_ssh_port }}"
+        keys_dir: "{{ production_keys_dir if production_hostkey_stat.stat.exists else range_keys_dir }}"
 
-    - name: '確認要同步的 SSH 私鑰存在'
-      ansible.builtin.stat:
-        path: "{{ identity_path }}"
-      register: identity_stat
-
-    - name: '擋下「SSH 私鑰不存在」的情況'
-      ansible.builtin.assert:
-        that: identity_stat.stat.exists
-        fail_msg: "找不到 {{ identity_path }}，請先跑過一次對應環境的 build（task build:debian 或 task range:build）"
-
-    - name: '確認 VM 的 SSH host key 已經存在（control-panel/debian/debian.yml 產生的，這裡只是要讀，不會幫忙產生）'
-      ansible.builtin.stat:
-        path: "{{ ssh_host_key_path }}.pub"
-      register: vm_ssh_host_pubkey_stat
-
-    - name: '擋下「VM host key 還不存在」的情況'
-      ansible.builtin.assert:
-        that: vm_ssh_host_pubkey_stat.stat.exists
-        fail_msg: "找不到 {{ ssh_host_key_path }}.pub，請先跑過一次對應環境的 build（task build:debian 或 task range:build）"
-
-    - name: '讀取 VM 的 SSH host 公鑰'
+    - name: '讀取這台 VM 的 wg-cluster 網段檔（build 時 debian.yml 落地的唯一 runtime 來源，見 CLAUDE.md WireGuard 那節）'
       ansible.builtin.slurp:
-        src: "{{ ssh_host_key_path }}.pub"
+        src: "{{ keys_dir }}/wireguard-keys/{{ vm_name }}_wireguard_cluster_subnet"
+      register: vm_cluster_subnet_raw
+
+    - name: '推導 VM 在 wg-cluster 的位址（網段的 .1——跟 select-vm.sh 同一條規則），順便把 hosts: windows 那個 play 要用的值全部提升成 fact（play vars/vars_prompt 的值不會自己進 hostvars）'
+      ansible.builtin.set_fact:
+        wireguard_cluster_vm_address: "{{ (vm_cluster_subnet_raw.content | b64decode).strip().split('/')[0].split('.')[0:3] | join('.') }}.1"
+        vm_ssh_port: "{{ vm_ssh_port }}"
+        vm_name: "{{ vm_name }}"
+
+    # vars_prompt 只能收單行輸入，私鑰是多行內容，所以用一個 task 直接
+    # 從 /dev/tty（操作者的終端機本身）讀到 Ctrl-D——這支 playbook 本來
+    # 就是操作者互動執行的，沒有 TTY（例如被塞進某個無人值守排程）會在
+    # 這一步直接失敗，屬於預期行為不是 bug。提示文字也印到 /dev/tty，
+    # 不走 stdout（stdout 是要被 register 抓走當私鑰內容的）。
+    - name: '提示並讀取貼上的 SSH 私鑰（從終端機直接讀到 Ctrl-D；內容就是一把私鑰，no_log 蓋住）'
+      ansible.builtin.shell: |
+        printf '\n請先在 {{ vm_name }} 上跑 task ssh:add（~/scripts 底下——它會現場產生一把全新金鑰、把公鑰寫進自己的 authorized_keys），\n把它印出的私鑰貼在下面（-----BEGIN OPENSSH PRIVATE KEY----- 開頭那一整段），貼完按 Ctrl-D：\n' >/dev/tty
+        cat /dev/tty
+      register: ssh_pasted_key_result
+      changed_when: false
+      no_log: true
+
+    - name: '把讀到的私鑰放進 fact（hosts: windows 那個 play 要透過 hostvars 讀）'
+      ansible.builtin.set_fact:
+        ssh_pasted_key: "{{ ssh_pasted_key_result.stdout }}"
+      no_log: true
+
+    - name: '驗證貼上的內容真的是一把私鑰（assert 失敗只會印出條件式本身，不會把私鑰內容印出來）'
+      ansible.builtin.assert:
+        that:
+          - ssh_pasted_key | length > 0
+          - "'PRIVATE KEY' in ssh_pasted_key"
+        fail_msg: "貼上的內容是空的，或看起來不是一把私鑰（找不到 PRIVATE KEY 字樣）——請貼 VM 上 task ssh:add 印出的那一整段"
+
+    - name: '把貼上的私鑰存成這台 VM 在本機的身分（mode 0600）——之後 task ssh/task ssh:range 都讀這個路徑，不會再自己另外產生'
+      ansible.builtin.copy:
+        content: "{{ ssh_pasted_key }}"
+        dest: "{{ keys_dir }}/ssh/{{ vm_name }}_ed25519"
+        mode: "0600"
+      no_log: true
+
+    - name: '讀取 VM 的 SSH host 公鑰（known_hosts 那行要用）'
+      ansible.builtin.slurp:
+        src: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519.pub"
       register: vm_ssh_host_pubkey_raw
 
     - name: '載入 custom/.env（SSH 連線到原生 Windows 用的密碼備援，見 inventory/group_vars/windows.yml 開頭說明——跟這支 playbook 要做的事本身無關，是連到 Windows 這個 play 本來就需要的前提）'
@@ -91,6 +139,7 @@
 
   vars:
     vm_ssh_port: "{{ hostvars['localhost'].vm_ssh_port }}"
+    wireguard_cluster_vm_address: "{{ hostvars['localhost'].wireguard_cluster_vm_address }}"
 
   tasks:
     - name: '查詢 Windows 原生的使用者家目錄'
@@ -111,10 +160,11 @@
       ansible.builtin.set_fact:
         windows_key_filename: "{{ lookup('ansible.builtin.password', '/dev/null', length=12, chars='ascii_lowercase,digits') }}"
 
-    - name: '複製選定的 SSH 私鑰到 Windows（SSH 認證只需要私鑰，公鑰只有 VM 的 authorized_keys 跟本機 keys 目錄需要留底；SSH 身分跟 WireGuard 身分是兩件獨立的事——SSH 可以跟 WSL2 共用同一把，WireGuard 不能）'
+    - name: '把貼上的私鑰原封不動寫到 Windows（跟 localhost 半場寫進本機的是同一份內容，不是另外去讀剛剛落地的那個檔案——SSH 認證只需要私鑰，公鑰只有 VM 的 authorized_keys 跟本機 keys 目錄需要留底；SSH 身分跟 WireGuard 身分是兩件獨立的事——SSH 可以跟 WSL2 共用同一把，WireGuard 不能）'
       ansible.windows.win_copy:
-        src: "{{ identity_path }}"
+        content: "{{ hostvars['localhost'].ssh_pasted_key }}"
         dest: "{{ windows_home_path }}\\.ssh\\{{ windows_key_filename }}"
+      no_log: true
 
     - name: '把 VM 的 host key fingerprint 加進/更新 Windows 原生環境真正的 known_hosts（用 regexp 比對同一個 [IP]:port 開頭的舊行、整行換掉——VM 重新 build 會換一把新的 host key，沒有 regexp 的話 win_lineinfile 只會一直往後 append、同一個 host 累積出好幾把 fingerprint，之後 ssh 連線會被「REMOTE HOST IDENTIFICATION HAS CHANGED」卡住；也不會動到裡面其他主機原本的紀錄）'
       community.windows.win_lineinfile:
@@ -126,7 +176,7 @@
     - name: '印出 Windows 那邊還要做的事'
       ansible.builtin.debug:
         msg:
-          - "SSH 私鑰：{{ windows_home_path }}\\.ssh\\{{ windows_key_filename }}"
+          - "SSH 私鑰：{{ windows_home_path }}\\.ssh\\{{ windows_key_filename }}（本機也存了一份：{{ hostvars['localhost'].keys_dir }}/ssh/{{ hostvars['localhost'].vm_name }}_ed25519，task ssh 用）"
           - "VM 的 fingerprint 已經加進 {{ windows_home_path }}\\.ssh\\known_hosts（原本裡面其他主機的紀錄沒有被動到）"
           - "SSH 連線指令：ssh -i <上面那把私鑰> -p {{ vm_ssh_port }} charlie@{{ wireguard_cluster_vm_address }}"
           - "WireGuard peer 還沒裝——另外跑 task wireguard:join。"

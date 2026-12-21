@@ -59,7 +59,7 @@ dns 紀錄填寫
 
 - **自動化**：Ansible（`ansible-core` + `community.crypto`、`ansible.posix`）
 - **ISO 重新封裝**：`xorriso`（唯讀 `-osirrox` 解包，免 `mount`/`sudo`/loop device）、`isolinux`
-- **互動介面**：`gum`（選單/輸入）、Go + [`huh`](https://github.com/charmbracelet/huh)（`vm-form` 建 VM 表單、`bootstrap-sudo` 救援表單）
+- **互動介面**：`gum`（選單/輸入）、Go + [`huh`](https://github.com/charmbracelet/huh)（`vm-form` 建 VM 表單）
 - **VM 層**：ESXi 本地 CLI（`vmkfstools` 建虛擬磁碟）、手寫 `.vmx`
 - **網路**：WireGuard（`wg`/`wg-quick`）、`ufw`、`chrony`
 - **工作流程**：[Task](https://taskfile.dev/)（`Taskfile.yaml` + `custom/scripts/tasks/go-task/` 下的命名空間檔）
@@ -165,8 +165,10 @@ windows 加入ssh 方法如下
 如果要重新打包 請先跑過 ```task clean``` 可以清除上一個打包的產物。
 ## 🚀 拆包使用方式 (unpackage Usage)
 ```text
-已經上傳以後，進入到 home directory，到達 ~/bootstrap，先用 sudo bootstrap-sudo 給予使用者密碼。
-再跑 sudo ./bootstrap-services 將預設的功能進行建置。
+開機、Register、Power On 之後，charlie 的 authorized_keys 是空的——先用 Host Client 的 Console
+密碼登入（vm-form 當初設的那組），跑 task ssh:add 現場產生一把金鑰、印出私鑰；把私鑰貼回控制台的
+task ssh:join（Ctrl-D 結束）存起來，就能用 task ssh/ssh:connect 正常 SSH 進去了。
+進去以後，到 ~/bootstrap，跑 sudo ./bootstrap-services 將預設的功能進行建置。
 ```
 ---
 
@@ -197,7 +199,6 @@ windows 加入ssh 方法如下
 │   │   ├── remaster-iso/debian.sh     # 重新封裝 ISO（注入檔案、改開機自動選單）
 │   │   ├── verify-iso/debian.sh       # 驗證官方未竄改 ISO
 │   │   ├── vm-form/debian/            # huh 表單：問 VM 名稱
-│   │   ├── bootstrap-sudo/            # 交叉編譯進 ISO 的一次性救援程式
 │   │   └── tasks/
 │   │       ├── go-task/               # Taskfile 的命名空間子檔（install/build/verify-iso/windows）
 │   │       └── ansible/               # 共用的 Ansible task 片段（include_tasks 引用，同樣原本在 roles/*/tasks/）
@@ -223,7 +224,7 @@ windows 加入ssh 方法如下
 ## ⚠️ 已知限制
 
 - `.vmx` 語法與 `vmkfstools` 用法是依官方文件寫的，尚未在真實 ESXi host 上完整驗證過。
-- `charlie` 跟 `root` 都沒有密碼；若 WireGuard 或 SSH 本身掛掉，除了 ESXi console（需要密碼，兩者都沒有）之外沒有救援路徑——這是刻意接受的 tradeoff，細節見 `CLAUDE.md`。`bootstrap-sudo` 是唯一的事後補救手段，且要在還能 SSH 進去時自己執行。
+- `charlie` 的 authorized_keys build 時刻意留空，SSH 從 ESXi console 密碼登入、跑 task ssh:add 才真正打開——若 WireGuard 或 SSH 本身掛掉，救援路徑就是重新走一次 Console → task ssh:add → task ssh:join 這條流程；細節見 `CLAUDE.md` 的 charlie authentication 說明。
 
 ## 專案相關
 - ```custom/preseed_iso/template/preseed.cfg.j2``` 渲染成 preseed.cfg，打包入 iso ，在使用者安裝 debian 的時候使debian-installer 讀取

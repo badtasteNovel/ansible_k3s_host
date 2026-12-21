@@ -13,44 +13,61 @@
 # 自動撤銷」換到的安全性在 WSL2 跟 Windows 同一台實體機器、WSL2 本來就
 # 持有全套長期憑證的現實下是假的，見 CLAUDE.md WireGuard 那節），然後
 # 印出一段完整的 [Interface]/[Peer] client 設定。操作者把那段設定複製
-# 下來、貼進 task wireguard:join 的 stdin（Ctrl-D 結束），這支 playbook
+# 下來、貼進這支 playbook 自己的讀取 task（Ctrl-D 結束），這支 playbook
 # 把它原封不動寫進 Windows 的 <家目錄>\.wireguard\<vm_name>.conf——
 # WireGuard for Windows 用「Import tunnel(s) from file」匯入，tunnel 名稱
 # 取自檔名，所以檔名用 vm_name。
 #
-# vm_name 這裡不是從已經 build 過的 VM 清單選出來的，是操作者在
-# task wireguard:join 現場用 gum input 打的純文字（跟 task ssh:join 需要
-# 挑一台「真的存在」的 VM 來讀 known_hosts/wg 位址是兩回事）——純粹用來
-# 決定這個 .conf 檔名，避免跟其他 VM 的設定搞混。
+# vm_name 這裡不是從已經 build 過的 VM 清單選出來的，是 vars_prompt 問
+# 操作者現場打的純文字（跟 join.yml 需要一台「真的存在」的 VM 來讀
+# known_hosts/wg 位址是兩回事）——純粹用來決定這個 .conf 檔名，避免跟
+# 其他 VM 的設定搞混。
 #
-# 貼上的設定內容（含 client 私鑰）走 WIREGUARD_PASTED_CONF 環境變數進來，
-# 不走 --extra-vars：--extra-vars 會整段出現在 argv，/proc/<pid>/cmdline 對
-# 同主機所有行程可讀；環境變數只有同使用者/root 讀得到 /proc/<pid>/environ，
-# 對「內容就是一把私鑰」的值來說是嚴格更好的通道。
-#
-# 需要的 --extra-vars（task wireguard:join 會自動帶好）：
-#   vm_name —— 操作者現場輸入的名字，純粹決定 .conf 檔名
+# 貼上的設定（含 client 私鑰）從 /dev/tty 直接讀，不經過 argv
+# （/proc/<pid>/cmdline 對同主機所有行程可讀）也不經過環境變數——內容從
+# 操作者的終端機直接進這支 playbook 的行程，中間沒有任何其他載體。
+# vm_name 用 vars_prompt 問——入口（Taskfile）只有一行 ansible-playbook，
+# 不放任何互動/業務邏輯。
 #
 # 原生 Windows 那段走真正的 SSH 連線（hosts: windows，見 inventory/
 # windows.ini），不是 /mnt/c/...（DrvFS）直接寫檔——跟 join.yml 相同的
 # 既有決策，理由見 inventory/windows.ini 開頭說明。
 
-- name: '讀取並驗證要裝進原生 Windows 的 WireGuard 設定（localhost 半場）'
+- name: '問輸入並驗證要裝進原生 Windows 的 WireGuard 設定（localhost 半場）'
   hosts: localhost
   connection: local
   gather_facts: false
 
+  vars_prompt:
+    - name: vm_name
+      prompt: "這把 WireGuard 設定要存成哪個 VM 的名字？（決定 Windows 那邊 .wireguard\\<名字>.conf 的檔名；用 --extra-vars 給過的話不會再問）"
+      private: false
+
   tasks:
-    - name: '確認有指定必要的參數（task wireguard:join 會自動帶好，直接跑這支檔案才需要自己給）'
+    - name: '確認 vm_name 不是空的（vars_prompt 直接按 Enter 會是空字串）'
       ansible.builtin.assert:
         that:
           - vm_name is defined
           - vm_name | length > 0
-        fail_msg: "請用 --extra-vars 指定 vm_name，或直接跑 task wireguard:join 讓它自動帶好"
+        fail_msg: "VM 名字不能是空的"
 
-    - name: "讀取貼上的 WireGuard client 設定（WIREGUARD_PASTED_CONF 環境變數，task wireguard:join 收完 Ctrl-D 之後塞進來的；內容含私鑰，no_log 蓋住）"
+    # vars_prompt 只能收單行輸入，整段 client 設定是多行內容，所以用一個
+    # task 直接從 /dev/tty（操作者的終端機本身）讀到 Ctrl-D——這支
+    # playbook 本來就是操作者互動執行的，沒有 TTY 會在這一步直接失敗，
+    # 屬於預期行為不是 bug。提示文字也印到 /dev/tty，不走 stdout
+    # （stdout 是要被 register 抓走當設定內容的）。
+    - name: '提示並讀取貼上的 WireGuard client 設定（從終端機直接讀到 Ctrl-D；內容含私鑰，no_log 蓋住）'
+      ansible.builtin.shell: |
+        printf '\n請先在 {{ vm_name }} 上跑 task wireguard:add（~/scripts 底下，選 wg-cluster——它會把新 peer 持久化寫進 VM 的 conf，重開機不會消失），\n把它印出的整段 [Interface]/[Peer] client 設定貼在下面，貼完按 Ctrl-D：\n（本機靶場 VM 注意：Endpoint 不要用自動偵測的位址——請在 VM 上直接跑 sudo /srv/network/cluster/add-peer.sh 127.0.0.1，passt 的對外位址 Windows 連不到）\n' >/dev/tty
+        cat /dev/tty
+      register: wireguard_pasted_conf_result
+      changed_when: false
+      no_log: true
+
+    - name: '把讀到的設定放進 fact（hosts: windows 那個 play 要透過 hostvars 讀），順便把 vars_prompt 的 vm_name 也提升成 fact（vars_prompt 的值不會自己進 hostvars）'
       ansible.builtin.set_fact:
-        wireguard_pasted_conf: "{{ lookup('ansible.builtin.env', 'WIREGUARD_PASTED_CONF') }}"
+        wireguard_pasted_conf: "{{ wireguard_pasted_conf_result.stdout }}"
+        vm_name: "{{ vm_name }}"
       no_log: true
 
     - name: '驗證貼上的內容真的是一段完整的 client 設定（assert 失敗只會印出條件式本身，不會把含私鑰的內容印出來）'
@@ -60,7 +77,7 @@
           - "'[Interface]' in wireguard_pasted_conf"
           - "'[Peer]' in wireguard_pasted_conf"
           - "'PrivateKey' in wireguard_pasted_conf"
-        fail_msg: "WIREGUARD_PASTED_CONF 是空的，或不是完整的 WireGuard client 設定（要同時有 [Interface]、[Peer]、PrivateKey）——請貼 VM 上 task wireguard:add（選 wg-cluster）印出的那一整段"
+        fail_msg: "貼上的內容是空的，或不是完整的 WireGuard client 設定（要同時有 [Interface]、[Peer]、PrivateKey）——請貼 VM 上 task wireguard:add（選 wg-cluster）印出的那一整段"
 
     - name: '從貼上的設定抽出這組 peer 分到的位址（純顯示用，最後印結果給操作者看）'
       ansible.builtin.set_fact:
@@ -89,7 +106,7 @@
 
     - name: '算出 .conf 的完整路徑（檔名用操作者現場輸入的 vm_name——WireGuard for Windows 的 tunnel 名稱取自匯入的檔名）'
       ansible.builtin.set_fact:
-        windows_conf_path: "{{ windows_home_path }}\\.wireguard\\{{ vm_name }}.conf"
+        windows_conf_path: "{{ windows_home_path }}\\.wireguard\\{{ hostvars['localhost'].vm_name }}.conf"
 
     - name: '確保 Windows 那邊的 .wireguard\ 存在'
       ansible.windows.win_file:

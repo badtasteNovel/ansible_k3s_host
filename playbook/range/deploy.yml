@@ -92,12 +92,6 @@
       (ss -H -tlnp 2>/dev/null | awk '$4 ~ /:52222$/ || $4 ~ /:5900$/';
       ss -H -ulnp 2>/dev/null | awk '$4 ~ /:51820$/ || $4 ~ /:51821$/')
       | grep -oP 'pid=\K[0-9]+' | sort -u
-    # charlie 的 authorized_keys build 時刻意留空（2026-12-21，見
-    # day0-preseed.cfg.j2／day1 pkr.hcl 的說明）——這把公鑰是 task
-    # range:build（debian.yml）生成的那組 charlie 身分，跟 task ssh:range
-    # 用的是同一把，印在下面的操作提示裡，讓操作者知道要貼什麼進
-    # VNC console 跑的 task ssh:add。
-    range_ssh_pubkey_path: "{{ repo_root }}/custom/range/generated/keys/ssh/charlie_ed25519.pub" # charlie 是固定值，跟 debian.yml/connect.yml 的 vm_user 常數一致，不是表單問的
   tasks:
     - name: '確認帶了 vm_name（task range:deploy 會用 --extra-vars 傳，這裡沒有就直接中止）'
       ansible.builtin.assert:
@@ -331,16 +325,11 @@
         msg: '警告：這台機器拿不到 /dev/kvm，QEMU 會退回純軟體模擬（TCG），這台靶場 VM 開機/執行都會明顯變慢'
       when: not kvm_stat.stat.exists
 
-    - name: '讀取 charlie 的公鑰內容（純顯示用，印在下面的操作提示裡）'
-      ansible.builtin.slurp:
-        src: "{{ range_ssh_pubkey_path }}"
-      register: range_ssh_pubkey_raw
-
     - name: '後續操作提示'
       ansible.builtin.debug:
         msg:
           - "靶場 VM（{{ vm_name }}）已經在 WSL2 本機用 QEMU 開機（背景執行，pid 檔：{{ pidfile }}），額外掛了 {{ vm_meta.vm_extra_disks | default([]) | length }} 顆磁碟。{{ '（開機來源：快照 ' + snapshot_name + '，不是 task range:build 的原始輸出）' if using_snapshot else '' }}"
-          - "charlie 的 authorized_keys build 時刻意留空（2026-12-21——不再靠 build 時注入金鑰，改走登入密碼開第一條路）：{{ 'SSH 現在可能還不通' if not using_snapshot else '如果這份快照先前已經跑過 task ssh:add，SSH 應該已經通了，以下步驟可以跳過' }}。沒通的話，先用任意 VNC client 連 127.0.0.1:5900（QEMU 的 -vnc :0），用 charlie 登入（密碼是這台 VM 當初 vm-form 設定的那組），跑 task ssh:add，貼上這把公鑰：{{ (range_ssh_pubkey_raw.content | b64decode).strip() }}"
+          - "charlie 的 authorized_keys build 時刻意留空（2026-12-21——不再靠 build 時注入金鑰，改走登入密碼開第一條路）：{{ 'SSH 現在可能還不通' if not using_snapshot else '如果這份快照先前已經跑過 task ssh:add、也已經在控制台存過那把私鑰，SSH 應該已經通了，以下步驟可以跳過' }}。沒通的話，先用任意 VNC client 連 127.0.0.1:5900（QEMU 的 -vnc :0），用 charlie 登入（密碼是這台 VM 當初 vm-form 設定的那組），跑 VM 上的 task ssh:add——它會現場產生一把全新金鑰、把公鑰寫進自己的 authorized_keys，印出私鑰；把印出的私鑰複製下來，回控制台跑 task ssh:join 貼上（Ctrl-D 結束，環境選「本機靶場」）存起來。"
           - 'SSH 通了之後：ssh -p 52222 charlie@127.0.0.1（原生 Windows 一樣連 127.0.0.1:52222，mirrored networking 下兩邊都通）——或直接用 task ssh:range。'
           - '額外磁碟（data/harbor/rustfs……）第一次真正開機時會自動分割格式化（format-extra-disks.service），不需要手動處理。'
-          - '原生 Windows 要連這台 VM 的話：先 task ssh:range 進去跑 sudo /srv/network/cluster/add-peer.sh 127.0.0.1（passt 轉發，自動偵測的 Endpoint 不能用）拿 client 設定，再回控制台跑 task ssh:join 貼進去。'
+          - '原生 Windows 要連這台 VM 的話：SSH 身分先跑 task ssh:join（會把剛剛在控制台存好的那把私鑰 cp 過去）；WireGuard 另外先 task ssh:range 進去跑 sudo /srv/network/cluster/add-peer.sh 127.0.0.1（passt 轉發，自動偵測的 Endpoint 不能用）拿 client 設定，再回控制台跑 task wireguard:join 貼進去。'

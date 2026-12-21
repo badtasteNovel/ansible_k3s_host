@@ -4,8 +4,8 @@ set -euo pipefail
 # srv/scripts/day2/ 的第一支腳本——跟 jobs/<domain>/（給 cronjob/systemd
 # timer 觸發用）是不同範疇：day2/ 放的是裝機後、VM 生命週期中操作者會
 # 手動互動執行的維運腳本。這支只需要問一個值（bucket 名稱），用純
-# bash 的 read 就夠，不需要像 bootstrap-sudo/bootstrap-services/
-# k3s-form 那樣額外編譯一個 Go + huh 的表單二進位檔。
+# bash 的 read 就夠，不需要像 bootstrap-services/k3s-form 那樣額外編譯
+# 一個 Go + huh 的表單二進位檔。
 #
 # 用途：動態新增一個 RustFS bucket，不需要回頭改 var/rustfs.yaml、不需
 # 要重跑整個 VM 建置。裝機時 format-extra-disks.sh.j2 預先建好的那份

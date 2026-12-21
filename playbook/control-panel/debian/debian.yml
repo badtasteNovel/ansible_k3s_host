@@ -122,7 +122,6 @@
     keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if deploy_environment == 'range' else 'generated' }}/keys"
     wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
     wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers"
-    ssh_key_path: "{{ keys_dir }}/ssh/{{ vm_user }}_ed25519"
     ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519"
     ansible_runner_key_path: "{{ keys_dir }}/ssh/ansible_runner_ed25519"
     hypervisor_known_hosts_path: "{{ keys_dir }}/known-hosts/hypervisor_known_hosts"
@@ -315,17 +314,6 @@
         - "{{ keys_dir }}/known-hosts/{{ vm_name }}"
         - "{{ day1_payload_dir }}"
         - "{{ iso_output_dir }}"
-
-    - name: '產生 SSH 金鑰對（charlie 登入用，若已存在則不重建）'
-      community.crypto.openssh_keypair:
-        path: "{{ ssh_key_path }}"
-        type: ed25519
-        comment: "{{ vm_user }}@{{ vm_name }}"
-
-    - name: '讀取 client 公鑰內容（2026-12-21 起不再餵進 Packer——authorized_keys 在 build 時刻意留空，見 day1 pkr.hcl 的說明——純粹留著給最後印操作提示用，讓操作者知道要貼什麼進 VM console 跑的 task ssh:add）'
-      ansible.builtin.slurp:
-        src: "{{ ssh_key_path }}.pub"
-      register: ssh_public_key_raw
 
     - name: '產生 VM 自己的 SSH host key（若已存在則不重建）'
       community.crypto.openssh_keypair:
@@ -973,10 +961,11 @@
           - "1. 登入 Host Client，瀏覽 datastore 到 {{ datastore_vmx_path }}，Register VM"
           - "2. 手動 Power On——開機不會跑任何安裝/設置流程（day-0、day-1 都已經裝好了），只有額外磁碟（如果有）會在這第一次開機自動分割格式化"
           - "3. 開機後自己查一下 VM 的 LAN IP（唯一用途：等一下 task ssh:connect 要用）"
-          - "4. charlie 的 authorized_keys build 時刻意留空（SSH 從這一步才真正開始），透過 Host Client 的 Console 用 charlie 登入（密碼就是剛剛 vm-form 設定的那組），跑 task ssh:add，貼上這把公鑰：{{ (ssh_public_key_raw.content | b64decode).strip() }}"
-          - "5. 跑 task ssh:connect——接通 WSL2 自己到這台 VM 的隧道、寫 known_hosts（原生 Windows 要連的話，之後再跑 task ssh:join）"
-          - "6. 接通之後，SSH 連線固定走 WireGuard 位址 {{ wireguard_cluster_vm_address }}，不是 VM 的 LAN IP"
-          - "7. SSH 進去之後跑 sudo ~/bootstrap/bootstrap-services——Harbor 裝不裝已經由這次 build 表單的「要不要當 Harbor 伺服器」決定，offline installer tgz 已經隨著 day1.deb 一起裝進去了，不需要再手動搬"
+          - "4. charlie 的 authorized_keys build 時刻意留空（SSH 從這一步才真正開始），透過 Host Client 的 Console 用 charlie 登入（密碼就是剛剛 vm-form 設定的那組），跑 VM 上的 task ssh:add——它會在 VM 上現場產生一把全新金鑰、把公鑰寫進自己的 authorized_keys，然後印出私鑰"
+          - "5. 把上一步印出的私鑰複製下來，回控制台跑 task ssh:join 貼上（Ctrl-D 結束，選「正式/stage」）——存成這台 VM 在本機的 SSH 身分（之後 task ssh 都靠它），順便同步給原生 Windows"
+          - "6. 跑 task ssh:connect——接通 WSL2 自己到這台 VM 的隧道、寫 known_hosts（原生 Windows 要連的話，之後再跑 task ssh:join/wireguard:join）"
+          - "7. 接通之後，SSH 連線固定走 WireGuard 位址 {{ wireguard_cluster_vm_address }}，不是 VM 的 LAN IP"
+          - "8. SSH 進去之後跑 sudo ~/bootstrap/bootstrap-services——Harbor 裝不裝已經由這次 build 表單的「要不要當 Harbor 伺服器」決定，offline installer tgz 已經隨著 day1.deb 一起裝進去了，不需要再手動搬"
       when: deploy_environment != 'range'
 
     - name: '寫這台 VM 的 meta.json（vm_cpus/vm_memory_mb/is_basic_host/vm_extra_disks）——task range:deploy 要用這幾個值在 WSL2 本機組出對應規格的 QEMU 指令列（-smp/-m、要不要多轉發 wg-basic 的 UDP 埠、對上面建好的每顆額外磁碟各自建一張 COW overlay 掛上去），debian.yml 自己已經讀到這些值，不需要讓 Taskfile 另外去解析 YAML，直接讓這支 playbook 寫出來最簡單。vm_extra_disks 直接把整份清單（name/size_gb/partitions……）塞進去，不特地精簡成只留 name/size_gb——range:deploy 那邊用 jq 挑自己要的欄位就好，這裡不需要為了省幾個 bytes 多包一層篩選邏輯'

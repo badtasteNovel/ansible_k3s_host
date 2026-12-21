@@ -22,7 +22,37 @@
 # 跟 add-peer.yml 一樣，VM 的 IP 是開機後才知道的，不可能在 build 時就填。
 #
 # 這是目前整個專案裡唯一一支會動到「執行 Ansible 這台機器自己」系統設定的
-# playbook（寫 /etc/wireguard/wg-cluster.conf、wg-quick up），所以需要 sudo。
+# playbook（寫 /etc/wireguard/<介面名稱>.conf、wg-quick up），所以需要 sudo。
+#
+# **WSL2 本機的介面名稱不再是固定寫死的 wg-cluster（2026-12-18 改掉）**——
+# Linux 同一個 network namespace 裡介面名稱必須唯一，固定寫死的話，同一台
+# WSL2 沒辦法同時對兩台不同的 VM 各自維持一條活著的隧道：對第二台跑這支
+# playbook，會直接把第一台正在用的 wg-cluster 關掉重建成第二台的（wg-quick
+# down/up 整組重來，不是切換設定）。改成每台 VM 各自配一個唯一的短介面名稱
+# （wg-cluster0、wg-cluster1……，見下面「分配介面名稱」那個 task block），
+# 落地在 wireguard-keys/<vm_name>_wireguard_cluster_interface，重跑同一台
+# VM 會讀回同一個名字（冪等），不同 VM 保證分到不同名字（直接數現有登記檔，
+# 不是用雜湊猜一個、碰運氣不會撞——雜湊碰撞的機率再低，對「必須唯一」這個
+# 硬限制來說都不是真的保證）。
+#
+# 為什麼不能直接叫 vm_name：Linux 的介面名稱有 IFNAMSIZ 15 字元的硬上限
+# （CLAUDE.md 已經記錄過一次真的撞到的案例——wg-infrastructure 17 字元被
+# 核心直接拒絕），vm_name 動輒 15+ 字元（build 表單會自動加隨機尾碼湊唯一），
+# 塞不進去，只能用短編號。
+#
+# 考慮過另外掛 Linux 的 altname（`ip link property add ... altname <vm_name>`）
+# 讓以後可以用人類可讀的名字查介面，使用者否決了：這個機制存在 kernel
+# 的 ephemeral 記憶體裡，重開機就消失，要維持還得在每次 wg-quick up 之後
+# 重新掛一次；而且 `wg show` 本來就會列出每個 peer 的 Endpoint/AllowedIPs，
+# 認哪條隧道是哪台 VM 資訊已經夠用，altname 換不到實際好處，純粹多一層
+# 狀態要維護。
+#
+# 改名前建立的舊介面（名字就叫 wg-cluster、沒有數字）這支 playbook 刻意
+# 不偵測、不清理（使用者定案）——留著的已知邊角：對「舊介面還連著的那台
+# VM」重跑這支 playbook 時，新分配的 wg-cluster0 會跟舊的 wg-cluster 並存、
+# 兩條隧道的 AllowedIPs 宣告同一個 /32，路由誰生效不確定，要自己手動
+# `wg-quick down wg-cluster` 把舊的收掉（conf 在 /etc/wireguard/
+# wg-cluster.conf，要不要留檔案隨意，介面 down 掉就不衝突了）。
 
 - name: '把 WSL2 這台機器自己接通到某台 VM 的 WireGuard 隧道'
   hosts: localhost
@@ -39,6 +69,7 @@
     # 這裡從 build 落地的每 VM 網段檔推導（.1 固定是 VM 自己），見下面
     # 的 slurp/set_fact task。
     wireguard_cluster_subnet_path: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster_subnet"
+    wireguard_cluster_interface_name_path: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster_interface" # 這台 VM 分到的短介面名稱登記檔，見本檔開頭「WSL2 本機的介面名稱」那段的完整說明
     wireguard_cluster_listen_port: 51820
     ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519" # control-panel/debian/debian.yml 產生的 VM host key，路徑要跟那邊一致
     known_hosts_path: "{{ keys_dir }}/known-hosts/known_hosts"
@@ -82,6 +113,78 @@
       ansible.builtin.set_fact:
         wireguard_cluster_vm_address: "{{ ((wireguard_cluster_subnet_raw.content | b64decode | trim).split('/')[0]).rsplit('.', 1)[0] ~ '.1' }}"
 
+    # ────────────────────────── 分配介面名稱 ──────────────────────────
+    # 這台 VM 之前分配過的話，直接讀回同一個名字（冪等，不是每次重跑都
+    # 換掉）。
+
+    - name: '確認這台 VM 之前有沒有分配過介面名稱'
+      ansible.builtin.stat:
+        path: "{{ wireguard_cluster_interface_name_path }}"
+      register: wireguard_cluster_interface_name_stat
+
+    - name: '有的話直接讀回來用'
+      when: wireguard_cluster_interface_name_stat.stat.exists
+      block:
+        - name: '讀取已經分配好的介面名稱'
+          ansible.builtin.slurp:
+            src: "{{ wireguard_cluster_interface_name_path }}"
+          register: wireguard_cluster_interface_name_raw
+
+        - name: '設成 fact'
+          ansible.builtin.set_fact:
+            wireguard_cluster_interface_name: "{{ (wireguard_cluster_interface_name_raw.content | b64decode).strip() }}"
+
+    # 沒有的話現場分配一個——數現有登記檔裡已經被其他 VM 用掉的編號，
+    # 挑比目前最大值再大 1 的那一個，保證不會跟任何已經分配出去的名字
+    # 撞（不是用雜湊猜一個去賭不會撞：雜湊碰撞機率再低，對「介面名稱
+    # 必須唯一」這種硬限制來說都不是真的保證）。第一次呼叫（還沒有任何
+    # VM 分配過）就從 0 開始。
+    - name: '沒有的話現場分配一個新的'
+      when: not wireguard_cluster_interface_name_stat.stat.exists
+      block:
+        - name: '找出目前已經分配出去的所有登記檔'
+          ansible.builtin.find:
+            paths: "{{ wireguard_keys_base_dir }}"
+            patterns: '*_wireguard_cluster_interface'
+          register: wireguard_cluster_interface_registry_files
+
+        - name: '讀出每個登記檔的內容（已經被用掉的介面名稱）'
+          ansible.builtin.slurp:
+            src: "{{ item.path }}"
+          loop: "{{ wireguard_cluster_interface_registry_files.files }}"
+          loop_control:
+            label: "{{ item.path }}"
+          register: wireguard_cluster_interface_registry_raw
+
+        - name: '從每個登記檔的內容，拆出已經被用掉的編號清單'
+          ansible.builtin.set_fact:
+            wireguard_cluster_interface_used_indices: >-
+              {{
+                wireguard_cluster_interface_registry_raw.results
+                | map(attribute='content')
+                | map('b64decode')
+                | map('trim')
+                | map('regex_replace', '^wg-cluster', '')
+                | map('int')
+                | list
+              }}
+
+        - name: '組出這次要用的介面名稱——比目前已經分配出去的最大編號再大 1，第一次分配（清單是空的）就從 0 開始'
+          ansible.builtin.set_fact:
+            wireguard_cluster_interface_name: >-
+              {{ 'wg-cluster' ~ ((wireguard_cluster_interface_used_indices | max + 1) if wireguard_cluster_interface_used_indices else 0) }}
+
+        - name: '擋下「介面名稱超出 IFNAMSIZ 15 字元上限」的情況（純防呆，正常情況不會真的跑到這裡——wg-cluster 10 字元 + 5 位數字剛好頂到 15）'
+          ansible.builtin.assert:
+            that: wireguard_cluster_interface_name | length <= 15
+            fail_msg: "算出來的介面名稱 {{ wireguard_cluster_interface_name }} 超過 Linux 介面名稱 15 字元的硬上限（IFNAMSIZ）——分配的 VM 數量已經多到不正常，請手動檢查 {{ wireguard_keys_base_dir }} 底下的 *_wireguard_cluster_interface 登記檔"
+
+        - name: '把這次分配到的介面名稱寫進這台 VM 專屬的登記檔，以後重跑直接讀回來'
+          ansible.builtin.copy:
+            content: "{{ wireguard_cluster_interface_name }}"
+            dest: "{{ wireguard_cluster_interface_name_path }}"
+            mode: "0600"
+
     - name: '讀取 VM 的 WireGuard 公鑰'
       ansible.builtin.slurp:
         src: "{{ wireguard_keys_base_dir }}/{{ vm_name }}_wireguard_cluster.pub"
@@ -119,11 +222,11 @@
         state: directory
         mode: "0700"
 
-    - name: '渲染 WSL2 自己的 wg-cluster.conf（Endpoint 直接填實際 IP，不再留空）'
+    - name: '渲染 WSL2 自己這台 VM 專屬的 {{ wireguard_cluster_interface_name }}.conf（Endpoint 直接填實際 IP，不再留空）'
       become: true
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../custom/template/wireguard_agent/wg-cluster.conf.j2"
-        dest: /etc/wireguard/wg-cluster.conf
+        dest: "/etc/wireguard/{{ wireguard_cluster_interface_name }}.conf"
         mode: "0600"
       vars:
         wireguard_private_key: "{{ (wsl_peer_private_key_raw.content | b64decode).strip() }}"
@@ -134,18 +237,18 @@
         wireguard_listen_port: "{{ wireguard_cluster_listen_port }}"
         wireguard_endpoint_ip: "{{ vm_endpoint_ip }}"
 
-    - name: '如果隧道之前已經是 up 的狀態，先關掉，等一下用新設定重新接通（第一次執行時這步本來就會失敗，忽略即可）'
+    - name: '如果這台 VM 的隧道之前已經是 up 的狀態，先關掉，等一下用新設定重新接通（第一次執行時這步本來就會失敗，忽略即可；只會動到這台 VM 自己的介面，不影響同時接著的其他 VM）'
       become: true
-      ansible.builtin.command: wg-quick down wg-cluster
+      ansible.builtin.command: "wg-quick down {{ wireguard_cluster_interface_name }}"
       changed_when: true
       failed_when: false
 
-    - name: '接通 WSL2 的 WireGuard 隧道（wg-quick up wg-cluster）'
+    - name: '接通 WSL2 到這台 VM 的 WireGuard 隧道（wg-quick up {{ wireguard_cluster_interface_name }}）'
       become: true
-      ansible.builtin.command: wg-quick up wg-cluster
+      ansible.builtin.command: "wg-quick up {{ wireguard_cluster_interface_name }}"
       changed_when: true
 
-    - name: '送一個封包主動觸發 handshake（wg-quick up 剛建好介面時不會主動送封包，要等 wg-cluster.conf.j2 裡 PersistentKeepalive 的間隔時間到了才會送出第一次——這裡故意送一個 ping 讓它立刻動起來，ping 本身成不成功不重要，重點只是讓 wg-cluster 有封包要送，才會觸發 WireGuard 協定層的 handshake）'
+    - name: '送一個封包主動觸發 handshake（wg-quick up 剛建好介面時不會主動送封包，要等 .conf 裡 PersistentKeepalive 的間隔時間到了才會送出第一次——這裡故意送一個 ping 讓它立刻動起來，ping 本身成不成功不重要，重點只是讓這個介面有封包要送，才會觸發 WireGuard 協定層的 handshake）'
       become: true
       ansible.builtin.command: "ping -c 1 -W 2 {{ wireguard_cluster_vm_address }}"
       changed_when: false
@@ -153,7 +256,7 @@
 
     - name: '反覆查 wg show，直到跟 VM 真的發生過一次 handshake（不能只看 wg-quick up 有沒有報錯——沒報錯只代表本機介面建立成功，不代表 VM 那端真的有回應）'
       become: true
-      ansible.builtin.shell: wg show wg-cluster latest-handshakes | awk '{print $2}'
+      ansible.builtin.shell: "wg show {{ wireguard_cluster_interface_name }} latest-handshakes | awk '{print $2}'"
       args:
         executable: /bin/bash
       register: wg_handshake_check
@@ -166,7 +269,7 @@
     - name: '擋下「重試完還是沒有 handshake」的情況'
       ansible.builtin.assert:
         that: (wg_handshake_check.stdout | trim | int) > 0
-        fail_msg: "重試 10 次（每次間隔 3 秒，共約 30 秒）後，wg-cluster 仍然沒有跟 VM 的 WireGuard 發生過 handshake，隧道可能沒有真的接通。請確認：VM 已經開機、VM 上的 wg-cluster.service 已經啟動、{{ vm_endpoint_ip }} 這個 IP 填對、本機防火牆沒有擋 UDP {{ wireguard_cluster_listen_port }}。"
+        fail_msg: "重試 10 次（每次間隔 3 秒，共約 30 秒）後，{{ wireguard_cluster_interface_name }}（這台 VM 的隧道）仍然沒有跟 VM 的 WireGuard 發生過 handshake，隧道可能沒有真的接通。請確認：VM 已經開機、VM 上的 wg-cluster.service 已經啟動、{{ vm_endpoint_ip }} 這個 IP 填對、本機防火牆沒有擋 UDP {{ wireguard_cluster_listen_port }}。"
 
     - name: '確認 VM 的 SSH host key 已經存在（control-panel/debian/debian.yml 產生的，這裡只是要讀，不會幫忙產生）'
       ansible.builtin.stat:

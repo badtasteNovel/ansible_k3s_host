@@ -377,13 +377,20 @@
         file_type: directory
       register: wireguard_cluster_peer_dirs
 
+    # 'wsl' 這個 peer 目錄本身不再放 address 檔案——位址改成 per-VM 落地在
+    # wireguard-keys/{{ vm_name }}_wireguard_cluster_wsl_address（見
+    # wsl_peer.yml 開頭的說明：跨 VM 共用單一檔案在 WSL2 能同時接多台不同
+    # 網段 VM 之後會讀到別台的值），這裡直接用同一個 wireguard_cluster_wsl_address
+    # fact（上面寫那個檔案用的就是它，同一次 build 裡本來就是同一個值，
+    # 不需要再從檔案讀一次回來）；其他（目前不存在，但保留這個通用掃描
+    # 機制以防萬一）peer 目錄沒有這個特殊身分，還是照原本的方式讀 address 檔案。
     - name: '讀出每個 cluster peer 的公鑰／PresharedKey／IP，組成清單'
       ansible.builtin.set_fact:
         wireguard_cluster_peers: "{{ wireguard_cluster_peers | default([]) + [{
           'name': item.path | basename,
           'public_key': lookup('file', item.path + '/public') | trim,
           'preshared_key': lookup('file', item.path + '/psk') | trim,
-          'address': lookup('file', item.path + '/address') | trim,
+          'address': (wireguard_cluster_wsl_address if (item.path | basename) == 'wsl' else lookup('file', item.path + '/address')) | trim,
         }] }}"
       loop: "{{ wireguard_cluster_peer_dirs.files }}"
       loop_control:

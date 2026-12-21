@@ -547,6 +547,63 @@
         day2_agent_token: "{{ day2_agent_token_secret.resources[0].data.token | b64decode }}"
       no_log: true
 
+    # ────────────────── agent 的 apiserver CA（跟 token 一起組成完整 kubeconfig） ──────────────────
+    #
+    # 原本這裡只印 token + apiserver 位址，操作者自己手動組 kubeconfig 時
+    # 找不到 CA（caddy 的 ca-download 下載頁抓的是 caddy-proxy 自己的
+    # 本地自簽 CA，跟 k3s apiserver 這張完全不同源，不能借用）。CA 一樣從
+    # 這台 VM 自己的 kubeconfig 讀——跟 day1.yml 裡 OpenBao kubernetes
+    # auth method 那段用的是同一條路、同一個理由：kubeconfig 裡那張本來
+    # 就是「用來驗證這台 apiserver」的憑證，不用去猜
+    # /var/lib/rancher/k3s/server/tls/ 底下哪一個檔案。
+    #
+    # no_log 兩個 task 都要掛：slurp 回來的是整份 k3s.yaml 的 base64，
+    # 裡面其實還夾著 cluster-admin 自己的 client-certificate-data/
+    # client-key-data（k3s 的 admin kubeconfig 本來就長這樣），遠比這裡
+    # 要的 CA 敏感——沒理由讓它進 ansible 的 log。
+    #
+    # 這份 kubeconfig 的格式是跨 repo 的契約：/var/projects/lg-laravel 的
+    # join.sh（貼上+Ctrl-D）接走之後，存成那台機器自己的
+    # /etc/rancher/k3s/agent-kubeconfig-{{ dev_name }}.yaml（獨立檔案，不
+    # 動那台機器自己的 k3s.yaml）——下面組 kubeconfig 那個 task 的欄位
+    # 名稱/結構（尤其 context/user 名稱固定是 agent-{{ dev_name }}）不要
+    # 亂動，動了 lg-laravel 那邊接的邏輯會跟著壞。
+    - name: '讀 k3s kubeconfig 裡的 cluster CA（跟 token 一起組給操作者的 kubeconfig）'
+      ansible.builtin.slurp:
+        src: "{{ k3s_config_dir }}/k3s.yaml"
+      register: day2_kubeconfig_file
+      delegate_to: ansible_runner_host
+      become: true
+      no_log: true
+
+    - name: '解析 cluster CA（保留原始 base64，不 decode 再重編——kubeconfig 的 certificate-authority-data 欄位本來就吃這個格式，k3s.yaml 裡存的也已經是 base64）'
+      ansible.builtin.set_fact:
+        day2_cluster_ca: "{{ (day2_kubeconfig_file.content | b64decode | from_yaml).clusters[0].cluster['certificate-authority-data'] }}"
+      no_log: true
+
+    - name: '組一份完整 kubeconfig（CA、token、apiserver 都齊——操作者存成檔案就能直接用，不用再另外找 CA）'
+      ansible.builtin.set_fact:
+        day2_agent_kubeconfig: |
+          apiVersion: v1
+          kind: Config
+          clusters:
+          - name: debian-vm
+            cluster:
+              server: https://{{ wireguard_cluster_vm_address }}:6443
+              certificate-authority-data: {{ day2_cluster_ca }}
+          contexts:
+          - name: agent-{{ dev_name }}
+            context:
+              cluster: debian-vm
+              namespace: {{ dev_name }}-{{ project_name }}-web
+              user: agent-{{ dev_name }}
+          current-context: agent-{{ dev_name }}
+          users:
+          - name: agent-{{ dev_name }}
+            user:
+              token: {{ day2_agent_token }}
+      no_log: true
+
     # ────────────────────────── 收尾 ──────────────────────────
     #
     # 不自刪——這支設計上就是每個新 dev 都要再跑一次的。
@@ -556,8 +613,8 @@
           - "agent-{{ dev_name }} 已就緒（SA 這次{{ '沿用既有的，跳過建立' if day2_agent_sa_check.resources | length > 0 else '新建' }}）：SA（default/agent-{{ dev_name }}）、namespace {{ day2_agent_namespaces | join(' / ') }}（label project={{ project_name }}、dev-name={{ dev_name }}）、各自的 deploy/view RoleBinding、create-namespace ClusterRoleBinding、node get/delete（只能碰名字叫 {{ dev_name }} 的 node——它的 k3s agent node 必須用這個名字加入）、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套。權限清單跟參考專案 token:create-agent-token 發的一致（唯一沒搬的是 gateway domain-ca，見檔案開頭）。"
           - "同一個 dev 之後接新 project：直接再跑一次 apply-sa.sh 填新的 project 名稱——SA/token 沿用、只補建新 project 的三個 namespace 跟它們的 RBAC/憑證配套。"
           - "OpenBao 側不用做任何事——day1.yml 建的 agent-writer role 開放 default namespace 的所有 SA 登入，這個 SA 現在就能拿自己的 token 換 OpenBao token、寫 secret/agent-{{ dev_name }}/*（身份模板強制，寫不進別人的）。"
-          - "⬇️⬇️ agent 的 apiserver token（**請把這個值存起來**，agent 側設定時輸入）⬇️⬇️"
-          - "token：{{ day2_agent_token }}"
-          - "apiserver：https://{{ wireguard_cluster_vm_address }}:6443（走 wg-cluster；tls-san 已含這個位址）"
-          - "這把 token 不會過期；遺失就重跑這支（會印出**同一把**，不會生新的）；要撤銷就 kubectl -n default delete secret agent-{{ dev_name }}-token（立刻失效）再重跑發新的。"
-          - "端到端未驗證（跟 day1 層同一個 standing caveat）。"
+          - "⬇️⬇️ agent 的 kubeconfig（CA/token/apiserver 都已經組好）⬇️⬇️"
+          - "{{ day2_agent_kubeconfig }}"
+          - "⬆️⬆️ 把上面這一整段存起來，拿到 agent 那台機器，到 agent 專案目錄跑 sudo ./join.sh，整段貼上後按 Ctrl-D——它會存成那台機器自己的 /etc/rancher/k3s/agent-kubeconfig-{{ dev_name }}.yaml，不用自己拆欄位抄、也不用另外找 CA。"
+          - "這把 token 不會過期；遺失就重跑這支（會印出**同一把**，kubeconfig 內容也會是同一份，不會生新的）；要撤銷就 kubectl -n default delete secret agent-{{ dev_name }}-token（立刻失效）再重跑發新的。"
+          - "端到端未驗證（跟 day1 層同一個 standing caveat——這份 kubeconfig 還沒真的拿去 kubectl 打過 apiserver 驗證過，跟 agent 側 join.sh 的接收流程也還沒實測對接過）。"

@@ -17,10 +17,10 @@ includes:
 
 tasks:
   create-ca:
-    desc: "建立（若不存在）SSH host certificate CA、讓這台控制端信任它——久久才需要跑一次，不是每次建 VM 都要做；task day0:build/task build:debian/task range:build 都要先跑過這個"
+    desc: "建立（若不存在）SSH host certificate CA、讓這台控制端跟原生 Windows 都信任它——久久才需要跑一次，不是每次建 VM 都要做；task day0:build/task build:debian/task range:build 都要先跑過這個"
     silent: true
     cmds:
-      - ansible-playbook playbook/create-ca.yml
+      - ansible-playbook playbook/create-ca.yml -i inventory/windows.ini
 
   select-iso:
     desc: "互動式選擇要使用的 ISO 檔案（印出選中檔案的路徑）"

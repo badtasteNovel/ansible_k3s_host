@@ -1,11 +1,13 @@
 ---
 # task create-ca 呼叫——建立（若不存在）SSH host certificate CA，
-# 並且讓這台控制端信任它：把 CA 的公鑰寫成 known_hosts 的
-# @cert-authority 那一行，加進 custom/generated/keys/known-hosts/
-# known_hosts（task ssh:connect/task ssh 讀的同一份檔案）。信任這一行
-# 之後，任何一台用這把 CA 簽過 host certificate 的 VM（debian.yml 的
-# Stage 2 現場簽，見該檔案對應 task 的說明）都會被自動信任，不需要再
-# 逐台核對/寫入個別的 host key fingerprint。
+# 並且讓這台控制端跟原生 Windows 都信任它：把 CA 的公鑰寫成 known_hosts
+# 的 @cert-authority 那一行，分別加進 custom/generated/keys/known-hosts/
+# known_hosts（WSL2 這台控制端，task ssh:connect/task ssh 讀的同一份
+# 檔案）跟原生 Windows 自己的 ~\.ssh\known_hosts（task ssh:join 存 SSH
+# 身分、連 VM 用的同一份檔案，見下面第二個 play）。信任這一行之後，
+# 任何一台用這把 CA 簽過 host certificate 的 VM（debian.yml 的 Stage 2
+# 現場簽，見該檔案對應 task 的說明）都會被兩邊自動信任，不需要再逐台
+# 核對/寫入個別的 host key fingerprint。
 #
 # 這支 playbook 直接放 playbook/ 底下，不歸在 wsl/ 底下的任何一支
 # playbook——它不是「操作 WSL2 本機設定」那一類（跟 connect.yml 不同），
@@ -60,3 +62,41 @@
     - name: '印出結果'
       ansible.builtin.debug:
         msg: "CA 已經就緒並且被這台控制端信任（{{ known_hosts_path }}）——之後任何一台用這把 CA 簽過 host certificate 的 VM，SSH 連線都會自動被信任，不需要再逐台核對 fingerprint。"
+
+# 原生 Windows 也要信任同一把 CA，不然 Windows 自己發起的 SSH 連線（跟
+# task ssh:join 存金鑰是同一台機器，走同一條 inventory/windows.ini 的
+# SSH 連線）還是會卡在 TOFU/fingerprint 核對——跟 playbook/windows/
+# join.yml 寫 Windows 那份 known_hosts 同一個模式（查 $env:USERPROFILE、
+# community.windows.win_lineinfile 用 regexp 比對固定前綴取代整行，不是
+# 整份覆寫，不會動到 Windows known_hosts 裡其他主機的紀錄）。這個 play
+# 需要 -i inventory/windows.ini 才有 hosts: windows 可以跑，見
+# task create-ca 自己的 cmd。
+- name: '把同一把 CA 的信任寫進原生 Windows 自己的 known_hosts'
+  hosts: windows
+  gather_facts: false
+
+  tasks:
+    - name: '查詢 Windows 原生的使用者家目錄'
+      ansible.windows.win_shell: echo $env:USERPROFILE
+      register: windows_profile_result
+      changed_when: false
+
+    - name: '算出 Windows 原生路徑（用 \，不是 WSL2 掛載路徑的 /）'
+      ansible.builtin.set_fact:
+        windows_home_path: "{{ windows_profile_result.stdout | trim }}"
+
+    - name: '確保 Windows 那邊的 .ssh\ 存在'
+      ansible.windows.win_file:
+        path: "{{ windows_home_path }}\\.ssh"
+        state: directory
+
+    - name: '信任這把 CA——寫進 Windows 自己的 known_hosts 的 @cert-authority 那一行（內容跟上面寫進 WSL2 known_hosts 的是同一把 CA 的同一支公鑰，來自同一個行程的 localhost fact）'
+      community.windows.win_lineinfile:
+        path: "{{ windows_home_path }}\\.ssh\\known_hosts"
+        regexp: '^@cert-authority \*'
+        line: "@cert-authority * {{ (hostvars['localhost'].ca_pubkey_raw.content | b64decode).strip() }}"
+        create: true
+
+    - name: '印出結果'
+      ansible.builtin.debug:
+        msg: "CA 已經被原生 Windows 信任（{{ windows_home_path }}\\.ssh\\known_hosts）。"

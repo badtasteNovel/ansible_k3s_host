@@ -55,6 +55,19 @@ if [ ! -f "$K3S_DAY2_CREATE_SA_PLAYBOOK" ]; then
 fi
 
 echo "==> 建立/補齊 agent-${DEV_NAME} 的 SA/namespace（${DEV_NAME}-${PROJECT_NAME}-web/-service/-pulse）/RBAC/憑證配套（ansible-navigator run create-sa.yml）..." >&2
+# --senv ANSIBLE_CALLBACK_RESULT_FORMAT=yaml：create-sa.yml 最後用 debug
+# 印整份多行 kubeconfig 給操作者抄走，而 ansible-core 內建的 default
+# stdout callback 預設把多行字串當 JSON dump、換行印成字面上的 "\n"——
+# 跟 task ssh:add 印私鑰時踩到的是同一個 bug（修法與完整考證見
+# home/scripts/ssh.yaml 的 ANSIBLE_CALLBACK_RESULT_FORMAT 註解）。差別
+# 是那邊是 VM 上直接跑 ansible-playbook、env: 就能生效，這支走
+# run_navigator → EE 容器，env var 要靠 navigator 自己的 --senv 才會
+# 傳進容器裡的 ansible-playbook。跟 ssh.yaml 同一個取捨：只 scope 在
+# 這支會印多行輸出的呼叫上，不動 ansible-navigator.yml 全域設定。
+# 代價也相同：YAML block scalar 讓 kubeconfig 每一行帶同一個固定縮排
+# ——YAML 的縮排是相對的，整份文件統一縮排仍是合法 kubeconfig，agent
+# 側 join.sh 原樣收下即可用（要去縮排也是在它那端做，比照 ssh:join）。
 run_navigator "$K3S_DAY2_CREATE_SA_PLAYBOOK" \
+  --senv ANSIBLE_CALLBACK_RESULT_FORMAT=yaml \
   --extra-vars "dev_name=${DEV_NAME}" \
   --extra-vars "project_name=${PROJECT_NAME}"

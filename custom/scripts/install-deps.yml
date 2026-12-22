@@ -1,0 +1,163 @@
+---
+# task install:default 唯一真正做事的地方——這個專案在控制端（這台機器
+# 本身，WSL2 或任何跑這些 playbook 的 Linux 主機）需要的所有開發工具，
+# 全部集中在這一支 playbook 裡用 ansible.builtin 模組安裝，取代原本散落
+# 在 custom/scripts/tasks/go-task/install.yaml 裡一堆各自獨立的 shell
+# task（iso-tools/day0-tools/gum/jq/sshpass/wireguard-tools/rclone/go）。
+# install.yaml 的 default 現在只剩兩步：task: ansible（bootstrap ansible
+# 本身——沒有它沒辦法跑任何 playbook，包含這支，所以不能內縮進來）、
+# 接著直接呼叫這支 playbook。
+#
+# 放在 custom/scripts/ 底下、不是 playbook/——playbook/ 是跟著 WireGuard
+# 側分類的產品領域 playbook（control-panel/wsl/windows/range），這支是
+# 支援這個 repo 開發/建置流程本身的工具，跟 custom/scripts/vm-form/、
+# custom/scripts/remaster-iso/ 這些同一層，不是產品的一部分。
+#
+# 每個工具各自要不要裝的判斷邏輯（apt 套件存不存在、二進位檔存不存在）
+# 全部交給對應的 ansible 模組自己做 idempotency 判斷，不手動寫
+# command -v 之類的猜測——跟這個專案在 VM 端一律用 kubernetes.core 而不是
+# kubectl+shell 同一個精神（這裡沒有 kubernetes，但「用對應的模組，不要
+# 用猜的」是同一條原則）。
+
+- name: '安裝這個專案在控制端需要的所有開發工具'
+  hosts: localhost
+  connection: local
+  become: true
+  # 需要 ansible_distribution_release（等同 lsb_release -cs）去渲染
+  # HashiCorp/Charm 兩個 apt repo 的 source 清單，所以這支（也只有這支）
+  # 需要 gather_facts——跟這個專案其他 playbook 大多 gather_facts: false
+  # 不一樣，是因為那些都是建置 VM 用、vars 全部自己寫死/算好，這支是裝
+  # 控制端本機工具，本機的 distro 版本才是真正要問的事。
+  gather_facts: true
+
+  vars:
+    vm_form_dir: "{{ playbook_dir }}/vm-form"
+
+  tasks:
+    - name: '安裝重新封裝 ISO（preseed 注入）、組 cloud-init NoCloud seed ISO、轉換磁碟格式所需的工具'
+      ansible.builtin.apt:
+        name: [xorriso, isolinux, genisoimage, qemu-utils]
+        state: present
+        update_cache: true
+
+    - name: '安裝 jq（解析 manifest.json 用）'
+      ansible.builtin.apt:
+        name: jq
+        state: present
+        update_cache: true
+
+    - name: '安裝 sshpass（build 流程要非互動 SSH 進 hypervisor，用 SSHPASS 環境變數餵密碼）'
+      ansible.builtin.apt:
+        name: sshpass
+        state: present
+        update_cache: true
+
+    - name: '安裝 wireguard-tools（本機要用 wg genkey/genpsk 產生 WireGuard 金鑰，WSL agent 模式也要靠它建隧道）'
+      ansible.builtin.apt:
+        name: wireguard-tools
+        state: present
+        update_cache: true
+
+    - name: '安裝 rclone（use_nas=true 時，build 要在本機先真的連一次 NAS 驗證 nas_path/連線資訊，見 playbook/control-panel/debian/debian.yml 的說明）'
+      ansible.builtin.apt:
+        name: rclone
+        state: present
+        update_cache: true
+
+    - name: '確保 /etc/apt/keyrings 存在（下面 HashiCorp/Charm 兩個 apt repo 的 GPG key 都放這裡）'
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    # ────────────────────────── day0-tools：task day0:build / task build:debian 需要的 Packer + QEMU + libguestfs-tools ──────────────────────────
+    - name: '下載 HashiCorp 官方 GPG key 並轉成 apt 看得懂的格式（--yes 讓這個 task 能重複安全執行，不會因為 key 已存在就互動式問要不要覆寫）'
+      ansible.builtin.shell:
+        cmd: curl -fsSL https://apt.releases.hashicorp.com/gpg | gpg --yes --dearmor -o /etc/apt/keyrings/hashicorp.gpg
+        creates: /etc/apt/keyrings/hashicorp.gpg
+
+    - name: '寫入 HashiCorp 的 apt source'
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/hashicorp.list
+        mode: "0644"
+        content: "deb [signed-by=/etc/apt/keyrings/hashicorp.gpg] https://apt.releases.hashicorp.com {{ ansible_distribution_release }} main\n"
+
+    # linux-image-generic：libguestfs（virt-customize 背後用的東西）要組一個
+    # 內部用的小型 appliance 來操作磁碟映像，前提是在 /boot/ 底下找得到一顆
+    # 真正的 kernel image（supermin 的邏輯：找 /lib/modules/*/vmlinuz 或
+    # /boot 底下的 kernel）——WSL2 的 /boot/ 是空的，這台機器實際開機用的
+    # kernel 是 Windows/Hyper-V 直接餵進來的，不是傳統 apt 裝的 kernel 套件，
+    # 實測撞過這個 bug（virt-customize 直接報 supermin 的 "failed to find a
+    # suitable kernel"）。這裡裝的這顆 kernel 不會真的拿來開機（WSL2 永遠用
+    # Windows 餵的那顆），純粹是讓 supermin 掃到 /boot/vmlinuz-* 就滿足。
+    - name: '安裝 Packer + QEMU + libguestfs-tools（virt-customize）+ fakeroot（打包 day1.deb 要用）+ linux-image-generic + passt（task range:deploy 開機用的使用者空間網路後端）'
+      ansible.builtin.apt:
+        name: [packer, qemu-system-x86, qemu-utils, libguestfs-tools, fakeroot, linux-image-generic, passt]
+        state: present
+        update_cache: true
+
+    # Ubuntu 的 kernel 套件把 /boot/vmlinuz-* 設成 0600（root 才讀得到，
+    # Debian 的 kernel 套件預設是一般使用者可讀，這是 Ubuntu 特有的行為）——
+    # supermin 組 appliance 時要用一般使用者身分讀這個檔案，讀不到一樣會
+    # 失敗（這次是 "Permission denied"，不是上面那個 "failed to find a
+    # suitable kernel"，實測撞過這兩個不同階段的錯誤）。每次都重新 chmod
+    # 一次，而不是只做一次性修正：Ubuntu 日後自動升級 kernel，新版
+    # vmlinuz-* 一樣會是 0600，這個 task 要能重複執行、重複修正——用
+    # ansible.builtin.file 處理不了萬用字元，維持 shell glob。
+    - name: '確保 /boot/vmlinuz-* 一般使用者可讀（Ubuntu kernel 套件預設 0600）'
+      ansible.builtin.shell:
+        cmd: chmod +r /boot/vmlinuz-*
+      changed_when: false
+
+    # ────────────────────────── gum（互動式選單用）──────────────────────────
+    - name: '下載 Charm 官方 GPG key 並轉成 apt 看得懂的格式'
+      ansible.builtin.shell:
+        cmd: curl -fsSL https://repo.charm.sh/apt/gpg.key | gpg --yes --dearmor -o /etc/apt/keyrings/charm.gpg
+        creates: /etc/apt/keyrings/charm.gpg
+
+    - name: '寫入 Charm 的 apt source'
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/charm.list
+        mode: "0644"
+        content: "deb [signed-by=/etc/apt/keyrings/charm.gpg] https://repo.charm.sh/apt/ * *\n"
+
+    - name: '安裝 gum'
+      ansible.builtin.apt:
+        name: gum
+        state: present
+        update_cache: true
+
+    # ────────────────────────── go（vm-form 互動表單用）──────────────────────────
+    - name: '安裝 Go 工具鏈（custom/scripts/vm-form/ 的互動表單用 go run 現場跑，control-panel/debian/debian.yml 跑的時候才會用到，這裡先把依賴下載好）'
+      ansible.builtin.apt:
+        name: golang-go
+        state: present
+        update_cache: true
+
+    - name: '下載 vm-form 的 Go module 依賴——這一步刻意不用 become，走目前這個一般使用者身分，不要把 Go module cache 的擁有者弄成 root'
+      ansible.builtin.command:
+        cmd: go mod download
+        chdir: "{{ vm_form_dir }}"
+      become: false
+      changed_when: false
+
+    # ────────────────────────── sops（2026-12-21 新增：build-time 的開發工具，加密/解密這個專案需要的任何敏感設定檔）──────────────────────────
+    # 沒有官方 apt repo，不像上面 HashiCorp/Charm 兩個可以走「加 repo、裝
+    # 套件」的路；GitHub release 裡雖然也有 .deb，但官方 checksums.txt
+    # 只涵蓋單一執行檔跟 .exe/.darwin 這幾種格式，不包含 .deb/.rpm，這個
+    # 專案的慣例是「下載下來的東西全部要查過 checksum 才能用」（不是簽章
+    # 驗證——sops 的 release 沒有像 Debian ISO 那樣的 GPG 簽章可驗，但至少
+    # 要跟官方當時公布的 checksums.txt 對過），所以選官方有正式核對雜湊值
+    # 的單一執行檔 sops-v3.13.3.linux.amd64，不是 .deb。版本號/checksum 都
+    # 寫死釘住（撰寫這個 task 當下的最新穩定版，從官方 release 的
+    # checksums.txt 現查現核對過），不是動態抓「最新版」——理由跟這個
+    # 專案其他地方釘死版本一樣：可重現、不會因為上游發新版而悄悄改變行為。
+    # get_url 模組原生支援 checksum 參數（sha256:<hash>），不需要另外
+    # sha256sum -c 一次；放進 /usr/local/bin（跟這個專案其他單一執行檔
+    # 工具同一個目的地）。
+    - name: '安裝 sops（v3.13.3，build-time 加密/解密工具）'
+      ansible.builtin.get_url:
+        url: https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
+        dest: /usr/local/bin/sops
+        checksum: sha256:e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+        mode: "0755"

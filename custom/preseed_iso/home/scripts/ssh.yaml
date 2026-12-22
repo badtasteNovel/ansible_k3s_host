@@ -1,14 +1,18 @@
 # yaml-language-server: $schema=https://taskfile.dev/schema.json
 version: '3'
 
-# task ssh:add——跟 wireguard/rustfs/openbao 同一個慣例，單一檔案一個
-# namespace（見根目錄 Taskfile.yaml 自己的說明）。
+# task ssh:add / ssh:block-password——跟 wireguard/rustfs/openbao 同一個
+# 慣例，單一檔案一個 namespace（見根目錄 Taskfile.yaml 自己的說明）。
 #
 # 2026-12-21 新增，取代舊的「build 時把操作者的公鑰直接寫進 charlie 的
 # authorized_keys」設計：charlie 的 authorized_keys 現在 build 時刻意
-# 留空（見 custom/day1/packer/debian.pkr.hcl 的說明），第一次登入改走
-# vm-form 現場問的那組真正密碼，從 ESXi console／VNC 進來，再用這支
-# task 把 SSH 存取真正打開。
+# 留空（見 custom/day1/packer/debian.pkr.hcl 的說明）。第一次登入
+# 改走 SSH 密碼（day0-preseed.cfg.j2 的 PasswordAuthentication yes，見
+# 該檔案 account setup 那段的完整理由——VNC/序列埠 console 都考慮過、
+# 都否決了，前者剪貼簿貼密碼不可靠，後者需要 hypervisor 層顯式開一個
+# 虛擬裝置，production 的 ESXi host 端設定不該被這個 repo 動到），操作者
+# 直接 ssh + 密碼進來，先跑 ssh:add 把金鑰裝好，**接著一定要跑
+# ssh:block-password** 把密碼登入關掉——兩步缺一不可。
 #
 # 金鑰現場在 VM 上產生，不是操作者自己帶一把公鑰過來貼——公鑰留在這台
 # VM 的 authorized_keys 裡（本來就該留），私鑰印出來給操作者自己複製
@@ -38,3 +42,10 @@ tasks:
     deps: [require-sudo]
     cmds:
       - ansible-playbook /srv/ansible/playbook/host/ssh-add.yml
+
+  block-password:
+    desc: "🔒 關掉 SSH 密碼登入（只留金鑰）——task ssh:add 建好金鑰之後一定要接著跑這個，不然密碼登入會一直留著"
+    silent: true
+    deps: [require-sudo]
+    cmds:
+      - ansible-playbook /srv/ansible/playbook/host/ssh-block-password.yml

@@ -289,10 +289,12 @@ build {
       # 需要向它校時。
       "echo 'allow ${var.wireguard_cluster_peer_subnet}' | sudo tee -a /etc/chrony/chrony.conf >/dev/null",
       # charlie 的 authorized_keys 在這台 VM 最終磁碟裡刻意留空（2026-12-21
-      # 定案）——不再由控制端在 build 時注入操作者的公鑰，操作者改成用
-      # vm-form 設定的登入密碼先從 ESXi console／VNC 進去，跑 VM 端的
-      # task ssh:add 自己把公鑰貼進來（見 custom/preseed_iso/home/scripts/
-      # ssh.yaml）。這裡執行的當下，authorized_keys 裡其實還留著
+      # 定案）——不再由控制端在 build 時注入操作者的公鑰，操作者改成直接
+      # 用 vm-form 設定的登入密碼 SSH 進去（sshd 的 PasswordAuthentication
+      # yes，見 day0-preseed.cfg.j2 account setup 那段的完整理由），跑 VM
+      # 端的 task ssh:add 自己把公鑰貼進來、task ssh:block-password 關掉
+      # 密碼登入（見 custom/preseed_iso/home/scripts/ssh.yaml）。這裡執行
+      # 的當下，authorized_keys 裡其實還留著
       # virt-customize 離線注入的那把建置專用臨時金鑰（這次 SSH 連線本身
       # 就是用它連進來的）——用 truncate 清空不會影響這個已經建立好的
       # SSH 連線（只影響之後新的連線嘗試），之後的 shutdown_command 一樣

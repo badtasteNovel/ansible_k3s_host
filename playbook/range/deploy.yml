@@ -329,7 +329,7 @@
       ansible.builtin.debug:
         msg:
           - "靶場 VM（{{ vm_name }}）已經在 WSL2 本機用 QEMU 開機（背景執行，pid 檔：{{ pidfile }}），額外掛了 {{ vm_meta.vm_extra_disks | default([]) | length }} 顆磁碟。{{ '（開機來源：快照 ' + snapshot_name + '，不是 task range:build 的原始輸出）' if using_snapshot else '' }}"
-          - "charlie 的 authorized_keys build 時刻意留空（2026-12-21——不再靠 build 時注入金鑰，改走登入密碼開第一條路）：{{ 'SSH 現在可能還不通' if not using_snapshot else '如果這份快照先前已經跑過 task ssh:add、也已經在控制台存過那把私鑰，SSH 應該已經通了，以下步驟可以跳過' }}。沒通的話，先用任意 VNC client 連 127.0.0.1:5900（QEMU 的 -vnc :0），用 charlie 登入（密碼是這台 VM 當初 vm-form 設定的那組），跑 VM 上的 task ssh:add——它會現場產生一把全新金鑰、把公鑰寫進自己的 authorized_keys，印出私鑰；把印出的私鑰複製下來，回控制台跑 task ssh:join 貼上（Ctrl-D 結束，環境選「本機靶場」）存起來。"
+          - "charlie 的 authorized_keys build 時刻意留空（2026-12-21——不再靠 build 時注入金鑰），但 sshd 允許密碼登入（PasswordAuthentication yes，見 day0-preseed.cfg.j2 account setup 那段的完整理由）：{{ '已經跑過 task ssh:add/ssh:block-password 的話，SSH 應該已經只能用金鑰登入，以下步驟可以跳過' if using_snapshot else '直接 ssh -p 52222 charlie@127.0.0.1 用密碼登入（密碼是這台 VM 當初 vm-form 設定的那組）' }}。登入後先跑 VM 上的 task ssh:add——它會現場產生一把全新金鑰、把公鑰寫進自己的 authorized_keys，印出私鑰；把印出的私鑰複製下來，回控制台跑 task ssh:join 貼上（Ctrl-D 結束，環境選「本機靶場」）存起來，**接著一定要跑 VM 上的 task ssh:block-password** 把密碼登入關掉，只留金鑰——兩步缺一不可。"
           - 'SSH 通了之後：ssh -p 52222 charlie@127.0.0.1（原生 Windows 一樣連 127.0.0.1:52222，mirrored networking 下兩邊都通）——或直接用 task ssh:range。'
           - '額外磁碟（data/harbor/rustfs……）第一次真正開機時會自動分割格式化（format-extra-disks.service），不需要手動處理。'
           - '原生 Windows 要連這台 VM 的話：SSH 身分先跑 task ssh:join（會把剛剛在控制台存好的那把私鑰 cp 過去）；WireGuard 另外先 task ssh:range 進去跑 sudo /srv/network/cluster/add-peer.sh 127.0.0.1（passt 轉發，自動偵測的 Endpoint 不能用）拿 client 設定，再回控制台跑 task wireguard:join 貼進去。'

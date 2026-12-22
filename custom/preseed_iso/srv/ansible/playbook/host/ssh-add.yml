@@ -6,7 +6,7 @@
 # 範圍；而且 EE image（localhost/vm-ansible-ee:latest）要等操作者第一次
 # 手動跑 bootstrap-services/apply.sh 才會被 build 出來（見 config.sh 的
 # ensure_ee_image()，唯一呼叫點是 apply.sh），但這支 playbook 存在的目的
-# 正是給「VM 剛開機、SSH 還完全打不通、操作者第一次從 console/VNC 用
+# 正是給「VM 剛開機、authorized_keys 還是空的、操作者第一次直接 SSH +
 # vm-form 設的密碼登入」這個時間點用的——這個時間點 EE image 根本還沒
 # build，不可能透過 ansible-navigator 跑。
 #

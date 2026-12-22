@@ -121,7 +121,6 @@
 
     keys_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if deploy_environment == 'range' else 'generated' }}/keys"
     wireguard_keys_base_dir: "{{ keys_dir }}/wireguard-keys"
-    wireguard_peers_dir: "{{ wireguard_keys_base_dir }}/wireguard_peers"
     ssh_host_key_path: "{{ keys_dir }}/known-hosts/{{ vm_name }}/ed_25519"
     ansible_runner_key_path: "{{ keys_dir }}/ssh/ansible_runner_ed25519"
     hypervisor_known_hosts_path: "{{ keys_dir }}/known-hosts/hypervisor_known_hosts"
@@ -376,19 +375,15 @@
         wireguard_key_name: basic
       when: is_basic_host | bool
 
-    - name: '產生 WSL2 第一次接通 wg-cluster 隧道要用的那組固定 WireGuard 身分'
-      ansible.builtin.include_tasks:
-        file: "{{ playbook_dir }}/../../../custom/scripts/tasks/ansible/wireguard_keys/wsl_peer.yml"
-
     # wg-cluster 的網段現在是表單現場填的（見 var/global/wireguard.yaml），
     # 不再是全專案共用的固定常數——build 之後才會跑的 runtime 工具
-    # （task ssh 經由 connect.yml 寫的 known_hosts、task ssh:connect/
-    # task ssh:join、playbook/wsl/connect.yml）沒有別的管道知道
-    # 這台 VM 當初選了哪個網段，所以在這裡落地成每 VM 一份的純文字檔
-    # 讓它們讀。放 wireguard-keys/ 底下跟金鑰同層（同樣是「這台 VM 的
-    # WireGuard 身分」的一部分），檔名跟 <vm_name>_wireguard_cluster(.pub)
-    # 同一組命名慣例。無條件覆寫（不像金鑰用 creates: 保護）——重跑 build
-    # 換了網段，這個檔案就該跟著換，金鑰才是不能換的身分本體。
+    # （task ssh、task ssh:join、task remote:sync，都經由 select-vm.sh）
+    # 沒有別的管道知道這台 VM 當初選了哪個網段，所以在這裡落地成每 VM
+    # 一份的純文字檔讓它們讀。放 wireguard-keys/ 底下跟金鑰同層（同樣是
+    # 「這台 VM 的 WireGuard 身分」的一部分），檔名跟
+    # <vm_name>_wireguard_cluster(.pub) 同一組命名慣例。無條件覆寫（不像
+    # 金鑰用 creates: 保護）——重跑 build 換了網段，這個檔案就該跟著換，
+    # 金鑰才是不能換的身分本體。
     - name: '把這次選定的 wg-cluster 網段落地成每 VM 檔案（runtime 工具唯一的查詢來源）'
       ansible.builtin.copy:
         content: "{{ wireguard_cluster_peer_subnet }}\n"
@@ -406,31 +401,11 @@
       register: wireguard_basic_private_key_raw
       when: is_basic_host | bool
 
-    - name: '列出目前已經存在的 cluster WireGuard peer 目錄'
-      ansible.builtin.find:
-        paths: "{{ wireguard_peers_dir }}"
-        file_type: directory
-      register: wireguard_cluster_peer_dirs
-
-    # 'wsl' 這個 peer 目錄本身不再放 address 檔案——位址改成 per-VM 落地在
-    # wireguard-keys/{{ vm_name }}_wireguard_cluster_wsl_address（見
-    # wsl_peer.yml 開頭的說明：跨 VM 共用單一檔案在 WSL2 能同時接多台不同
-    # 網段 VM 之後會讀到別台的值），這裡直接用同一個 wireguard_cluster_wsl_address
-    # fact（上面寫那個檔案用的就是它，同一次 build 裡本來就是同一個值，
-    # 不需要再從檔案讀一次回來）；其他（目前不存在，但保留這個通用掃描
-    # 機制以防萬一）peer 目錄沒有這個特殊身分，還是照原本的方式讀 address 檔案。
-    - name: '讀出每個 cluster peer 的公鑰／PresharedKey／IP，組成清單'
-      ansible.builtin.set_fact:
-        wireguard_cluster_peers: "{{ wireguard_cluster_peers | default([]) + [{
-          'name': item.path | basename,
-          'public_key': lookup('file', item.path + '/public') | trim,
-          'preshared_key': lookup('file', item.path + '/psk') | trim,
-          'address': (wireguard_cluster_wsl_address if (item.path | basename) == 'wsl' else lookup('file', item.path + '/address')) | trim,
-        }] }}"
-      loop: "{{ wireguard_cluster_peer_dirs.files }}"
-      loop_control:
-        label: "{{ item.path | basename }}"
-
+    # build 時不再預埋任何 [Peer]（2026-12-22 拆掉 WSL2 專屬端點之後，
+    # 唯一的 build-time peer 'wsl' 也沒了）：所有 peer 一律是 VM 開機後
+    # run-time 用 task wireguard:add（/srv/network/cluster/add-peer.sh）
+    # 現場產生、直接 append 進 VM 上的這份 conf——這裡渲染出來的是
+    # 零 peer 的 server 端 [Interface]。
     - name: '渲染 wg-cluster.conf（直接渲染成檔案——這次不用先渲染進 ISO 注入資料夾，是給 Packer 的 file provisioner 直接當來源檔案用）'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/template/wireguard_control_panel/wg-cluster.conf.j2"
@@ -440,7 +415,6 @@
         wireguard_private_key: "{{ (wireguard_cluster_private_key_raw.content | b64decode).strip() }}"
         wireguard_vm_address: "{{ wireguard_cluster_vm_address }}"
         wireguard_listen_port: "{{ wireguard_cluster_listen_port }}"
-        wireguard_peers: "{{ wireguard_cluster_peers | default([]) }}"
 
     - name: '渲染 wg-basic.conf（只有這台 VM 是 host 才有真正內容）'
       ansible.builtin.template:
@@ -996,12 +970,12 @@
     # host key」那個 task 生出來的（community.crypto.openssh_keypair），
     # 不是 VM 開機後自己現場生的——build 完成這一刻，控制端本來就已經
     # 持有正確答案，不需要等真的連上 VM 才「第一次看到」。這裡在 build
-    # 收尾時就把 fingerprint 印出來，操作者之後不管是 task ssh:connect
-    # 自動寫 known_hosts（production/stage），還是第一次 SSH + 密碼登入
-    # 手動確認，都有一個 build 當下就拿到、獨立於連線過程之外的值可以
-    # 核對——跟這個專案其他地方「印 fingerprint 讓操作者手動核對」同一個
-    # 慣例（CA download 那頁的做法）。ssh-keygen -lf 吃公鑰檔案本身
-    # 就夠，不需要 VM 線上。
+    # 收尾時就把 fingerprint 印出來，第一次 SSH + 密碼登入時操作者有一個
+    # build 當下就拿到、獨立於連線過程之外的值可以核對（跑過 task
+    # create-ca 的話連核對都不用——host key 有 CA 簽發的 certificate，
+    # known_hosts 的 @cert-authority 行會自動信任）——跟這個專案其他地方
+    # 「印 fingerprint 讓操作者手動核對」同一個慣例（CA download 那頁的
+    # 做法）。ssh-keygen -lf 吃公鑰檔案本身就夠，不需要 VM 線上。
     - name: '算這台 VM 的 SSH host key fingerprint'
       ansible.builtin.command:
         cmd: "ssh-keygen -lf {{ ssh_host_key_path }}.pub"
@@ -1015,11 +989,11 @@
           - "這台 VM 的 SSH host key fingerprint（build 時控制端自己生的，現在就拿得到，不用等連線才看到）：{{ ssh_host_key_fingerprint_result.stdout }}"
           - "1. 登入 Host Client，瀏覽 datastore 到 {{ datastore_vmx_path }}，Register VM"
           - "2. 手動 Power On——開機不會跑任何安裝/設置流程（day-0、day-1 都已經裝好了），只有額外磁碟（如果有）會在這第一次開機自動分割格式化"
-          - "3. 開機後自己查一下 VM 的 LAN IP（唯一用途：下一步 task ssh:connect 要用）"
-          - "4. 跑 task ssh:connect（帶這個 LAN IP）——接通 WSL2 自己到這台 VM 的 WireGuard 隧道，並且把 known_hosts 寫好：這台 VM 的 SSH host key 是控制端在 build 時自己生成、透過 Packer 塞進 VM 的（custom/generated/keys/<vm_name>_host_ed25519），不是 VM 自己現場生的，所以控制端從 build 那一刻起就已經知道正確答案，不需要盲目信任第一次連線。這一步必須在下一步 SSH 之前做——正式環境的 sshd 只監聽 WireGuard 位址，WireGuard 不通的話下一步根本連不到"
-          - "5. charlie 的 authorized_keys build 時刻意留空——直接 SSH + 密碼登入（ssh -p {{ vm_ssh_port }} charlie@{{ wireguard_cluster_vm_address }}，密碼就是剛剛 vm-form 設定的那組；host key 上一步已經寫進 known_hosts，不會跳 TOFU 警告），跑 VM 上的 task ssh:add——它會在 VM 上現場產生一把全新金鑰、把公鑰寫進自己的 authorized_keys，然後印出私鑰"
-          - "6. 把上一步印出的私鑰複製下來，回控制台跑 task ssh:join 貼上（Ctrl-D 結束，選「正式/stage」）——存成這台 VM 在本機的 SSH 身分（之後 task ssh 都靠它），順便同步給原生 Windows"
-          - "7. 回到 SSH session（還沒斷線），跑 VM 上的 task ssh:block-password 把密碼登入關掉，只留金鑰——這步跟上一步沒有先後依賴，但不要漏掉，不然密碼登入會一直留著"
+          - "3. 開機後自己查一下 VM 的 LAN IP——第一次 SSH 要走 LAN（sshd 對 lan_subnet 開放，三個環境都是；WireGuard 這個時間點還沒有任何 peer，本來就不可能通）"
+          - "4. charlie 的 authorized_keys build 時刻意留空——直接 SSH + 密碼登入（ssh -p {{ vm_ssh_port }} charlie@<LAN IP>，密碼就是剛剛 vm-form 設定的那組；跑過 task create-ca 的話 host key 會被 ~/.ssh/known_hosts 的 @cert-authority 行自動信任，不會跳 TOFU 警告——沒跑過就拿上面印的 fingerprint 手動核對），跑 VM 上的 task ssh:add——它會在 VM 上現場產生一把全新金鑰、把公鑰寫進自己的 authorized_keys，然後印出私鑰"
+          - "5. 把上一步印出的私鑰複製下來，回控制台跑 task ssh:join 貼上（Ctrl-D 結束）——存成這台 VM 在本機的 SSH 身分（之後 task ssh 都靠它），順便同步給原生 Windows"
+          - "6. 回到 SSH session（還沒斷線），跑 VM 上的 task ssh:block-password 把密碼登入關掉，只留金鑰——這步跟上一步沒有先後依賴，但不要漏掉，不然密碼登入會一直留著"
+          - "7. WireGuard 端點只有原生 Windows 一個：在 VM 上跑 task wireguard:add（選 wg-cluster）拿 client 設定，回控制台跑 task wireguard:join 貼進 Windows 的 WireGuard——Windows 隧道接上之後，WSL2 經由 mirrored networking 直接共用同一條（WSL2 自己不需要、也沒有獨立端點），之後 task ssh 走 WireGuard 位址就通"
           - "8. SSH 進去之後跑 sudo ~/bootstrap/bootstrap-services——Harbor 裝不裝已經由這次 build 表單的「要不要當 Harbor 伺服器」決定，offline installer tgz 已經隨著 day1.deb 一起裝進去了，不需要再手動搬"
       when: deploy_environment != 'range'
 

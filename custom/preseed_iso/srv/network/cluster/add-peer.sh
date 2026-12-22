@@ -13,8 +13,10 @@ set -euo pipefail
 # Windows 的 WireGuard/SSH（見 playbook/windows/join.yml）。跟舊的
 # playbook/windows/add-peer.yml（已刪除）最大的差別：這支把新 peer 持久化
 # 寫進 .conf，VM 重開機後 peer 還在，不用重新註冊——舊設計的 wg set 純
-# run-time 註冊每次重開機就斷線。WSL2 自己的隧道是另一條獨立路徑
-# （build 時固定生成的 wsl 身分 + playbook/wsl/connect.yml），不走這支。
+# run-time 註冊每次重開機就斷線。這是唯一的 peer 加入路徑：WSL2 沒有
+# 自己的端點（2026-12-22 拆掉 build-time 的 wsl 身分＋connect.yml——
+# mirrored networking 會把 Windows 的 WireGuard 介面鏡射進 WSL2，
+# Windows 的隧道接上 WSL2 就直接能用）。
 #
 # 要以 root 身份執行（改 /etc/wireguard/ 底下的檔案、呼叫 wg syncconf）。
 
@@ -117,8 +119,7 @@ wg syncconf wg-cluster <(wg-quick strip "$CONF_PATH")
 echo "已新增 ${peer_name}（${peer_address}），已經即時套用到 wg-cluster，不需要重啟隧道。" >&2
 echo "" >&2
 echo "=== 把下面這段貼到新 peer 自己的 wg-cluster.conf ===" >&2
-# client 端的 AllowedIPs 只填 VM 自己的單一位址（/32），不是整個 /24 子網
-# ——跟現有 custom/template/wireguard_agent/wg-cluster.conf.j2 的既有慣例一致：
+# client 端的 AllowedIPs 只填 VM 自己的單一位址（/32），不是整個 /24 子網：
 # AllowedIPs 決定的是「peer 會把哪些流量丟進這條隧道」，這個 peer 只需要
 # 連到 VM 本身，不需要也不該把整個子網的流量都導過來（這個 mesh 裡目前
 # peer 之間互相不通，只有「連到 VM」這一種用途）。

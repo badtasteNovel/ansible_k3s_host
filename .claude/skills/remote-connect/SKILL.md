@@ -29,14 +29,12 @@ VM（`custom/generated/iso/` 底下每個 VM 一個子資料夾）。`task ssh:d
 
 連線參數（跟 `task ssh:default` 完全一致，不是另一套）：
 - 身分：`charlie`
-- 金鑰：`custom/generated/keys/ssh/charlie_ed25519`（正式/stage VM 共用這一把，
-  跟靶場那份獨立的 `custom/range/generated/keys/ssh/charlie_ed25519` 不是同一把，
-  不要混用）
+- 金鑰：`$HOME/.ssh/<vm_name>_ed25519`（每台 VM 一把——VM 上 `task ssh:add`
+  現場產生、操作者貼回控制台 `task ssh:join` 存的，不是 build 時生的）
 - port 固定 `52222`
-- **持久化 `known_hosts`**（`custom/generated/keys/known-hosts/known_hosts`，
-  跟靶場那種每次重開機就換 host key、不留 known_hosts 的拋棄式做法不同）——
-  查不到這台 VM 的紀錄代表還沒跑過 `task ssh:connect` 把隧道接通，應該直接失敗，
-  不要自己 accept-new 繞過去
+- host key 信任：`~/.ssh/known_hosts` 的 `@cert-authority` 行（`task create-ca`
+  寫的——每台 VM 的 host key 在 build 時都被那把 CA 簽過，自動信任）；腳本用
+  `StrictHostKeyChecking=yes`，CA 對不上就直接失敗，不要自己改 accept-new 繞過去
 
 ## 用法
 
@@ -65,24 +63,24 @@ VM（`custom/generated/iso/` 底下每個 VM 一個子資料夾）。`task ssh:d
 
 ## 連不上時
 
-- 先確認已經跑過 `task ssh:connect` 把這台 VM 的位址記進
-  `custom/generated/keys/known-hosts/known_hosts`——腳本會檢查這件事，查不到
-  會直接報錯並提示跑 `task ssh:connect`，不要自己改用 `StrictHostKeyChecking=accept-new`
+- 先確認 WireGuard 隧道是通的——唯一的端點在**原生 Windows**（VM 上
+  `task wireguard:add` 產生、控制台 `task wireguard:join` 裝的那條；WSL2 經由
+  mirrored networking 直接共用 Windows 的介面，自己沒有端點、也沒有
+  `task ssh:connect` 這種東西了，2026-12-22 已刪）。Windows 的 WireGuard
+  tunnel 沒 Activate、或沒有 handshake，WSL2 這邊就一定連不到。
+- host key 被拒絕的話，確認跑過 `task create-ca`（`~/.ssh/known_hosts` 裡要有
+  `@cert-authority *` 那行），不要自己改用 `StrictHostKeyChecking=accept-new`
   繞過去。
-- 如果使用者最近才多 build 一台新的 VM，記得 `task ssh:connect`（底層的
-  `connect.yml`）是用 `ansible.builtin.lineinfile` 逐行更新 `known_hosts`（不是
-  整份覆寫），所以多台 VM 的紀錄可以共存——如果發現某台連不上，通常是那台
-  自己還沒跑過 `task ssh:connect`，不是被別台蓋掉。
 - 不要假設網段是 `10.106.0.0/24`（那只是 production 的*預設值*，表單可以改）——
   腳本自己會從 `<vm_name>_wireguard_cluster_subnet` 現場算，不要在這裡硬編碼
   任何網段。
 
 ## 找不到金鑰/VM 時
 
-如果 `custom/generated/keys/ssh/charlie_ed25519` 不存在，代表還沒跑過
-`task build:debian`（金鑰是 build 時產生的）；如果 `custom/generated/iso/` 底下沒有
-任何子資料夾，代表還沒跑過 `task build:debian`——都不要自己生一把新的金鑰、
-改用別的身分，或自己動手建 VM，照腳本印出的錯誤訊息，請使用者先跑對應的
+如果 `$HOME/.ssh/<vm_name>_ed25519` 不存在，代表還沒完成「VM 上 `task ssh:add`
+產生金鑰 → 貼回控制台 `task ssh:join` 存檔」那兩步；如果 `custom/generated/iso/`
+底下沒有任何子資料夾，代表還沒跑過 `task build:debian`——都不要自己生一把新的
+金鑰、改用別的身分，或自己動手建 VM，照腳本印出的錯誤訊息，請使用者先跑對應的
 task。
 
 ## Additional Resources

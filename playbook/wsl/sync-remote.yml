@@ -5,13 +5,12 @@
 # playbook/wsl/sync-range.yml 是同一件事的正式環境版本，差異只在三點：
 #   1. 連線走 WireGuard（vm_wg_address，由呼叫端的 task remote:sync 算好
 #      傳進來），不是 QEMU hostfwd 的 127.0.0.1。
-#   2. 金鑰/known_hosts 用 custom/generated/keys/ 底下那份（長期有效、
-#      所有正式/stage VM 共用同一把 charlie 身分），不是靶場那份拋棄式、
-#      每次重開機就換掉的。known_hosts 刻意「持久化查」而不是
-#      UserKnownHostsFile=/dev/null：這台 VM 的 host key 長期不變，跟
-#      task ssh 的假設一致——如果查不到對應的這一行，代表還沒跑過
-#      task ssh:connect 把這台 VM 的 host key 記錄下來，應該直接失敗、
-#      提示使用者先跑那個 task，而不是這裡默默 accept-new 繞過去。
+#   2. 金鑰用 $HOME/.ssh/<vm_name>_ed25519（VM 上 task ssh:add 產生、
+#      控制台 task ssh:join 存的那把，跟 task ssh 同一把），known_hosts
+#      用 ~/.ssh/known_hosts 的 @cert-authority 行（task create-ca 寫的
+#      ——VM 的 host key 都是 build 時用那把 CA 簽過的，任一台自動信任），
+#      不是靶場那種拋棄式 accept-new。StrictHostKeyChecking=yes：CA 不
+#      信任或憑證對不上就直接失敗，不要在非互動的同步流程裡默默 TOFU。
 #   3. 可能同時有多台正式/stage VM（見 CLAUDE.md 的多 VM 測試情境），
 #      呼叫端必須明確帶 vm_name/vm_wg_address，不能像靶場那樣假設只有
 #      一台、固定打 127.0.0.1。
@@ -33,17 +32,16 @@
           - vm_wg_address | length > 0
         fail_msg: "沒有帶 vm_name/vm_wg_address，中止——這支 playbook 不應該被直接呼叫，見 task remote:sync 的說明"
 
-    - name: '確認這台 VM 的 host key 已經記錄在 known_hosts（代表跑過 task ssh:connect）'
-      ansible.builtin.command: "ssh-keygen -F [{{ vm_wg_address }}]:52222 -f {{ playbook_dir }}/../../custom/generated/keys/known-hosts/known_hosts"
-      register: known_hosts_check
-      failed_when: false
-      changed_when: false
+    - name: '確認這台 VM 的 SSH 身分已經存在（VM 上 task ssh:add 產生、控制台 task ssh:join 存的那把，跟 task ssh 同一把）'
+      ansible.builtin.stat:
+        path: "{{ lookup('env', 'HOME') }}/.ssh/{{ vm_name }}_ed25519"
+      register: vm_identity_stat
 
-    - name: '沒記錄到就直接中止，不要在這裡默默 accept-new'
+    - name: '身分不存在就直接中止'
       ansible.builtin.assert:
         that:
-          - known_hosts_check.rc == 0
-        fail_msg: "known_hosts 裡沒有 [{{ vm_wg_address }}]:52222 這一行——這台 VM 可能還沒跑過 task ssh:connect 接通隧道，請先跑 task ssh:connect"
+          - vm_identity_stat.stat.exists
+        fail_msg: "找不到 ~/.ssh/{{ vm_name }}_ed25519——這把金鑰是 VM 上跑 task ssh:add 產生、再貼回控制台 task ssh:join 存的，請先完成那兩步"
 
     - name: '動態加入 remote_vm 這個暫時性的 host'
       ansible.builtin.add_host:
@@ -52,8 +50,11 @@
         ansible_host: "{{ vm_wg_address }}"
         ansible_user: charlie # 跟 debian.yml 的 vm_user 固定值一致
         ansible_port: 52222 # 跟 debian.yml 的 vm_ssh_port 固定值一致
-        ansible_ssh_private_key_file: "{{ playbook_dir }}/../../custom/generated/keys/ssh/charlie_ed25519"
-        ansible_ssh_common_args: "-o UserKnownHostsFile={{ playbook_dir }}/../../custom/generated/keys/known-hosts/known_hosts -o StrictHostKeyChecking=yes"
+        ansible_ssh_private_key_file: "{{ lookup('env', 'HOME') }}/.ssh/{{ vm_name }}_ed25519"
+        # 不指定 UserKnownHostsFile：host key 信任走 ~/.ssh/known_hosts 的
+        # @cert-authority 行（task create-ca 寫的），yes = CA 對不上就直接
+        # 失敗，不默默 TOFU（非互動流程）
+        ansible_ssh_common_args: "-o StrictHostKeyChecking=yes"
 
 - name: '把 bootstrap/、srv/ 的最新內容同步過去'
   hosts: remote_vm_group

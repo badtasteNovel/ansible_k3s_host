@@ -1,16 +1,16 @@
 ---
 # task create-ca 呼叫——建立（若不存在）SSH host certificate CA，
 # 並且讓這台控制端跟原生 Windows 都信任它：把 CA 的公鑰寫成 known_hosts
-# 的 @cert-authority 那一行，分別加進 custom/generated/keys/known-hosts/
-# known_hosts（WSL2 這台控制端，task ssh:connect/task ssh 讀的同一份
-# 檔案）跟原生 Windows 自己的 ~\.ssh\known_hosts（task ssh:join 存 SSH
-# 身分、連 VM 用的同一份檔案，見下面第二個 play）。信任這一行之後，
+# 的 @cert-authority 那一行，分別加進 WSL2 自己的 ~/.ssh/known_hosts
+# （task ssh/task remote:sync 不指定 UserKnownHostsFile、走 ssh 預設檔案，
+# 讀的就是這份）跟原生 Windows 自己的 ~\.ssh\known_hosts（task ssh:join
+# 存 SSH 身分、連 VM 用的同一份檔案，見下面第二個 play）。信任這一行之後，
 # 任何一台用這把 CA 簽過 host certificate 的 VM（debian.yml 的 Stage 2
 # 現場簽，見該檔案對應 task 的說明）都會被兩邊自動信任，不需要再逐台
 # 核對/寫入個別的 host key fingerprint。
 #
 # 這支 playbook 直接放 playbook/ 底下，不歸在 wsl/ 底下的任何一支
-# playbook——它不是「操作 WSL2 本機設定」那一類（跟 connect.yml 不同），
+# playbook——它不是「操作 WSL2 本機設定」那一類（跟 network.yml 不同），
 # 是建立/信任一把跨所有環境（range/stage/production）共用的 CA，性質上
 # 更接近獨立公用工具，不屬於 WireGuard 側分類底下任何一邊。
 #

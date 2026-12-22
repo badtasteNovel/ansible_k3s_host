@@ -145,9 +145,9 @@ task build
 ```text
 1. 登入該主機，瀏覽到該 .vmx，Register VM
 2. 手動 Power On
-3. preseed 無人值守安裝跑完後，查一下 VM 的 LAN IP（唯一用途：等 task ssh:connect 要用)
-4. task ssh:connect 將會詢問 vm 的 lan ip (請確認執行的內網網域與vm 在同一個網段)——接通 WSL2 自己的 wireguard 隧道與 ssh
-5. 原生 Windows 要連的話：先跑 task ssh:join 同步 SSH 金鑰；WireGuard 另外在 VM 上跑 task wireguard:add（選 wg-cluster）取得 client 設定，再回控制台跑 task wireguard:join 貼上（會問要存成哪個 VM 的名字）
+3. preseed 無人值守安裝跑完後，查一下 VM 的 LAN IP——第一次 SSH 直接走 LAN + vm-form 密碼（ssh -p 52222 charlie@<LAN IP>）
+4. 在 VM 上跑 task ssh:add 產生 SSH 金鑰，回控制台 task ssh:join 貼上存檔（會順便同步給原生 Windows）；再回 VM 跑 task ssh:block-password 關掉密碼登入
+5. WireGuard 端點只有原生 Windows 一個：在 VM 上跑 task wireguard:add（選 wg-cluster）取得 client 設定，回控制台跑 task wireguard:join 貼上（會問要存成哪個 VM 的名字）——WSL2 經由 mirrored networking 直接共用 Windows 的隧道，不需要自己接（task ssh:connect 已刪）
 ```
 ```text
 windows 加入ssh 方法如下
@@ -167,7 +167,7 @@ windows 加入ssh 方法如下
 ```text
 開機、Register、Power On 之後，charlie 的 authorized_keys 是空的——先用 Host Client 的 Console
 密碼登入（vm-form 當初設的那組），跑 task ssh:add 現場產生一把金鑰、印出私鑰；把私鑰貼回控制台的
-task ssh:join（Ctrl-D 結束）存起來，就能用 task ssh/ssh:connect 正常 SSH 進去了。
+task ssh:join（Ctrl-D 結束）存起來，就能用 task ssh 正常 SSH 進去了。
 進去以後，到 ~/bootstrap，跑 sudo ./bootstrap-services 將預設的功能進行建置。
 ```
 ---
@@ -178,16 +178,16 @@ task ssh:join（Ctrl-D 結束）存起來，就能用 task ssh/ssh:connect 正�
 ├── playbook/
 │   ├── control-panel/debian/debian.yml   # 主要進入點：產生金鑰/preseed/ISO/.vmx，上傳到 datastore
 │   └── wsl/
-│       ├── add-peer.yml           # 把控制端（WSL2 + 原生 Windows）接進 VM 的 WireGuard 隧道
-│       └── windows-ping.yml       # 測試 WinRM 能不能連上本機 Windows（見 inventory/windows.ini）
+│       ├── network/               # WSL2（mirrored 模式）本機網路/防火牆設定 + Windows SSH 連線 bootstrap
+│       ├── sync-range.yml         # 同步 bootstrap/、srv/ 到本機靶場 VM（task range:sync）
+│       └── sync-remote.yml        # 同步 bootstrap/、srv/ 到正式/stage VM（task remote:sync）
 ├── custom/
 │   ├── iso/                       # 放官方來源 ISO + manifest.json（OS → iso-path/build-path）
 │   ├── generated/                 # build 產物：preseed/、iso/、keys/（gitignored，只留 manifest/.gitkeep）
 │   ├── template/                  # Jinja2 模板——本來放在 roles/*/templates/，後來發現這個專案根本
 │   │   │                          # 沒在用真正的 Ansible role 機制（role 不能有自己的 hosts:，這裡
 │   │   │                          # 全部靠明確路徑引用），搬過來跟其他 custom/ 底下的東西放一起
-│   │   ├── wireguard_control_panel/   # VM 端 wg-cluster.conf.j2（server）
-│   │   └── wireguard_agent/           # 控制端 wg-cluster.conf.j2（peer，含 WSL2 跟原生 Windows 共用）
+│   │   └── wireguard_control_panel/   # VM 端 wg-cluster.conf.j2（server，build 時零 peer——client 設定由 VM 上 add-peer.sh 產生）
 │   ├── preseed_iso/                # Debian 無人值守安裝的完整來源：template/（preseed.cfg.j2、
 │   │   │                           # debian.vmx.j2，純粹是渲染/打包用的工作目錄，不對應 VM 上任何
 │   │   │                           # 路徑）、bootstrap/（裝機時烘焙進去、一次性的）跟 srv/（VM 的

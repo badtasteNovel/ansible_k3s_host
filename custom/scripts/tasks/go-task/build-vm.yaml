@@ -86,15 +86,13 @@ tasks:
           exit 1
         fi
 
-        # 這台 VM 一定會被設成 WireGuard server，這不是選用功能——debian.yml
-        # 會無條件固定產生一組「WSL2 專用」的身分（見 wireguard_keys/
-        # wsl_peer.yml），這裡不需要再問要生成幾個匿名 peer 位置：之後其他
-        # 機器都是 run-time 才加入（WSL2 跑 task ssh:connect、原生 Windows
-        # 跑 task ssh:join + VM 端 task wireguard:add），不是 build 時就要
-        # 決定好的數字。「把目前這台機器認領成 peer」刻意不在這裡問、也不在
-        # 這裡做——這個動作需要填 VM 的 Endpoint（真實 IP），但這個當下 VM
-        # 根本還沒開機，不可能知道 IP。等 VM 建好、開機、查到 IP 之後，
-        # 另外跑 task ssh:connect。
+        # 這台 VM 一定會被設成 WireGuard server，這不是選用功能——但 build
+        # 時不預埋任何 peer（2026-12-22 拆掉唯一的 build-time「WSL2 專用」
+        # 身分：mirrored networking 會把 Windows 的 WireGuard 介面鏡射進
+        # WSL2，WSL2 不需要自己的端點）：唯一的端點是原生 Windows，等 VM
+        # 建好、開機、LAN + 密碼第一次登入之後，在 VM 上跑 task
+        # wireguard:add 產生、回控制台 task wireguard:join 裝進去——run-time
+        # 的事，不是 build 時就要決定好的數字。
 
         # 部署環境（deploy_environment，2026-12-16 把原本獨立的 is_dev
         # 布林值 + hardware_profile 字串兩條線合併成這一個三選一變數，
@@ -193,4 +191,4 @@ tasks:
 
         echo "" >&2
         echo "這份磁碟已經在建置期間裝好 day-0+day-1 全部內容（含 Harbor offline installer，如果這次選了要當 Harbor 伺服器）——VM 開機、SSH 進去之後，跑 sudo ~/bootstrap/bootstrap-services 就會自動偵測、接著裝 caddy-proxy。" >&2
-        echo "VM 開機、查到 IP 之後，請跑：task ssh:connect（接通 WSL2 自己的隧道、寫 known_hosts）；原生 Windows 要連的話再跑 task ssh:join（先在 VM 上 task wireguard:add 拿 client 設定）" >&2
+        echo "VM 開機、查到 LAN IP 之後：先 ssh -p 52222 charlie@<LAN IP>（vm-form 密碼）跑 VM 上的 task ssh:add，回控制台 task ssh:join 貼私鑰；WireGuard 只有原生 Windows 一個端點——VM 上 task wireguard:add 拿 client 設定、回控制台 task wireguard:join 貼進 Windows（WSL2 經 mirrored networking 共用那條隧道，不用自己接）" >&2

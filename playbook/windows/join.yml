@@ -40,7 +40,7 @@
       private: false
 
   vars:
-    vm_user: charlie # 固定值，跟 debian.yml/connect.yml 的 vm_user 常數一致，不是表單問的
+    vm_user: charlie # 固定值，跟 debian.yml 的 vm_user 常數一致，不是表單問的
     vm_ssh_port: 52222
     # 兩個候選環境的金鑰目錄——vm_name 屬於哪邊，看哪邊有這台 VM 的
     # host key（control-panel/debian/debian.yml 產生的，正式/stage 跟

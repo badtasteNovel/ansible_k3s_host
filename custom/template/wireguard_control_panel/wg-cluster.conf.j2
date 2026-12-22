@@ -2,11 +2,7 @@
 PrivateKey = {{ wireguard_private_key }}
 Address = {{ wireguard_vm_address }}/24
 ListenPort = {{ wireguard_listen_port }}
-{% for peer in wireguard_peers | default([]) %}
-
-[Peer]
-# {{ peer.name }}
-PublicKey = {{ peer.public_key }}
-PresharedKey = {{ peer.preshared_key }}
-AllowedIPs = {{ peer.address }}/32
-{% endfor %}
+{# build 時刻意零 [Peer]（2026-12-22 起）：所有 peer 都是 VM 開機後
+   run-time 用 task wireguard:add（/srv/network/cluster/add-peer.sh）
+   產生、直接 append 進 VM 上的這份 conf，build 階段沒有任何一個
+   需要預先知道的 peer。#}

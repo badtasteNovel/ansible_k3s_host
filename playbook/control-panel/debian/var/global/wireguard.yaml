@@ -7,21 +7,24 @@
 # 跟 Docker 預設 bridge 永遠是 172.17.0.1 同一個道理）。網段本身現在是
 # build 表單現場填的（10.0.0.0/8 內的任一 /24，見下面
 # wireguard_cluster_peer_subnet 前的完整說明），production 跟本機靶場
-# （range）要刻意填不同網段——不是因為網段本身會衝突，而是因為 range 是
-# 唯一跟 production 共用同一個控制端（WSL2）工具鏈/known_hosts/
-# wg-cluster.conf 的環境，兩邊用同一個位址時，WSL2 自己的
-# known_hosts/wg-cluster.conf 狀態會在兩者之間互相污染（實機撞過）。
+# （range）要刻意填不同網段——不是因為網段本身會衝突，而是兩邊的隧道
+# 都終結在同一台實體機器（原生 Windows 的 WireGuard client；WSL2 經由
+# mirrored networking 共用它，沒有自己的端點），同一個網段的兩條隧道在
+# 同一個路由表上會互相蓋掉/污染（known_hosts 時代實機撞過同款問題）。
 # basic 是另一套
 # 完全獨立的 WireGuard 網段，給「不屬於任何單一 cluster、但多個 cluster
 # 都要共用」的基礎設施用（目前只有 Harbor——一個 Harbor 要給多個 k3s
 # cluster 當 pull-through cache，如果 Harbor 只能透過 cluster 自己的
 # WireGuard 網段存取，其他 cluster 的節點就連不到，這正是這套獨立網段
-# 存在的理由）。兩套的 peer 加入方式也不一樣：cluster 只在 build 時固定
-# 生成一組「WSL2 專用」的身分（見 wireguard_keys/wsl_peer.yml）——這是
-# 唯一需要在 build 時就決定好的 peer，之後任何其他機器都是 run-time 才在
-# VM 端用 task wireguard:add（/srv/network/cluster/add-peer.sh，持久化寫進
-# conf）產生、再由控制台 task ssh:join 把印出的設定裝進去（原生 Windows
-# 的情況），不需要 build 時預先知道/決定「總共會有幾台機器」；basic 用的
+# 存在的理由）。兩套的 peer 加入方式也不一樣：cluster 在 build 時不預埋
+# 任何 peer（2026-12-22 拆掉原本唯一的 build-time「WSL2 專用」身分
+# wsl_peer.yml——mirrored networking 會把 Windows 的 WireGuard 介面直接
+# 鏡射進 WSL2，WSL2 不需要自己的端點；第一次接觸也不再需要預先有隧道，
+# sshd 對 lan_subnet 開放、LAN + 密碼登入即可），每台機器都是 run-time
+# 才在 VM 端用 task wireguard:add（/srv/network/cluster/add-peer.sh，
+# 持久化寫進 conf）產生、再由控制台 task wireguard:join 把印出的設定裝
+# 進原生 Windows（唯一的 WireGuard 端點），不需要 build 時預先知道/決定
+# 「總共會有幾台機器」；basic 用的
 # 是 /srv/network/basic/ 底下同一家族的 shell script 在 VM 上現場產生/
 # 加入 peer——兩套網段各自獨立，彼此不取代。basic 的加入流程摘要
 # （兩支腳本跑在相反的兩邊、順序固定）：先在 basic host（is_basic_host
@@ -38,8 +41,8 @@
 # playbook/wsl/network/network.yml 的 Windows 防火牆）只能預先涵蓋一整個
 # /8（chrony 的 allow 不屬於這類：它等得到 Stage 2 網段已知時再寫精確值，
 # 見 day0-preseed.cfg.j2/debian.pkr.hcl 的說明）；「必須 /24」
-# 是因為位址推導慣例（VM=.1、WSL2=.2、Windows 預設=.3、VM 端
-# add-peer.sh 的末八位元遞增）都建立在 /24 上。格式/保留網段重疊在表單的
+# 是因為位址推導慣例（VM=.1、VM 端 add-peer.sh 給 run-time peer 的
+# 末八位元遞增從 .2 起）都建立在 /24 上。格式/保留網段重疊在表單的
 # Validate 跟 debian.yml 的 assert 各擋一次。
 #
 # 這個值刻意「沒有」預設值（原本有一個 10.105/10.106 的 fallback，
@@ -66,7 +69,6 @@
 # --extra-vars 蓋進去的值，這份檔案裡的字面值只是備援/紀錄。）
 wireguard_cluster_peer_subnet: "{{ wireguard_cluster_cidr }}" # charlie 的 authorized_keys 用這個限制 from=，只接受從任一合法 WireGuard peer 連進來；wireguard_cluster_cidr 一定來自表單的 --extra-vars，沒有 fallback（見上面的說明），day0.yml 沒有這個值、也不會評估到這個運算式
 wireguard_cluster_vm_address: "{{ (wireguard_cluster_peer_subnet.split('/')[0]).rsplit('.', 1)[0] ~ '.1' }}" # 網段的 .1 固定是 VM 自己——這是這個專案的慣例（跟 Docker 預設 bridge 永遠是 172.17.0.1 同一個道理）
-wireguard_cluster_wsl_address: "{{ (wireguard_cluster_peer_subnet.split('/')[0]).rsplit('.', 1)[0] ~ '.2' }}" # .2 固定配給 WSL2 的 bootstrap peer（見 wireguard_keys/wsl_peer.yml）——跟 .1 一樣從選定的網段推導，不再是 deploy_environment 分流的寫死值
 wireguard_cluster_listen_port: 51820
 wireguard_basic_vm_address: "10.104.0.1"
 wireguard_basic_peer_subnet: "10.104.0.0/24"

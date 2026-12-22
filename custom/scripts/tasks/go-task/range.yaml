@@ -209,9 +209,17 @@ tasks:
     cmds:
       - |
         set -euo pipefail
-        identity="custom/range/generated/keys/ssh/charlie_ed25519"
+        if [ ! -f custom/range/temporary/range-vm-name ]; then
+          echo "錯誤：找不到 custom/range/temporary/range-vm-name，請先跑 task range:build（會把這次用的 vm_name 記下來）" >&2
+          exit 1
+        fi
+        vm_name=$(cat custom/range/temporary/range-vm-name)
+        # 跟 task ssh:range 同一把金鑰——VM 上 task ssh:add 產生、控制台
+        # task ssh:join 存進 $HOME/.ssh/ 的（build 時不再產生任何 charlie
+        # 金鑰，見 ssh.yaml 開頭說明）。
+        identity="$HOME/.ssh/${vm_name}_ed25519"
         if [ ! -f "$identity" ]; then
-          echo "錯誤：找不到 $identity，請先跑 task range:build（會順便產生這把金鑰）" >&2
+          echo "錯誤：找不到 $identity——這把金鑰是 VM 上跑 task ssh:add 產生、再貼回控制台 task ssh:join 存的，請先完成那兩步（見 task ssh:range 的錯誤訊息）" >&2
           exit 1
         fi
 
@@ -219,7 +227,8 @@ tasks:
         # 不是像以前 Hyper-V External Switch 那樣配一個會變動的 LAN DHCP
         # IP，不需要再現場問。
         ansible-playbook playbook/wsl/sync-range.yml \
-          --extra-vars "vm_ip=127.0.0.1"
+          --extra-vars "vm_ip=127.0.0.1" \
+          --extra-vars "vm_name=${vm_name}"
 
   # 原生 Windows 要接靶場 VM 的話，走跟正式環境同一套 task ssh:join（挑
   # 靶場那把金鑰就會自動掃 custom/range/generated/ 的 VM 清單）——peer 在

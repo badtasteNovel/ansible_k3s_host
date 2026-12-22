@@ -14,8 +14,8 @@ tasks:
         set -euo pipefail
 
         # 可能同時有好幾台正式/stage VM 在測（見 CLAUDE.md），跟
-        # task ssh:connect/task ssh 同一套「掃目錄+gum choose+從每 VM 網段檔
-        # 算位址」邏輯，抽成 select-vm.sh 共用一份。
+        # task ssh 同一套「掃目錄+gum choose+從每 VM 網段檔算位址」邏輯，
+        # 抽成 select-vm.sh 共用一份。
         source custom/scripts/tasks/select-vm.sh
         select_vm_wg_address \
           "custom/generated/iso" \
@@ -23,9 +23,6 @@ tasks:
           "要同步到哪一台 VM？" \
           "task build:debian"
 
-        # known_hosts 有沒有這台 VM 的紀錄，交給 sync-remote.yml 自己檢查
-        # 並擋下（跟 task ssh 的檢查同一個理由：沒有的話代表還沒跑過
-        # task ssh:connect，不該在這裡默默 accept-new 繞過去）。
         ansible-playbook playbook/wsl/sync-remote.yml \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "vm_wg_address=${vm_wg_address}"

@@ -21,11 +21,8 @@ version: '3'
 # custom/generated/keys/——stage/production 共用這份，拋棄式測試環境不跟
 # 其他環境共用私鑰）。
 #
-# 另外兩個子 task 管「讓機器連得上 VM」這件事本身（2026-12-21 取代整個
+# 另外一個子 task 管「讓機器連得上 VM」這件事本身（2026-12-21 取代整個
 # task add-peer/range:add-peer 機制，playbook/windows/add-peer.yml 已刪）：
-# - connect：接通 WSL2 自己到某台正式/stage VM 的隧道（跑 playbook/wsl/
-#   connect.yml，寫持久化 known_hosts）——task ssh:default、task remote:sync
-#   的前提；靶場不需要（sshd 本來就開放 lan_subnet）。
 # - join：把 VM 上 task ssh:add 印出的私鑰存成本機身分，同步到原生
 #   Windows——只負責 SSH 身分（私鑰 + known_hosts），都是透過 SSH 連線
 #   直接把檔案 copy 進 Windows（inventory/windows.ini 的
@@ -38,6 +35,21 @@ version: '3'
 #   custom/scripts/tasks/go-task/wireguard.yaml），兩者各自的輸入（一把
 #   SSH 私鑰 vs. VM 上 task wireguard:add 印出、貼上的設定）完全是兩回
 #   事，沒有理由綁在同一個 task/同一支 playbook 裡。
+#
+# WireGuard 端點只有原生 Windows 一個（2026-12-22 拆掉整組 WSL2 專屬
+# 端點：task ssh:connect、playbook/wsl/connect.yml、wireguard_keys/
+# wsl_peer.yml 都刪了）——WSL2 mirrored networking 模式會把 Windows 上
+# 的 WireGuard 介面直接鏡射進 WSL2 的網路堆疊（這正是 mirrored 模式被
+# 微軟做出來的理由：解決「VPN 讓 WSL2 斷網」），所以 Windows 的隧道一
+# 接上，WSL2 不用自己撥就能直接走同一條；實際觀察也印證（只有 Windows
+# 有 handshake 時 WSL2 照樣連得進 VM）。舊設計「WSL2 必須有自己的
+# build-time 身分做第一次接觸」的前提（sshd 只聽 WireGuard 位址）也
+# 已經不成立——2026-12-22 起三個環境的 sshd 都開放 lan_subnet，第一次
+# 接觸直接 LAN IP + vm-form 密碼登入即可（見 debian.yml 收尾印出的
+# 步驟）。host key 信任交給 task create-ca 寫進 ~/.ssh/known_hosts 的
+# @cert-authority 行（CA 簽發、任一 VM 自動信任），不再依賴
+# connect.yml 當年逐台寫進 custom/generated/keys/known-hosts/ 的
+# per-VM 行。
 
 tasks:
   default:
@@ -46,18 +58,9 @@ tasks:
     cmds:
       - |
         set -euo pipefail
-        known_hosts="custom/generated/keys/known-hosts/known_hosts"
-        if [ ! -f "$known_hosts" ]; then
-          echo "錯誤：找不到 $known_hosts——是 task ssh:connect 接通隧道時寫的，請先跑這個" >&2
-          exit 1
-        fi
-
-        # 同時測多台正式/stage VM 時，known_hosts 是共用一份、裡面會疊好
-        # 幾台的 host key——不能再像以前只有一台時那樣直接抓第一行當成
-        # 「唯一一台」。改成跟 task ssh:connect 同一套做法（抽成 select-vm.sh
-        # 共用）：列出所有建過的 VM 讓使用者自己選，再用選到的那台自己的
-        # 網段檔算出它的 WireGuard 位址，不用去猜 known_hosts 裡哪一行
-        # 屬於哪台。
+        # 同時測多台正式/stage VM 時不能用猜的——列出所有建過的 VM 讓
+        # 使用者自己選，再用選到的那台自己的網段檔算出它的 WireGuard
+        # 位址（抽成 select-vm.sh 共用）。
         source custom/scripts/tasks/select-vm.sh
         select_vm_wg_address \
           "custom/generated/iso" \
@@ -74,64 +77,18 @@ tasks:
           exit 1
         fi
 
-        if ! grep -q "^\[${vm_wg_address}\]:52222 " "$known_hosts"; then
-          echo "錯誤：$known_hosts 裡沒有 [${vm_wg_address}]:52222 這一行，這台 VM 可能還沒跑過 task ssh:connect 接通隧道——請先跑 task ssh:connect" >&2
-          exit 1
-        fi
-
+        # host key 信任走 task create-ca 寫進 ~/.ssh/known_hosts 的
+        # @cert-authority 行（VM 的 host key 都是 build 時用那把 CA 簽過
+        # 的），不指定 UserKnownHostsFile、用 ssh 預設檔案即可；沒跑過
+        # create-ca 的話會跳一般的 TOFU 提示，這裡本來就是互動終端機，
+        # 讓操作者自己決定。隧道本身：Windows 的 WireGuard client 接上
+        # 之後（task wireguard:join 裝的那條），mirrored networking 會把
+        # 介面鏡射進 WSL2，這裡直接就能連——WSL2 不再有自己的 WireGuard
+        # 端點（2026-12-22，task ssh:connect/playbook/wsl/connect.yml 已刪）。
         exec ssh \
-          -o StrictHostKeyChecking=accept-new \
-          -o UserKnownHostsFile="$known_hosts" \
           -p 52222 \
           -i "$identity" \
           charlie@"$vm_wg_address"
-
-  connect:
-    desc: "接通 WSL2 自己到某台正式/stage VM 的 WireGuard 隧道（寫持久化 known_hosts——task ssh、task remote:sync 的前提；靶場 VM 不需要這一步）"
-    silent: true
-    cmds:
-      - |
-        set -euo pipefail
-        # 先在這裡（乾淨的互動 TTY）預熱一次 sudo，而不是讓 Ansible 的
-        # --ask-become-pass 第一次呼叫 become 時才處理：sudo 時間戳過期後
-        # 第一次呼叫常會印一次性的 lecture 提示文字（"We trust you have
-        # received..."），這段文字夾在正常的密碼提示前面時，Ansible 解析
-        # become 密碼提示的邏輯偶爾會卡住、不是報錯而是整個不動——實測遇過
-        # 卡在 playbook/wsl/connect.yml 裡第一個 become: true 的 task
-        # （確保 /etc/wireguard/ 存在那個），手動跑一次 sudo 之後重跑就
-        # 正常，這裡把那個手動步驟直接內建進來，不用每次卡住都靠使用者自己
-        # 發現、自己補。
-        sudo -v
-
-        # VM 的 IP 是 DHCP/表單配的，build 跑的當下 VM 根本還沒開機，不可能
-        # 知道 IP；只有在 VM 已經建好、Register、Power On、你自己查到它的 IP
-        # 之後，才有辦法回答這個問題，所以這裡現場問。
-        vm_ip=$(gum input --header '請輸入virtual machine ip')
-        if [ -z "$vm_ip" ]; then
-          echo "錯誤：VM 的 IP 不能是空的" >&2
-          exit 1
-        fi
-
-        # vm_name 不是存在哪個設定檔裡的靜態值（build:debian 是用表單現場
-        # 問的，不會留下來），掃 custom/generated/iso/ 底下有哪些已經
-        # build 過的 VM 讓使用者自己選——VM 可能不只一台，不能用猜的或寫死。
-        # 「掃目錄+gum choose+從每 VM 網段檔算位址」抽成 select-vm.sh 共用。
-        source custom/scripts/tasks/select-vm.sh
-        select_vm_wg_address \
-          "custom/generated/iso" \
-          "custom/generated/keys" \
-          "要接通哪一台 VM 的隧道？" \
-          "task build:debian"
-
-        # --ask-become-pass：connect.yml 要寫本機的 /etc/wireguard/、跑
-        # wg-quick up，都要 become: true；如果這台機器的 sudo 不是
-        # NOPASSWD，沒有這個旗標 Ansible 會直接丟 "sudo: a password is
-        # required" 失敗——這裡就是在本機跑、本來就能互動，問一次密碼很
-        # 合理，不需要額外存起來。
-        ansible-playbook playbook/wsl/connect.yml \
-          --ask-become-pass \
-          --extra-vars "vm_endpoint_ip=${vm_ip}" \
-          --extra-vars "vm_name=${vm_name}"
 
   join:
     desc: "把 VM 上 task ssh:add 印出的 SSH 私鑰存成本機身分、同步到原生 Windows——VM 名字跟私鑰都由 playbook 自己互動問（WireGuard peer 另外跑 task wireguard:join）"

@@ -14,9 +14,17 @@ set -euo pipefail
 # 指令的話會嘗試開一個真正的互動 session，只有人類自己在終端機裡用
 # `! ` 前綴跑這支腳本時才有意義，agent 自己呼叫時不要省略指令。
 
-identity="custom/range/generated/keys/ssh/charlie_ed25519"
+# 跟 task ssh:range 同一把金鑰——VM 上 task ssh:add 產生、控制台
+# task ssh:join 存進 $HOME/.ssh/ 的（build 時不再產生任何 charlie 金鑰，
+# 見 ssh.yaml 開頭說明）。vm_name 從 range:build 記下的檔案讀。
+if [ ! -f custom/range/temporary/range-vm-name ]; then
+  echo "錯誤：找不到 custom/range/temporary/range-vm-name，請先跑 task range:build（會把這次用的 vm_name 記下來）" >&2
+  exit 1
+fi
+vm_name=$(cat custom/range/temporary/range-vm-name)
+identity="$HOME/.ssh/${vm_name}_ed25519"
 if [ ! -f "$identity" ]; then
-  echo "錯誤：找不到 $identity，請先跑 task range:build（會順便產生這把金鑰）" >&2
+  echo "錯誤：找不到 $identity——這把金鑰是 VM 上跑 task ssh:add 產生、再貼回控制台 task ssh:join 存的，請先完成那兩步（第一次登入走密碼：ssh -p 52222 -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=accept-new charlie@127.0.0.1）" >&2
   exit 1
 fi
 

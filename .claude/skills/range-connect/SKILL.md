@@ -22,8 +22,8 @@ IP不同，不需要再向使用者詢問或猜測 IP）。
 連線參數（跟 `task ssh:range` 完全一致，不是另一套）：
 - 位址：`127.0.0.1`，埠 `52222`
 - 身分：`charlie`
-- 金鑰：`custom/range/generated/keys/ssh/charlie_ed25519`（靶場專用，跟正式
-  環境的 `custom/generated/keys/ssh/charlie_ed25519` 是不同一把，不要混用）
+- 金鑰：`$HOME/.ssh/<vm_name>_ed25519`（vm_name 從 `custom/range/temporary/range-vm-name`
+  讀——VM 上 `task ssh:add` 產生、控制台 `task ssh:join` 存的，build 時不產生任何金鑰）
 - 不留 `known_hosts`：拋棄式環境，每次 `task range:deploy` 都是一台全新的
   VM、host key 會換，每次都 `accept-new`、不持久化
 
@@ -55,9 +55,9 @@ IP不同，不需要再向使用者詢問或猜測 IP）。
 
 ## 找不到金鑰時
 
-如果 `custom/range/generated/keys/ssh/charlie_ed25519` 不存在，代表還沒跑過
-`task range:build`（會順便產生這把金鑰）——不要自己生一把新的或改用別的
-身分，照腳本印出的錯誤訊息，請使用者先跑那個 task。
+如果 `$HOME/.ssh/<vm_name>_ed25519` 不存在，代表還沒完成「第一次密碼登入 →
+VM 上 `task ssh:add` 產生金鑰 → 貼回控制台 `task ssh:join` 存檔」那幾步——
+不要自己生一把新的或改用別的身分，照腳本印出的錯誤訊息，請使用者先完成那幾步。
 
 ## Additional Resources
 

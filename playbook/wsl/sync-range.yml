@@ -39,12 +39,14 @@
   connection: local
   gather_facts: false
   tasks:
-    - name: '確認帶了 vm_ip（task range:sync 會用 --extra-vars 傳，這裡沒有就直接中止）'
+    - name: '確認帶了 vm_ip、vm_name（task range:sync 會用 --extra-vars 傳，這裡沒有就直接中止）'
       ansible.builtin.assert:
         that:
           - vm_ip is defined
           - vm_ip | length > 0
-        fail_msg: "沒有帶 vm_ip，中止——這支 playbook 不應該被直接呼叫，見 task range:sync 的說明"
+          - vm_name is defined
+          - vm_name | length > 0
+        fail_msg: "沒有帶 vm_ip/vm_name，中止——這支 playbook 不應該被直接呼叫，見 task range:sync 的說明"
 
     - name: '動態加入 range_vm 這個暫時性的 host'
       ansible.builtin.add_host:
@@ -53,7 +55,9 @@
         ansible_host: "{{ vm_ip }}"
         ansible_user: charlie # 跟 debian.yml 的 vm_user 固定值一致
         ansible_port: 52222 # 跟 debian.yml 的 vm_ssh_port 固定值一致
-        ansible_ssh_private_key_file: "{{ playbook_dir }}/../../custom/range/generated/keys/ssh/charlie_ed25519"
+        # 跟 task ssh:range 同一把金鑰——VM 上 task ssh:add 產生、控制台
+        # task ssh:join 存進 $HOME/.ssh/ 的（build 時不再產生任何 charlie 金鑰）
+        ansible_ssh_private_key_file: "{{ lookup('env', 'HOME') }}/.ssh/{{ vm_name }}_ed25519"
         # 不持久化 known_hosts：拋棄式測試環境，每次 task range:deploy
         # 都會換一把新的 host key——跟 task ssh:range 同一個理由。
         ansible_ssh_common_args: '-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=accept-new'

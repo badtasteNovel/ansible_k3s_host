@@ -3,10 +3,12 @@ set -euo pipefail
 
 # 給 agent（不是互動式人類終端機）用的正式/stage VM 連線腳本——跟
 # custom/scripts/tasks/go-task/ssh.yaml 的 ssh:default 用的是同一組連線
-# 參數（charlie 身分、custom/generated/keys/ssh/charlie_ed25519、port
-# 52222、持久化 known_hosts）。跟 range-connect 的 connect.sh 不一樣的
-# 地方：task ssh:default 本來是用 gum choose 讓人類現場選要連哪一台
-# VM——agent 沒有互動 TTY，不能照搬，改成：
+# 參數（charlie 身分、$HOME/.ssh/<vm_name>_ed25519——VM 上 task ssh:add
+# 產生、控制台 task ssh:join 存的那把、port 52222、host key 信任走
+# ~/.ssh/known_hosts 的 @cert-authority 行，task create-ca 寫的）。跟
+# range-connect 的 connect.sh 不一樣的地方：task ssh:default 本來是用
+# gum choose 讓人類現場選要連哪一台 VM——agent 沒有互動 TTY，不能照搬，
+# 改成：
 #   - 可能同時有好幾台正式/stage VM 在測（見 CLAUDE.md），只有一台時
 #     自動選定；有兩台以上又沒指定 --vm 時，直接列出清單中止，不猜。
 #   - 用 --vm <vm_name> 明確指定要連哪一台。
@@ -29,13 +31,6 @@ fi
 
 iso_dir="custom/generated/iso"
 keys_dir="custom/generated/keys"
-known_hosts="${keys_dir}/known-hosts/known_hosts"
-identity="${keys_dir}/ssh/charlie_ed25519"
-
-if [ ! -f "$known_hosts" ] || [ ! -f "$identity" ]; then
-  echo "錯誤：找不到 $known_hosts 或 $identity——金鑰是 task build:debian 產生的，known_hosts 是 task ssh:connect 接通隧道時寫的，請先跑過這兩個" >&2
-  exit 1
-fi
 
 vm_names=$(find "$iso_dir" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; 2>/dev/null || true)
 if [ -z "$vm_names" ]; then
@@ -68,13 +63,18 @@ fi
 cluster_prefix=$(cut -d/ -f1 "$cluster_subnet_file" | cut -d. -f1-3)
 vm_wg_address="${cluster_prefix}.1"
 
-if ! grep -q "^\[${vm_wg_address}\]:52222 " "$known_hosts"; then
-  echo "錯誤：$known_hosts 裡沒有 [${vm_wg_address}]:52222 這一行，這台 VM（${vm_name}）可能還沒跑過 task ssh:connect 接通隧道——請先跑 task ssh:connect" >&2
+identity="$HOME/.ssh/${vm_name}_ed25519"
+if [ ! -f "$identity" ]; then
+  echo "錯誤：找不到 $identity——這把金鑰是 VM 上跑 task ssh:add 產生、再貼回控制台 task ssh:join 存的，請先完成那兩步" >&2
   exit 1
 fi
 
+# host key 信任走 ~/.ssh/known_hosts 的 @cert-authority 行（task
+# create-ca 寫的）；StrictHostKeyChecking=yes + BatchMode：CA 對不上就
+# 直接失敗，agent 的非互動呼叫不該默默 TOFU。隧道本身：Windows 的
+# WireGuard client 接上後 mirrored networking 會把介面鏡射進 WSL2，
+# 這裡直接連 WireGuard 位址即可（WSL2 沒有自己的 WireGuard 端點）。
 exec ssh \
-  -o UserKnownHostsFile="$known_hosts" \
   -o StrictHostKeyChecking=yes \
   -o ConnectTimeout=10 \
   -o BatchMode=yes \

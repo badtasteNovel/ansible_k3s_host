@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# source 用，不是拿來執行的獨立腳本——把 task ssh:connect、task ssh:join、
-# task ssh、task remote:sync 這些地方原本各自重複一份、逐字相同的
+# source 用，不是拿來執行的獨立腳本——把 task ssh:join、task ssh、
+# task remote:sync 這些地方原本各自重複一份、逐字相同的
 # 邏輯（掃某個 custom/.../generated/iso/ 底下已經 build 過的 VM、
 # gum choose 選一台、從該 VM 自己的 <vm_name>_wireguard_cluster_subnet
 # 檔案算出它在 wg-cluster 網段裡的位址——固定是網段的 .1）抽成這一支，

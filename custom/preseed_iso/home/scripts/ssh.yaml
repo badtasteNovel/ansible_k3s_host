@@ -41,18 +41,41 @@ tasks:
     silent: true
     deps: [':require-sudo']
     env:
-      # 真機撞到的真實症狀：私鑰是多行字串，ansible-playbook 預設的
-      # default stdout callback 在這個情境下會整包用 JSON dump 印結果，
-      # 字串裡原本的換行字元被印成字面上的 "\n"，操作者沒辦法直接複製
-      # 貼上。改用內建的 yaml callback——它一律用乾淨的 YAML block 格式
-      # 印多行字串，不會有這個問題，不需要額外裝任何套件。
-      ANSIBLE_STDOUT_CALLBACK: "yaml"
+      # 真機撞到的真實 bug，第三輪才定案：這台 VM 的 ansible-core
+      # （2.19.11）執行任何 module 時子行程一律沒有 controlling tty，
+      # /dev/tty 對任何 module 都是 ENXIO——第二輪改寫成直接寫 /dev/tty
+      # 的版本在這個 ansible-core 版本上完全行不通（已經繞過 task 直接跑
+      # ansible-playbook 驗證過，問題在 Ansible 本身，不是 task 這層，
+      # 所以這裡也不需要 interactive: true）。ssh-add.yml 已經改回用
+      # debug: 印——但內建的 default stdout callback 預設把多行字串當
+      # JSON dump、換行字元印成字面上的 "\n"（第一輪撞到的問題）。
+      # ANSIBLE_CALLBACK_RESULT_FORMAT=yaml 是 ansible-core 官方文件
+      # 建議用來取代已棄用的 ANSIBLE_STDOUT_CALLBACK=yaml（那個其實是
+      # community.general 這個外部 collection 的外掛，不是內建的）寫法，
+      # 一樣能印出真正的多行文字、不吃外部 collection。唯一剩下的代價是
+      # 整段文字每一行會有同一個固定縮排（YAML block scalar 格式本身的
+      # 要求）——這段已經在 task ssh:join 收到貼上內容那端做 dedent 處理
+      # 掉了，這裡不用再處理。
+      ANSIBLE_CALLBACK_RESULT_FORMAT: "yaml"
     cmds:
       - ansible-playbook /srv/ansible/playbook/host/ssh-add.yml
 
   block-password:
     desc: "🔒 關掉 SSH 密碼登入（只留金鑰）——task ssh:add 建好金鑰之後一定要接著跑這個，不然密碼登入會一直留著"
     silent: true
+    interactive: true
     deps: [':require-sudo']
     cmds:
-      - ansible-playbook /srv/ansible/playbook/host/ssh-block-password.yml
+      # 真機撞到的真實 bug：這支 playbook 內部真的有 become: true（改
+      # /etc/ssh/sshd_config、reload ssh.service），跟 ssh-add.yml 從頭到
+      # 尾不需要 become 不一樣。ansible-playbook 預設不會主動問 become
+      # 密碼、只假設 sudo 的憑證快取還有效——上面 require-sudo 那次
+      # `sudo -v` 快取的是它自己那個 tty，sudo 預設 tty_tickets 讓每個
+      # tty 的憑證快取互相獨立，這裡不保證命中同一份快取，一旦沒命中，
+      # ansible 這邊沒有密碼可以餵給 sudo -S，馬上報
+      # "Premature end of stream waiting for become success"。跟
+      # playbook/wsl/network/network.yml 呼叫 ansible-playbook 同一個
+      # 修法：帶 --ask-become-pass，讓 Ansible 自己現場問一次、讀真正的
+      # 終端機輸入（這個 task 也要標成 interactive: true，不然這個提示
+      # 一樣讀不到輸入）。
+      - ansible-playbook /srv/ansible/playbook/host/ssh-block-password.yml --ask-become-pass

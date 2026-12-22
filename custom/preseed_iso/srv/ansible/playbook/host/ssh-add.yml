@@ -85,7 +85,7 @@
           register: ssh_add_new_privkey
           no_log: true
 
-        - name: 印出私鑰——只會印這一次，這台 VM 上不會留存任何副本
+        - name: 印出私鑰——只會印這一次，這台 VM 上不會留存任何副本（真機撞到的真實 bug，兩輪修法才定案：原本試過直接寫 /dev/tty（跳過 debug/callback 整層格式化），但這台 VM 的 ansible-core（2.19.11，比控制端裝的 2.16.3 新很多）執行任何 module 時，子行程一律被丟進沒有 controlling tty 的獨立 session——/dev/tty 在這個版本上對任何 module 都是 ENXIO，根本打不開，不管呼叫端有沒有透過 task/go-task 包一層，繞過 task 直接跑 ansible-playbook 一樣會炸，問題在 Ansible 本身，不是 task 那層。只能改回用 debug 印——debug 是純 action plugin，在控制端自己的行程裡跑，不會被丟進那個沒有 tty 的獨立 session，是唯一真的能在這個 ansible-core 版本上用的管道。debug 印多行字串剩下唯一的代價：YAML result format 一定會替整段文字的每一行加上同一個固定縮排（YAML block scalar 格式本身的要求，不是哪個 callback 寫錯）——這次不跟這件事硬碰硬，改在 task ssh:join 收到貼上內容那一端自動偵測、統一砍掉那個固定縮排（見該 playbook 對應 task 的說明），不管這裡印出來帶多少縮排都處理得掉）
           ansible.builtin.debug:
             msg: |-
               已經把新產生的公鑰（comment：{{ new_key_comment }}）加進 {{ ssh_dir }}/authorized_keys。

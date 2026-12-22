@@ -273,22 +273,36 @@
                 enabled: false
               prometheus:
                 enabled: false
-                # 2026-12-21 real bug（真機跑 day1/apply.sh 撞到，bootstrap
-                # 這一步也噴跟 day1.yaml.gotmpl 那段「kubelet 等
-                # control-plane ServiceMonitor 預設帶 authorization」同一個
-                # fail()——這個開關跟 prometheus.enabled 彼此獨立：即使
-                # prometheus 元件本身關掉，kubelet.enabled 預設仍是
-                # true，它的 ServiceMonitor 範本照樣 render，照樣去檢查
-                # prometheus.serviceAccount.createTokenSecret.enabled，預設
-                # false 就會被 chart 自己擋下來。bootstrap_values 原本只關了
-                # 五個重元件，沒跟著補這個開關，所以 CRD 落地這一步直接炸
-                # 在 render 階段。修法跟 day1.yaml.gotmpl 一樣——明確打開；
-                # serviceAccount.create 只是多生一個沒人用的 SA，不影響
-                # 「bootstrap 不建重元件」的原意。
-                serviceAccount:
-                  create: true
-                  createTokenSecret:
-                    enabled: true
+              # 2026-12-22 real bug 第三修（前兩修都沒修對，詳見下面）：
+              # chart 96.2.2 的 _helpers.tpl `prometheus.tokenSecretName`
+              # 有一個三條件 AND 的 fail() 守門——prometheus.enabled、
+              # prometheus.serviceAccount.create、…createTokenSecret 三者
+              # 同時為 true 才放行，只要任一 control-plane exporter
+              # （kubelet/kubeApiServer/…）還掛著預設的 serviceMonitor
+              # authorization 就會走到它。bootstrap 刻意 prometheus.
+              # enabled: false，所以 12-21 那版「補開 serviceAccount.create
+              # ＋createTokenSecret」永遠過不了第一個條件（而且那兩個值
+              # chart 預設本來就是 true，createTokenSecret 還是純 boolean
+              # 不是 {enabled:} table——coalesce warning 的來源）。chart
+              # 自己的 helper 註解寫明正解：「overriding or clearing the
+              # authorization keeps working with prometheus disabled」——
+              # bootstrap 只要 CRD，直接把預設開啟的七個 control-plane
+              # exporter 全關，fail() 根本不會被走到；它們的真正形態一樣
+              # 由 helmfile 真值決定（kubeDns 預設就是 false，不用列）。
+              kubelet:
+                enabled: false
+              kubeApiServer:
+                enabled: false
+              kubeControllerManager:
+                enabled: false
+              kubeScheduler:
+                enabled: false
+              kubeEtcd:
+                enabled: false
+              kubeProxy:
+                enabled: false
+              coreDns:
+                enabled: false
       delegate_to: ansible_runner_host
       become: true
 

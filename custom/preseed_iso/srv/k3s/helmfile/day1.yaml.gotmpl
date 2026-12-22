@@ -336,21 +336,14 @@ releases:
     values:
       - grafana:
           enabled: false
-        # real bug（2026-12-18 真機跑 day1/apply.sh 撞到，Helm 連 render
-        # 都過不去）：96.2.2 這個版本，kubelet 等 control-plane
-        # ServiceMonitor 預設帶 authorization，指向一個由
-        # prometheus.serviceAccount.createTokenSecret.enabled 控制要不要
-        # render 的 token Secret——但這個開關本身預設是 false，跟
-        # ServiceMonitor 預設要驗證互相矛盾，chart 自己在 templates/
-        # exporters/kubelet/servicemonitor.yaml 用一個 fail() 擋下來，不
-        # 讓這種半殘設定裝出去。88.5.3→96.2.2 升版當時（見上面版本號旁
-        # 的說明）就已經標記「可能有 values 結構破壞性變動」的風險，這
-        # 是那個風險第一次真的發作。明確打開這個開關即可。
-        prometheus:
-          serviceAccount:
-            create: true
-            createTokenSecret:
-              enabled: true
+        # 2026-12-22 拿掉 12-18 加的 prometheus.serviceAccount block：當時
+        # 真機炸的其實是 day1.yml 的 CRD bootstrap 那步（它把 prometheus.
+        # enabled 關掉才會踩到 chart 的 fail() 守門），修正寫錯了檔案——
+        # 這條 helmfile 路 prometheus.enabled／serviceAccount.create／
+        # createTokenSecret 三者的 chart 預設全是 true，守門永遠放行，那段
+        # block 從頭到尾是 no-op；且 createTokenSecret 在 chart 裡是純
+        # boolean，當時寫成 enabled 子鍵的 table 形狀，每次 install 都噴
+        # coalesce warning。真正的修法見 day1.yml bootstrap_values 的說明。
         prometheusOperator:
           # admission webhook 的 TLS 憑證，chart 預設是用一組
           # pre/post-install hook Job（kube-webhook-certgen）產生並 patch

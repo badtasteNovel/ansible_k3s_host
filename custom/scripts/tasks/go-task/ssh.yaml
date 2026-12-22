@@ -157,7 +157,7 @@ tasks:
         # custom/range/generated/keys/。
         identity="$HOME/.ssh/${vm_name}_ed25519"
         if [ ! -f "$identity" ]; then
-          echo "錯誤：找不到 $identity——這把金鑰是 VM 上跑 task ssh:add 產生、再貼回控制台 task ssh:join 存的，請先用 VNC（127.0.0.1:5900）登入完成那兩步" >&2
+          echo "錯誤：找不到 $identity——這把金鑰是 VM 上跑 task ssh:add 產生、再貼回控制台 task ssh:join 存的，請先直接 SSH + 密碼登入（ssh -p 52222 -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=accept-new charlie@127.0.0.1，密碼是這台 VM 當初 vm-form 設定的那組）完成那兩步" >&2
           exit 1
         fi
         # VM 現在固定透過 QEMU hostfwd 轉發 SSH（見 task range:deploy），

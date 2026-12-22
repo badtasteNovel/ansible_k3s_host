@@ -141,9 +141,14 @@ tasks:
         # 第一次登入直接 SSH + 密碼（day0-preseed.cfg.j2 的
         # PasswordAuthentication yes），不靠任何 hypervisor 層的
         # console（VNC/序列埠都考慮過、都否決了，見該檔案 account setup
-        # 那段的完整理由）。
+        # 那段的完整理由）。-o UserKnownHostsFile=/dev/null -o
+        # StrictHostKeyChecking=accept-new——跟 playbook/wsl/sync-range.yml
+        # 同一個理由：靶場 VM 每次重 build 都換一把新 host key，位址永遠
+        # 是同一個 127.0.0.1:52222，用操作者平常那份 ~/.ssh/known_hosts
+        # 會在第二次之後直接被「REMOTE HOST IDENTIFICATION HAS CHANGED」
+        # 擋下來，靶場是拋棄式環境，不值得持久化記錄這把會一直換的 host key。
         echo "" >&2
-        echo "ssh -p 52222 charlie@127.0.0.1（密碼是這台 VM 當初 vm-form 設定的那組），登入後跑 task ssh:add 再跑 task ssh:block-password。" >&2
+        echo "ssh -p 52222 -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=accept-new charlie@127.0.0.1（密碼是這台 VM 當初 vm-form 設定的那組），登入後跑 task ssh:add 再跑 task ssh:block-password。" >&2
 
   snapshot:
     desc: "把本機靶場 VM 目前的磁碟狀態（系統碟＋所有額外磁碟）存成一組可重複使用的快照（存到 custom/range/generated/snapshots/<你取的名字>/），之後 task range:up 可以選這個快照繼續，不用每次都重跑 20 分鐘的 bootstrap-services——跟正式環境在 ESXi 上對已經裝好 day-1 服務的 VM 打 snapshot 是同一個精神。VM 要先用 task range:stop 關機再跑這個，確保磁碟內容是一致的狀態，實際流程見 playbook/range/snapshot.yml"

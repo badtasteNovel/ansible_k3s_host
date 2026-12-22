@@ -3,7 +3,15 @@
 # 上——人類瀏覽器還是打 harbor_hostname，但 k3s 側（node-local-dns 的
 # customDomains）只認這個不會變的別名，見該檔案開頭「DNS 不能是服務的
 # 唯一識別值」那段完整說明。2026-12-11 新增。
-{{ harbor_hostname }}:{{ caddy_proxy_internal_port }}, {{ harbor_service_alias }}:{{ caddy_proxy_internal_port }} {
+#
+# harbor_hostname 要先判斷非空才輸出（2026-12-22，真機 stage VM 撞過）：
+# install_harbor=false 的外部 Harbor 分支在 2026-12-18 的重新設計裡刪掉了
+# 表單的 harbor_hostname 問題，harbor.sh 的 false 分支傳進來的是空字串——
+# 無條件輸出會渲染成裸 ":8443"，跟 catch-all.caddy 的 ":8443" 撞出
+# "ambiguous site definition"，Caddy 整份設定拒載、容器 crash loop。
+# false 分支的 site 位址只剩 harbor_service_alias 是語義正確的：本機沒有
+# 操作者取的 Harbor hostname，只有 k3s 側經 node-local-dns 認的固定別名。
+{% if harbor_hostname %}{{ harbor_hostname }}:{{ caddy_proxy_internal_port }}, {% endif %}{{ harbor_service_alias }}:{{ caddy_proxy_internal_port }} {
 	tls internal
 {% if install_harbor %}
 	reverse_proxy 127.0.0.1:{{ harbor_internal_http_port }}

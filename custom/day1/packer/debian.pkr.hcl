@@ -57,6 +57,10 @@ variable "ssh_host_private_key_path" {
 variable "ssh_host_public_key_path" {
   type = string
 }
+variable "ssh_host_cert_public_key_path" {
+  type        = string
+  description = "debian.yml 用 repo 根目錄那把 ssh-host-ca.key 現場簽出來的 host certificate（ssh-keygen -s ... -h，見該 playbook 對應 task 的說明）——操作者只要信任這把 CA 一次，之後每一台從同一份 day0 衍生出來的 VM 都自動被信任，不需要再逐台核對 host key fingerprint。"
+}
 variable "wireguard_cluster_conf_path" {
   type = string
 }
@@ -192,6 +196,10 @@ build {
     destination = "/tmp/ssh_host_ed25519_key.pub"
   }
   provisioner "file" {
+    source      = var.ssh_host_cert_public_key_path
+    destination = "/tmp/ssh_host_ed25519_key-cert.pub"
+  }
+  provisioner "file" {
     source      = var.wireguard_cluster_conf_path
     destination = "/tmp/wg-cluster.conf"
   }
@@ -245,6 +253,18 @@ build {
       "sudo chmod 600 /etc/ssh/ssh_host_ed25519_key",
       "sudo chmod 644 /etc/ssh/ssh_host_ed25519_key.pub",
       "sudo chown root:root /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub",
+      # host certificate——跟上面 ssh_host_ed25519_key(.pub) 同一批放進去，
+      # 同一次 provisioning 完成，不會有 sshd_config 指到一個還不存在的
+      # 檔案的空窗期。sed 先刪掉舊的 HostCertificate 行（day0 image 本身
+      # 沒有這行，但這支腳本本來就該能安全重跑），再 append 一行新的，
+      # 不是用 lineinfile 風格的「找不到就加、找到就取代」手動邏輯——
+      # 這裡整段都是純 shell，跟其他 sshd_config 編輯（PasswordAuthentication/
+      # Port）同一個風格。
+      "sudo mv /tmp/ssh_host_ed25519_key-cert.pub /etc/ssh/ssh_host_ed25519_key-cert.pub",
+      "sudo chmod 644 /etc/ssh/ssh_host_ed25519_key-cert.pub",
+      "sudo chown root:root /etc/ssh/ssh_host_ed25519_key-cert.pub",
+      "sudo sed -i '/^HostCertificate /d' /etc/ssh/sshd_config",
+      "echo 'HostCertificate /etc/ssh/ssh_host_ed25519_key-cert.pub' | sudo tee -a /etc/ssh/sshd_config >/dev/null",
       "sudo mv /tmp/wg-cluster.conf /etc/wireguard/cluster/wg-cluster.conf", # /etc/wireguard/cluster/、/etc/wireguard/basic/ 這兩個子目錄現在是 day0-preseed.cfg.j2 建的（純靜態結構，跟 wg-cluster.service/wg-basic.service 這兩個 unit 定義一樣跟哪台 VM 無關，不該留在這裡——一開始誤放在這支 provisioner 裡，後來移回 day0 歸隊，見那份檔案自己的說明）
       "sudo chmod 600 /etc/wireguard/cluster/wg-cluster.conf",
       # deploy_environment != range 時才有真正內容——只落地檔案，不

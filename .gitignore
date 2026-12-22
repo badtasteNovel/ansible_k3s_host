@@ -10,3 +10,11 @@ custom/.env
 # go build 編出來的執行檔（跟 main.go 同名、沒有副檔名）——本機建置產物，
 # 不是 source，不該進版控
 custom/scripts/bootstrap-services/bootstrap-services
+
+# SSH host certificate CA（task day0:build 現場產生，見 day0.yml）——刻意
+# 放 repo 根目錄，不是 custom/generated/：這把 CA 要跨越很多次 day0/day1
+# build 持續存在，不是單次建置的衍生物。*.key 擋私鑰，*.key.pub 連公鑰
+# 也一起擋（雖然公鑰外流沒有實際風險，但它一樣是生成出來的產物，不是
+# source，跟這個專案其他生成產物一視同仁不進版控）。
+*.key
+*.key.pub

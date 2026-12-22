@@ -312,6 +312,23 @@ d-i preseed/late_command string \
   sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /target/etc/ssh/sshd_config; \
   sed -i '/^Port /d' /target/etc/ssh/sshd_config; \
   echo 'Port {{ vm_ssh_port }}' >> /target/etc/ssh/sshd_config; \
+### 只留 ed25519 這一把 host key——openssh-server 的 postinst（ssh-keygen -A）
+### 預設會生 rsa/ecdsa/ed25519 三把，day1（Stage 2）Packer provisioner
+### 只覆寫 ed25519 那一把（debian.yml 的 ssh_host_private_key_path），
+### rsa/ecdsa 兩把留著不動——這兩把是 day0 這份共用 image 自己 build 時
+### 生的，每一台從同一份 day0 clone 出來的 VM 全部共用同一把，而且
+### sshd 預設沒有 HostKey 限制時，會把目錄裡找到的全部類型都攤出來讓
+### client 自己選，一個真的撞到的真機問題：client 選中的不是 ed25519
+### 那把（可能是 rsa 或 ecdsa），表單/build 流程印出來、寫進 known_hosts
+### 的 ed25519 fingerprint 直接對不上 client 實際收到的那把，操作者拿著
+### 正確答案卻核對失敗。刪掉 rsa/ecdsa 這兩把檔案、把 sshd_config 的
+### HostKey 明確鎖死只剩 ed25519 這一條路——不只是藏起來不讓 sshd 用，
+### 檔案本身也不留在磁碟上，不然這把「全部 VM 共用的 host key」本身
+### 就是個多餘的風險點。
+  rm -f /target/etc/ssh/ssh_host_rsa_key /target/etc/ssh/ssh_host_rsa_key.pub; \
+  rm -f /target/etc/ssh/ssh_host_ecdsa_key /target/etc/ssh/ssh_host_ecdsa_key.pub; \
+  sed -i '/^HostKey /d' /target/etc/ssh/sshd_config; \
+  echo 'HostKey /etc/ssh/ssh_host_ed25519_key' >> /target/etc/ssh/sshd_config; \
 ### NetworkManager 切換——完全是靜態的，跟哪一台 VM 無關。/etc/network/
 ### interfaces 只留 lo，其餘介面全部交給 NetworkManager（managed=true）。
 ### mask networking.service 是事後補的：實機跑出來發現這個 ifupdown 自己的

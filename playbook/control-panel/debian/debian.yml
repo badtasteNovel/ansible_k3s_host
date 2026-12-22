@@ -128,6 +128,7 @@
 
     generated_dir: "{{ playbook_dir }}/../../../custom/{{ 'range/generated' if deploy_environment == 'range' else 'generated' }}"
     day0_qcow2_path: "{{ playbook_dir }}/../../../custom/generated/day0/debian/disk.qcow2" # day0 跟 deploy_environment 無關，range/stage/production 共用同一份；字面值跟 day0.yml 自己各自獨立宣告，見該檔案開頭的說明
+    ca_key_path: "{{ playbook_dir }}/../../../ssh-host-ca.key" # day0.yml 建好的 SSH host certificate CA，字面值跟 day0.yml 自己各自獨立宣告，同一個理由——day0/day1 全程 range/stage/production 共用同一把
 
     stage2_build_dir: "{{ generated_dir }}/stage2/{{ vm_name }}" # 這次 build 的暫存：day0 的 COW 工作副本、day1.deb 的 staging、Packer 的輸出，上傳完就整個清掉
     day1_payload_dir: "{{ stage2_build_dir }}/day1-payload" # day1.deb 的檔案樹本身（含 DEBIAN/ 控制資訊），dpkg-deb --build 直接對這個目錄打包
@@ -210,6 +211,17 @@
         that:
           - day0_qcow2_stat.stat.exists
         fail_msg: "{{ day0_qcow2_path }} 不存在——請先跑 task day0:build（久久才需要跑一次，不是每次建 VM 都要做）"
+
+    - name: '確認 SSH host certificate CA 已經建好（獨立的 task create-ca 建的，見 playbook/create-ca.yml）'
+      ansible.builtin.stat:
+        path: "{{ ca_key_path }}"
+      register: ca_key_stat
+
+    - name: '擋下「CA 還沒建過」的情況'
+      ansible.builtin.assert:
+        that:
+          - ca_key_stat.stat.exists
+        fail_msg: "{{ ca_key_path }} 不存在——請先跑 task create-ca（久久才需要跑一次，不是每次建 VM 都要做）"
 
     - name: '確認 hypervisor 連線資訊都有值——range 的本機靶場不會跑到後面上傳 hypervisor 的那幾步，不需要這些值'
       ansible.builtin.assert:
@@ -320,6 +332,23 @@
         path: "{{ ssh_host_key_path }}"
         type: ed25519
         comment: "{{ vm_name }}"
+
+    # 用根目錄那把 CA 簽這台 VM 的 host key，產生 host certificate——
+    # -h 代表簽 host certificate（不是 user certificate）；刻意不帶 -n
+    # （principal 清單），ssh-keygen 的 man page 講得很明確：不帶 -n 時
+    # 「By default, generated certificates are valid for all users or
+    # hosts」，這張證書對任何 hostname/位址都有效，不需要去猜操作者
+    # 之後到底會用 vm_name、WireGuard 位址、還是 127.0.0.1 連進來。
+    # -I 單純是記錄用的識別字串（server 端認證時會記錄這個值），用
+    # vm_name 方便事後從 log 分辨是哪台 VM 的憑證，不影響任何驗證邏輯。
+    # creates: 讓這個 command 冪等——同一台 VM 重跑這支 playbook，host
+    # key 內容沒變的話不需要重新簽一次。
+    - name: '用 SSH host certificate CA 簽這台 VM 的 host key'
+      ansible.builtin.command:
+        cmd: >
+          ssh-keygen -s {{ ca_key_path }} -h -I {{ vm_name }}
+          {{ ssh_host_key_path }}.pub
+        creates: "{{ ssh_host_key_path }}-cert.pub"
 
     - name: '產生 ansible-runner 的 SSH 金鑰對（VM 連回自己 127.0.0.1 用，若已存在則不重建）'
       community.crypto.openssh_keypair:
@@ -822,6 +851,8 @@
           - "-var"
           - "ssh_host_public_key_path={{ ssh_host_key_path }}.pub"
           - "-var"
+          - "ssh_host_cert_public_key_path={{ ssh_host_key_path }}-cert.pub"
+          - "-var"
           - "wireguard_cluster_conf_path={{ stage2_wg_cluster_conf_path }}"
           - "-var"
           - "wireguard_basic_conf_path={{ stage2_wg_basic_conf_path }}"
@@ -954,17 +985,34 @@
         path: "{{ stage2_build_dir }}"
         state: absent
 
+    # 這台 VM 的 SSH host key 是控制端自己在上面「產生 VM 自己的 SSH
+    # host key」那個 task 生出來的（community.crypto.openssh_keypair），
+    # 不是 VM 開機後自己現場生的——build 完成這一刻，控制端本來就已經
+    # 持有正確答案，不需要等真的連上 VM 才「第一次看到」。這裡在 build
+    # 收尾時就把 fingerprint 印出來，操作者之後不管是 task ssh:connect
+    # 自動寫 known_hosts（production/stage），還是第一次 SSH + 密碼登入
+    # 手動確認，都有一個 build 當下就拿到、獨立於連線過程之外的值可以
+    # 核對——跟這個專案其他地方「印 fingerprint 讓操作者手動核對」同一個
+    # 慣例（CA download 那頁的做法）。ssh-keygen -lf 吃公鑰檔案本身
+    # 就夠，不需要 VM 線上。
+    - name: '算這台 VM 的 SSH host key fingerprint'
+      ansible.builtin.command:
+        cmd: "ssh-keygen -lf {{ ssh_host_key_path }}.pub"
+      register: ssh_host_key_fingerprint_result
+      changed_when: false
+
     - name: '印出後續手動步驟需要的資訊'
       ansible.builtin.debug:
         msg:
           - "VM 相關檔案都已經上傳完成——這份磁碟已經在建置期間裝好 day-0+day-1 全部內容，接下來要手動做（這幾步是 ESXi Host Client 專屬操作，換平台要重寫）："
+          - "這台 VM 的 SSH host key fingerprint（build 時控制端自己生的，現在就拿得到，不用等連線才看到）：{{ ssh_host_key_fingerprint_result.stdout }}"
           - "1. 登入 Host Client，瀏覽 datastore 到 {{ datastore_vmx_path }}，Register VM"
           - "2. 手動 Power On——開機不會跑任何安裝/設置流程（day-0、day-1 都已經裝好了），只有額外磁碟（如果有）會在這第一次開機自動分割格式化"
-          - "3. 開機後自己查一下 VM 的 LAN IP（唯一用途：等一下 task ssh:connect 要用）"
-          - "4. charlie 的 authorized_keys build 時刻意留空（SSH 從這一步才真正開始），透過 Host Client 的 Console 用 charlie 登入（密碼就是剛剛 vm-form 設定的那組），跑 VM 上的 task ssh:add——它會在 VM 上現場產生一把全新金鑰、把公鑰寫進自己的 authorized_keys，然後印出私鑰"
-          - "5. 把上一步印出的私鑰複製下來，回控制台跑 task ssh:join 貼上（Ctrl-D 結束，選「正式/stage」）——存成這台 VM 在本機的 SSH 身分（之後 task ssh 都靠它），順便同步給原生 Windows"
-          - "6. 跑 task ssh:connect——接通 WSL2 自己到這台 VM 的隧道、寫 known_hosts（原生 Windows 要連的話，之後再跑 task ssh:join/wireguard:join）"
-          - "7. 接通之後，SSH 連線固定走 WireGuard 位址 {{ wireguard_cluster_vm_address }}，不是 VM 的 LAN IP"
+          - "3. 開機後自己查一下 VM 的 LAN IP（唯一用途：下一步 task ssh:connect 要用）"
+          - "4. 跑 task ssh:connect（帶這個 LAN IP）——接通 WSL2 自己到這台 VM 的 WireGuard 隧道，並且把 known_hosts 寫好：這台 VM 的 SSH host key 是控制端在 build 時自己生成、透過 Packer 塞進 VM 的（custom/generated/keys/<vm_name>_host_ed25519），不是 VM 自己現場生的，所以控制端從 build 那一刻起就已經知道正確答案，不需要盲目信任第一次連線。這一步必須在下一步 SSH 之前做——正式環境的 sshd 只監聽 WireGuard 位址，WireGuard 不通的話下一步根本連不到"
+          - "5. charlie 的 authorized_keys build 時刻意留空——直接 SSH + 密碼登入（ssh -p {{ vm_ssh_port }} charlie@{{ wireguard_cluster_vm_address }}，密碼就是剛剛 vm-form 設定的那組；host key 上一步已經寫進 known_hosts，不會跳 TOFU 警告），跑 VM 上的 task ssh:add——它會在 VM 上現場產生一把全新金鑰、把公鑰寫進自己的 authorized_keys，然後印出私鑰"
+          - "6. 把上一步印出的私鑰複製下來，回控制台跑 task ssh:join 貼上（Ctrl-D 結束，選「正式/stage」）——存成這台 VM 在本機的 SSH 身分（之後 task ssh 都靠它），順便同步給原生 Windows"
+          - "7. 回到 SSH session（還沒斷線），跑 VM 上的 task ssh:block-password 把密碼登入關掉，只留金鑰——這步跟上一步沒有先後依賴，但不要漏掉，不然密碼登入會一直留著"
           - "8. SSH 進去之後跑 sudo ~/bootstrap/bootstrap-services——Harbor 裝不裝已經由這次 build 表單的「要不要當 Harbor 伺服器」決定，offline installer tgz 已經隨著 day1.deb 一起裝進去了，不需要再手動搬"
       when: deploy_environment != 'range'
 
@@ -985,5 +1033,6 @@
       ansible.builtin.debug:
         msg:
           - "deploy_environment=range，最終系統碟（{{ system_disk_converted_path }}）已經在本機備好（已經裝好 day-0+day-1 全部內容）。"
+          - "這台 VM 的 SSH host key fingerprint（build 時控制端自己生的）：{{ ssh_host_key_fingerprint_result.stdout }}——靶場的 task range:up/ssh:range 預設用 UserKnownHostsFile=/dev/null + StrictHostKeyChecking=accept-new（每次重 build 都換一把新 key，不值得持久化），不會自動核對這個值，單純給你想手動核對時用。"
           - "接下來跑 task range:up ——會直接在 WSL2 本機用 QEMU 開機（passt 當使用者空間網路後端 + port-forward 轉發 SSH/WireGuard 埠，見 playbook/range/deploy.yml 的說明），不碰 Windows/Hyper-V，不需要再跑 Packer/Vagrant 裝機（day0/day1 都已經在這份磁碟裡做完了）。"
       when: deploy_environment == 'range'

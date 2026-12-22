@@ -43,6 +43,14 @@
     day0_packer_output_dir: "{{ day0_build_dir }}/packer-output" # Packer 的 qemu builder 要求 output_directory 事先不存在，不能直接指到 day0_dir（裡面可能還留著上一次建置的 disk.qcow2），用這個暫存路徑接，跑完再搬到 day0_qcow2_path
     builder_ssh_key_path: "{{ day0_build_dir }}/builder_ed25519" # 這次建置用完即丟的金鑰，不會被封進最終的 qcow2，見 day0-preseed.cfg.j2/debian.pkr.hcl 各自的說明
 
+    # SSH host certificate CA 的路徑——這支 playbook 不負責建立它（那是
+    # 獨立的 task create-ca，見 playbook/create-ca.yml 開頭的
+    # 說明），只在下面讀它存不存在，不存在就擋下整個 build。字面值跟
+    # debian.yml/create-ca.yml 各自獨立宣告同一個路徑，理由跟其他跨
+    # playbook 共用的字面值一樣：這幾支是分開執行的 ansible-playbook，
+    # 沒有變數可以共用。
+    ca_key_path: "{{ playbook_dir }}/../../../ssh-host-ca.key"
+
     remaster_iso_script: "{{ playbook_dir }}/../../../custom/scripts/remaster-iso/debian.sh"
     packer_template: "{{ playbook_dir }}/../../../custom/day0/packer/debian.pkr.hcl"
 
@@ -64,6 +72,19 @@
         fail_msg: >-
           請確認透過 --extra-vars 傳入 iso_path（task select-iso 的輸出路徑）
           ——正常透過 task day0:build 跑就不用自己管這個
+      tags: [prepare]
+
+    - name: '確認 SSH host certificate CA 已經建好（task create-ca 建的，不是這支 playbook 自己的事——CA 的建立/信任是獨立一支 playbook，見 playbook/create-ca.yml 開頭的說明）'
+      ansible.builtin.stat:
+        path: "{{ ca_key_path }}"
+      register: ca_key_stat
+      tags: [prepare]
+
+    - name: '擋下「CA 還沒建過」的情況'
+      ansible.builtin.assert:
+        that:
+          - ca_key_stat.stat.exists
+        fail_msg: "{{ ca_key_path }} 不存在——請先跑 task create-ca（久久才需要跑一次，不是每次建 day0 都要做）"
       tags: [prepare]
 
     - name: '先清掉上一次留下的建置暫存（如果有），確保這次是全新建置，不會混進舊內容'

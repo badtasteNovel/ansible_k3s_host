@@ -31,7 +31,7 @@
 
   vars:
     ca_key_path: "{{ playbook_dir }}/../ssh-host-ca.key"
-    known_hosts_path: "{{ playbook_dir }}/../custom/generated/keys/known-hosts/known_hosts"
+    known_hosts_path: "{{ lookup('env', 'HOME') }}/.ssh/known_hosts"
 
   tasks:
     - name: '確保 CA 存在（已存在則不重建——這把 CA 要跨越很多次 build 持續簽同一批 VM，不能每次重跑都換一把新的，不然之前發出去的信任就全部失效）'

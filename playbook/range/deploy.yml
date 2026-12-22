@@ -48,7 +48,19 @@
   connection: local
   gather_facts: false
   vars:
-    repo_root: "{{ playbook_dir }}/../.."
+    # 真機撞到的真實 bug：這裡原本直接留著未解析的 "/../.."（playbook_dir
+    # 本身是絕對路徑，但拼上 "/../.." 之後整串字面值變得又長又繞），
+    # repo_root 這個長字串會一路累加進 run_dir/passt_socket_path——
+    # vm_name 只要長一點（例如 "debian-range-0385228e" 比舊的
+    # "debian-vm-bfb0ded6" 多兩個字），passt 的 --socket 路徑就會跨過
+    # passt 自己內部一個沒有文件記載的固定長度緩衝區（實測二分搜尋出來
+    # 的邊界：完整路徑超過約 98 字元，passt 不會報錯，而是把 socket
+    # 檔名悄悄截斷——這次真的截出一個 `passt.so`，短少最後的 `ck`；超過
+    # 108 字元才會真的噴 "Invalid socket path" 拒絕啟動）。用 realpath
+    # 把 "/../.." 解析掉，整串字面值直接短一大截（這個 repo 的例子從
+    # 100 字元降到 79 字元），讓往後任何合理長度的 vm_name 都還留有
+    # 充分的安全餘裕，不會每次 vm_name 長度一變就踩到這個邊界
+    repo_root: "{{ (playbook_dir + '/../..') | realpath }}"
     using_snapshot: "{{ (snapshot_name | default('')) | length > 0 }}"
     pristine_dir: "{{ (repo_root + '/custom/range/generated/snapshots/' + (snapshot_name | default(''))) if using_snapshot else (repo_root + '/custom/range/generated/iso/' + vm_name) }}"
     # pristine_file_prefix 統一組「這顆磁碟實際檔名少了 xxx.qcow2 之前的那一段」

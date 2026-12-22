@@ -28,7 +28,11 @@
   connection: local
   gather_facts: false
   vars:
-    repo_root: "{{ playbook_dir }}/../.."
+    # 跟 playbook/range/deploy.yml 同一個理由（見該檔案自己的完整說明）：
+    # 用 realpath 解析掉 "/../.."，確保這裡算出來的 run_dir 跟 deploy.yml
+    # 算出來的字面值一致——雖然刪檔案這件事本身不受 passt 那個長度限制
+    # 影響，但兩邊字面值不一致容易在將來混淆
+    repo_root: "{{ (playbook_dir + '/../..') | realpath }}"
     run_dir: "{{ repo_root }}/custom/range/generated/run/{{ vm_name }}"
     pidfile: "{{ run_dir }}/qemu.pid"
     # passt 自己的 UNIX socket／pidfile——見 playbook/range/deploy.yml

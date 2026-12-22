@@ -39,7 +39,10 @@
   connection: local
   gather_facts: false
   vars:
-    repo_root: "{{ playbook_dir }}/../.."
+    # 跟 playbook/range/deploy.yml 同一個理由（見該檔案自己的完整說明）：
+    # 用 realpath 解析掉 "/../.."，確保這裡算出來的路徑跟 deploy.yml
+    # 算出來的字面值一致
+    repo_root: "{{ (playbook_dir + '/../..') | realpath }}"
     pristine_dir: "{{ repo_root }}/custom/range/generated/iso/{{ vm_name }}"
     meta_json_source_path: "{{ pristine_dir }}/{{ vm_name }}.meta.json"
     run_dir: "{{ repo_root }}/custom/range/generated/run/{{ vm_name }}"

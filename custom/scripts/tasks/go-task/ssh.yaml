@@ -65,7 +65,10 @@ tasks:
           "要 SSH 進哪一台 VM？" \
           "task build:debian"
 
-        identity="custom/generated/keys/ssh/${vm_name}_ed25519"
+        # 這把金鑰不在這個 repo 的 work directory 裡——task ssh:join 存進
+        # $HOME/.ssh/（標準位置，不會被 task clean 掃到），不是
+        # custom/generated/keys/。
+        identity="$HOME/.ssh/${vm_name}_ed25519"
         if [ ! -f "$identity" ]; then
           echo "錯誤：找不到 $identity——這把金鑰是 VM 上跑 task ssh:add 產生、再貼回控制台 task ssh:join 存的，請先完成那兩步" >&2
           exit 1
@@ -149,9 +152,12 @@ tasks:
         fi
         vm_name=$(cat custom/range/temporary/range-vm-name)
 
-        identity="custom/range/generated/keys/ssh/${vm_name}_ed25519"
+        # 這把金鑰不在這個 repo 的 work directory 裡——task ssh:join 存進
+        # $HOME/.ssh/（標準位置，不會被 task clean 掃到），不是
+        # custom/range/generated/keys/。
+        identity="$HOME/.ssh/${vm_name}_ed25519"
         if [ ! -f "$identity" ]; then
-          echo "錯誤：找不到 $identity——這把金鑰是 VM 上跑 task ssh:add 產生、再貼回控制台 task ssh:join 存的（環境選「本機靶場」），請先用 VNC（127.0.0.1:5900）登入完成那兩步" >&2
+          echo "錯誤：找不到 $identity——這把金鑰是 VM 上跑 task ssh:add 產生、再貼回控制台 task ssh:join 存的，請先用 VNC（127.0.0.1:5900）登入完成那兩步" >&2
           exit 1
         fi
         # VM 現在固定透過 QEMU hostfwd 轉發 SSH（見 task range:deploy），

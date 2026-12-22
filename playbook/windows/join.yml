@@ -9,9 +9,11 @@
 #      看哪邊有這台 VM 的 host key 檔案），兩邊都有/都沒有就直接擋下。
 #   2. 從該環境的 <vm_name>_wireguard_cluster_subnet 檔案推導 VM 在
 #      wg-cluster 的位址（網段的 .1——跟 select-vm.sh 同一條推導規則）。
-#   3. 把貼上的私鑰存成本機身分（<keys_dir>/ssh/<vm_name>_ed25519）——
-#      charlie 的 authorized_keys 現在 build 時刻意留空，不會再有 build
-#      時就生好的金鑰，task ssh/task ssh:range 之後讀的就是這裡存的檔案。
+#   3. 把貼上的私鑰存成本機身分——這個 repo 的 work directory（custom/
+#      generated/keys/ 底下）不會再留存任何一把 SSH 私鑰（只放 build 產物，
+#      會被 task clean 掃到），改存進 $HOME/.ssh/<vm_name>_ed25519，再用
+#      blockinfile 寫一段 $HOME/.ssh/config（Host <vm_name>），之後直接
+#      `ssh <vm_name>` 就能連，不用再自己組 -i/-p 一串 flag。
 #   4. 把同一把私鑰複製到 Windows 的 <家目錄>\.ssh\<隨機檔名>。
 #   5. 把 VM 的 SSH host key 寫進/更新 Windows 的 known_hosts。
 #
@@ -38,6 +40,7 @@
       private: false
 
   vars:
+    vm_user: charlie # 固定值，跟 debian.yml/connect.yml 的 vm_user 常數一致，不是表單問的
     vm_ssh_port: 52222
     # 兩個候選環境的金鑰目錄——vm_name 屬於哪邊，看哪邊有這台 VM 的
     # host key（control-panel/debian/debian.yml 產生的，正式/stage 跟
@@ -115,12 +118,31 @@
           - "'PRIVATE KEY' in ssh_pasted_key"
         fail_msg: "貼上的內容是空的，或看起來不是一把私鑰（找不到 PRIVATE KEY 字樣）——請貼 VM 上 task ssh:add 印出的那一整段"
 
-    - name: '把貼上的私鑰存成這台 VM 在本機的身分（mode 0600）——之後 task ssh/task ssh:range 都讀這個路徑，不會再自己另外產生'
+    - name: '確保 $HOME/.ssh 存在（這把私鑰不進這個 repo 的 work directory，進操作者自己的家目錄——標準位置，也不會被 task clean 掃到）'
+      ansible.builtin.file:
+        path: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh"
+        state: directory
+        mode: "0700"
+
+    - name: '把貼上的私鑰存成這台 VM 在本機的身分（$HOME/.ssh/<vm_name>_ed25519，mode 0600）'
       ansible.builtin.copy:
         content: "{{ ssh_pasted_key }}"
-        dest: "{{ keys_dir }}/ssh/{{ vm_name }}_ed25519"
+        dest: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/{{ vm_name }}_ed25519"
         mode: "0600"
       no_log: true
+
+    - name: '在 $HOME/.ssh/config 寫（或更新）這台 VM 的連線設定——blockinfile 的 marker 帶 vm_name，同名重跑只換掉這台 VM 自己的區塊，不動檔案裡其他主機的設定；之後直接 `ssh {{ vm_name }}` 就能連，不用再自己組 -i/-p 一串 flag'
+      ansible.builtin.blockinfile:
+        path: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/config"
+        create: true
+        mode: "0600"
+        marker: "# {mark} ANSIBLE MANAGED BLOCK - {{ vm_name }}"
+        block: |
+          Host {{ vm_name }}
+              User {{ vm_user }}
+              HostName {{ wireguard_cluster_vm_address }}
+              Port {{ vm_ssh_port }}
+              IdentityFile {{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/{{ vm_name }}_ed25519
 
     - name: '讀取 VM 的 SSH host 公鑰（known_hosts 那行要用）'
       ansible.builtin.slurp:
@@ -176,7 +198,8 @@
     - name: '印出 Windows 那邊還要做的事'
       ansible.builtin.debug:
         msg:
-          - "SSH 私鑰：{{ windows_home_path }}\\.ssh\\{{ windows_key_filename }}（本機也存了一份：{{ hostvars['localhost'].keys_dir }}/ssh/{{ hostvars['localhost'].vm_name }}_ed25519，task ssh 用）"
+          - "SSH 私鑰：{{ windows_home_path }}\\.ssh\\{{ windows_key_filename }}"
           - "VM 的 fingerprint 已經加進 {{ windows_home_path }}\\.ssh\\known_hosts（原本裡面其他主機的紀錄沒有被動到）"
-          - "SSH 連線指令：ssh -i <上面那把私鑰> -p {{ vm_ssh_port }} charlie@{{ wireguard_cluster_vm_address }}"
+          - "SSH 連線指令（原生 Windows）：ssh -i {{ windows_home_path }}\\.ssh\\{{ windows_key_filename }} -p {{ vm_ssh_port }} charlie@{{ wireguard_cluster_vm_address }}"
+          - "本機（WSL2）也存了一份到 $HOME/.ssh/{{ hostvars['localhost'].vm_name }}_ed25519，$HOME/.ssh/config 也寫好了 Host 區塊——之後直接 ssh {{ hostvars['localhost'].vm_name }} 就能連。"
           - "WireGuard peer 還沒裝——另外跑 task wireguard:join。"

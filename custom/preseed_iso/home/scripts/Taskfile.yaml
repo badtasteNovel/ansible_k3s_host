@@ -16,6 +16,7 @@ version: '3'
 includes:
   wireguard: ./wireguard.yaml
   rustfs: ./rustfs.yaml
+  openbao: ./openbao.yaml
   ssh: ./ssh.yaml
 
 tasks:
@@ -46,3 +47,13 @@ tasks:
     deps: [require-sudo]
     cmds:
       - sudo /srv/scripts/podman/ps.sh
+
+  keys:
+    desc: "🔑 列出這台 VM 的 SSH host key fingerprint（.pub 本來就是 644，不需要 sudo）"
+    silent: true
+    cmds:
+      - |
+        for f in /etc/ssh/ssh_host_*_key.pub; do
+          echo "$f"
+          ssh-keygen -lf "$f"
+        done

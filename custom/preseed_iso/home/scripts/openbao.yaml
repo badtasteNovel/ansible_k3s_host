@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: '3'
+
+# task openbao:decode——跟 wireguard.yaml/rustfs.yaml 同一個慣例，裝在 VM
+# 上給 charlie 互動操作用，直接跑 /srv/scripts/openbao/decode/openbao.sh
+# （互動式讀回 OpenBao KV 裡的密碼，gum choose 選分類/key——見該腳本自己
+# 的說明）。
+#
+# 只收 decode，不收 encode：encode.sh 是給其他 playbook/腳本當呼叫用的
+# 寫入介面（idempotent、幕後呼叫），不是給人手動互動執行的操作，不需要
+# 包成這裡的 task。
+
+tasks:
+  decode:
+    desc: "🔓 互動式讀回存在 OpenBao KV 裡的任一密碼"
+    silent: true
+    interactive: true
+    deps: [":require-sudo"]
+    cmds:
+      - sudo /srv/scripts/openbao/decode/openbao.sh

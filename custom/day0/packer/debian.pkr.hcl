@@ -99,6 +99,10 @@ source "qemu" "debian_day0" {
   # 開機時又把 software-install.sh 重跑一次（那支腳本會重新下載/安裝
   # task/gum/yq/rc，day0 裡已經裝好了，重跑只是浪費時間，不是
   # 真正的錯誤）。
+  # charlie 的 sudo 全程走 day0-preseed.cfg.j2 late_command 寫的
+  # charlie-stage2-bootstrap 這條 NOPASSWD sudoers.d 規則（day0 自己
+  # 的建置期間，這條規則從頭到尾都在，不需要密碼），這裡不用處理任何
+  # 密碼認證——完整理由見 day0-preseed.cfg.j2 account setup 那段的說明。
   shutdown_command = "sudo sh -c 'rm -f /home/charlie/.ssh/authorized_keys; systemctl disable podman-network.service software-install.service; poweroff'"
   shutdown_timeout = "5m"
 

@@ -88,14 +88,10 @@ variable "wireguard_cluster_peer_subnet" {
 variable "vm_hostname" {
   type = string
 }
-variable "charlie_authorized_keys_content" {
-  type        = string
-  description = "這台 VM 真正的 charlie authorized_keys 內容（from= 限制 WireGuard peer 子網），取代 virt-customize 注入的臨時金鑰"
-}
 variable "charlie_password_hash" {
   type        = string
   sensitive   = true
-  description = "charlie 的登入密碼，已經是 SHA-512 crypt 雜湊（$6$……），不是明文（2026-12-21 新增——vm_user 不再靠 /etc/sudoers.d 的 NOPASSWD 拿 sudo，見 day0-preseed.cfg.j2，改成真正的密碼，TTY/console 登入跟 sudo 都靠它）。debian.yml 在控制端用 openssl passwd -6 現場算好雜湊才傳進來——明文密碼完全不會離開控制端，目標 VM 從頭到尾只看得到雜湊；下面 shell provisioner 直接用 chpasswd -e 寫入（-e＝輸入已經是加密過的格式，不會再雜湊一次）。傳遞走 PKR_VAR_charlie_password_hash 環境變數，不是 -var（argv 在 /proc 對本機所有行程可讀）。字元集（$、.、/、英數字）在 shell 單引號裡本來就安全，不需要再包一層 base64。sensitive = true 讓 Packer 自己的輸出/log 不印出這個值（這個專案目前唯一一個這樣標記的變數，因為也是目前唯一一個真正密碼等級的 Packer 變數——雖然傳的已經是雜湊，仍然值得遮）。"
+  description = "charlie 的登入密碼，已經是 SHA-512 crypt 雜湊（$6$……），不是明文（2026-12-21 新增——真正部署出去的 VM 不再靠 /etc/sudoers.d 的 NOPASSWD 拿 sudo，見 day0-preseed.cfg.j2，改成真正的密碼，TTY/console 登入跟 sudo 都靠它；build 期間的 sudo 走 day0 image 帶來的 charlie-stage2-bootstrap 這條 NOPASSWD 規則，下面 shell provisioner 的最後一步會在 chpasswd 之後把它刪掉）。debian.yml 在控制端用 openssl passwd -6 現場算好雜湊才傳進來——明文密碼完全不會離開控制端，目標 VM 從頭到尾只看得到雜湊；下面 shell provisioner 直接用 chpasswd -e 寫入（-e＝輸入已經是加密過的格式，不會再雜湊一次）。傳遞走 PKR_VAR_charlie_password_hash 環境變數，不是 -var（argv 在 /proc 對本機所有行程可讀）。字元集（$、.、/、英數字）在 shell 單引號裡本來就安全，不需要再包一層 base64。sensitive = true 讓 Packer 自己的輸出/log 不印出這個值（這個專案目前唯一一個這樣標記的變數，因為也是目前唯一一個真正密碼等級的 Packer 變數——雖然傳的已經是雜湊，仍然值得遮）。"
 }
 variable "ansible_runner_authorized_keys_content" {
   type = string
@@ -159,11 +155,17 @@ source "qemu" "debian_day1" {
   ssh_timeout          = "10m" # 不用像 day0 那樣給 30m——這裡只是開一顆已經裝好系統的現成磁碟，不用等 debootstrap+裝套件
 
   # shutdown_command 在所有 provisioner 跑完之後、透過同一個已經認證過的
-  # SSH 連線執行——這裡把 charlie 的 authorized_keys 覆寫成這台 VM 真正
-  # 的內容（provisioner 階段已經做過這件事了，這裡是保險：萬一哪個
-  # provisioner 步驟漏寫，至少這裡再確保一次不會把臨時金鑰留在最終
-  # image 裡），再關機。
-  shutdown_command = "sudo poweroff"
+  # SSH 連線執行——這時候 authorized_keys 已經被上面的 shell provisioner
+  # truncate 清空了（見該 provisioner 自己的說明），不影響這條已經建立好
+  # 的連線繼續執行 shutdown_command。charlie 的 sudo 全程走 day0 image
+  # 帶來的 charlie-stage2-bootstrap 這條 NOPASSWD sudoers.d 規則（見
+  # day0-preseed.cfg.j2 account setup 那段的說明）——這裡是這條規則
+  # 唯一一次真正該被用掉的地方：同一個 sudo 呼叫裡先刪掉這個規則檔案、
+  # 才 poweroff，刪跟關機包在同一次 sudo 授權裡，不會有「規則已經刪了、
+  # 後面這句話沒有 sudo 可用」的順序問題（sudo 在這次呼叫一開始就已經
+  # 拿到授權，呼叫內部才刪掉檔案不影響這次呼叫本身）。真正部署出去的
+  # VM 完全不帶這條規則，sudo 一律要密碼。
+  shutdown_command = "sudo sh -c 'rm -f /etc/sudoers.d/charlie-stage2-bootstrap; poweroff'"
   shutdown_timeout = "5m"
 
   output_directory = var.output_dir
@@ -286,7 +288,16 @@ build {
       # 之後真正部署開機的那一次讀的，而 provisioning 期間沒有任何 peer
       # 需要向它校時。
       "echo 'allow ${var.wireguard_cluster_peer_subnet}' | sudo tee -a /etc/chrony/chrony.conf >/dev/null",
-      "echo '${var.charlie_authorized_keys_content}' | sudo tee /home/charlie/.ssh/authorized_keys >/dev/null",
+      # charlie 的 authorized_keys 在這台 VM 最終磁碟裡刻意留空（2026-12-21
+      # 定案）——不再由控制端在 build 時注入操作者的公鑰，操作者改成用
+      # vm-form 設定的登入密碼先從 ESXi console／VNC 進去，跑 VM 端的
+      # task ssh:add 自己把公鑰貼進來（見 custom/preseed_iso/home/scripts/
+      # ssh.yaml）。這裡執行的當下，authorized_keys 裡其實還留著
+      # virt-customize 離線注入的那把建置專用臨時金鑰（這次 SSH 連線本身
+      # 就是用它連進來的）——用 truncate 清空不會影響這個已經建立好的
+      # SSH 連線（只影響之後新的連線嘗試），之後的 shutdown_command 一樣
+      # 透過這條已認證的連線執行，不受影響。
+      "sudo truncate -s 0 /home/charlie/.ssh/authorized_keys",
       "sudo chmod 600 /home/charlie/.ssh/authorized_keys",
       "sudo chown charlie:charlie /home/charlie/.ssh/authorized_keys",
       # charlie 真正的登入密碼——vm-form 現場問的那組，傳到這裡時已經是

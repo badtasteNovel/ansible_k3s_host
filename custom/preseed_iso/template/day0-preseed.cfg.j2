@@ -11,8 +11,8 @@
 ### 定義——harbor/caddy-proxy/openbao/forgejo/rustfs/ci-daemon/
 ### prometheus/perses 這 8 個服務，包含它們的 rootless 使用者帳號、
 ### srv/ 底下除了 init/ 以外的所有子樹（ansible/ 的 install playbook、
-### caddy/ 的 site 設定、各服務自己的資料目錄……）、bootstrap-sudo/
-### bootstrap-services（整支程式的工作就是驅動 day-1 服務的安裝）。
+### caddy/ 的 site 設定、各服務自己的資料目錄……）、bootstrap-services
+### （整支程式的工作就是驅動 day-1 服務的安裝）。
 ### 這些全部交給 Stage 2 處理，這份檔案完全不知道、也不需要知道
 ### is_basic_host/use_nas/deploy_environment 這些只有在「要建哪一台真正
 ### 的 VM」那一刻才會決定的值。
@@ -70,20 +70,38 @@ d-i mirror/http/directory string /debian
 d-i mirror/http/proxy string
 d-i apt-setup/use_mirror boolean true
 
-### Account setup——跟 preseed.cfg.j2 一樣不設 root 密碼、不給任何密碼
-### 登入，只能用 SSH 金鑰。這裡 authorized_keys 放的是 day0.yml
-### 現場產生、用完即丟的「建置專用」金鑰（builder_public_key）——只為了
-### 讓 Packer 在這次建置期間能連上來確認裝機/firstboot 都跑完，不是任何
-### 一台真正 VM 的身分。Packer 的 shutdown_command 會在正式關機前把這把
-### 金鑰從 authorized_keys 清掉（見 custom/day0/packer/
-### debian.pkr.hcl 自己的說明），所以這把金鑰不會被封進最終的 qcow2。
-### Stage 2 clone 之後，cloud-init 會重新寫一份屬於那台真正 VM 的
-### authorized_keys，跟這裡完全無關。
+### Account setup——跟 preseed.cfg.j2 一樣不設 root 密碼，SSH 登入只能
+### 用金鑰。這裡 authorized_keys 放的是 day0.yml 現場產生、用完即丟的
+### 「建置專用」金鑰（builder_public_key）——只為了讓 Packer 在這次
+### 建置期間能連上來確認裝機/firstboot 都跑完，不是任何一台真正 VM 的
+### 身分。Packer 的 shutdown_command 會在正式關機前把這把金鑰從
+### authorized_keys 清掉（見 custom/day0/packer/debian.pkr.hcl 自己的
+### 說明），所以這把金鑰不會被封進最終的 qcow2。Stage 2 clone 之後，
+### cloud-init 會重新寫一份屬於那台真正 VM 的 authorized_keys，跟這裡
+### 完全無關。
+###
+### user-password-crypted 是 `*`——跟舊版一樣，這個帳號從頭到尾沒有任何
+### 一組真正的密碼可以用來通過密碼認證，`*` 是 shadow(5) 慣例的「這個
+### 帳號沒有設密碼」標記（不是 `!`「密碼被鎖住」，雖然兩者在擋密碼認證
+### 這件事上效果相同）。2026-12-21 曾經一度拿掉 charlie 的 NOPASSWD
+### sudoers.d、改成真正密碼＋process-memory 傳遞的方案（day0/day1 各自
+### 現場生一組隨機明文餵給 sudo -S），但那條路最後在 Packer 這一關卡死：
+### Packer 完全不懂任何加密機制，日後不管密文/私鑰怎麼傳，最終一定要有
+### 某個行程把它解回明文、用環境變數餵給 packer build 這個行程本身，
+### 明文終究會出現在 Packer 行程自己的 /proc/<pid>/environ 裡——跟傳輸
+### 過程加不加密完全無關，問題出在「terminus 端終究要用明文」，不是
+### 「傳輸途中會不會洩漏」。2026-12-21 同一天最終定案：回頭用下面
+### late_command 那條**只在 day0/day1 build 期間存在、Stage 2 設完真正
+### 密碼後會自己刪掉**的 NOPASSWD sudoers.d 規則——這樣 Packer 從頭到尾
+### 不需要認證任何密碼，也就沒有任何明文需要傳遞，徹底迴避了上面那個
+### 死結。真正的 VM 身分不經過密碼：操作者透過 vm-form 填的登入密碼只
+### 在 Stage 2（debian.yml）用 chpasswd -e 寫入，day0 這份共用 image 階段
+### 完全不知道、也不該知道任何一台真正 VM 最終要用的密碼是什麼。
 d-i passwd/root-login boolean false
 d-i passwd/make-user boolean true
 d-i passwd/user-fullname string {{ vm_user }}
 d-i passwd/username string {{ vm_user }}
-d-i passwd/user-password-crypted password !
+d-i passwd/user-password-crypted password *
 d-i passwd/user-default-groups string sudo
 
 ### Clock and time zone setup
@@ -247,18 +265,29 @@ d-i finish-install/reboot_in_progress note
 ### 完全不會因為是哪一台而不同」的 day-0 事情。各段落開頭都有自己的
 ### 說明。
 ###
-### 2026-12-21：原本這裡還有兩行幫 {{ vm_user }} 寫 /etc/sudoers.d/{{ vm_user }}
-### （NOPASSWD:ALL）——整段拿掉了，使用者決定不再給這個帳號免密碼
-### sudo。vm_user 本來就在 sudo 群組（下面 passwd/user-default-groups），
-### 拿掉這段之後走的是 Debian 預設的 %sudo 規則（要密碼）；真正的密碼由
-### Stage 2（day1 Packer provisioner）用 chpasswd 設定，day0 這份共用
-### image 階段還不知道每台 VM 各自要用的密碼是什麼。
+### 2026-12-21（當天定案兩次，這是最終版本）：charlie 的 NOPASSWD
+### sudoers.d 規則——跟舊版（已刪）語意不同：舊版是這個帳號永久、真正
+### 部署後都還留著的免密碼 sudo；這裡的 charlie-stage2-bootstrap
+### 規則**只活在 day0/day1 build 期間**，是純粹的 build-time 鷹架，不是
+### 這個帳號最終的安全模型——day0 自己的 Packer provisioner（輪詢
+### firstboot 標記檔案）/shutdown_command、day1（Stage 2）shell
+### provisioner 裝 day1.deb 那整段，一路到 chpasswd -e 寫入這台 VM 真正
+### 密碼之前的所有 sudo 呼叫，全部靠這條規則；day1 Packer 範本的
+### shutdown_command 會在這次 build 最後一步，同一個 sudo 呼叫裡先刪掉
+### 這個檔案、才 poweroff（見 custom/day1/packer/debian.pkr.hcl 自己的
+### 說明）——真正部署出去的 VM 完全不帶這條規則，sudo 一律要密碼。
+### 選這條路、不選「process memory 傳遞一組真正密碼」的理由見上面
+### passwd/user-password-crypted 那段：Packer 完全不懂加密機制，明文
+### 終究要出現在它自己的行程環境裡，傳輸過程加不加密治不了這個結構性
+### 死結；NOPASSWD 這條路完全不需要傳遞任何密碼，從根本上迴避問題。
 d-i preseed/late_command string \
   mkdir -p /target/home/{{ vm_user }}/.ssh; \
   echo '{{ builder_public_key }}' > /target/home/{{ vm_user }}/.ssh/authorized_keys; \
   chmod 700 /target/home/{{ vm_user }}/.ssh; \
   chmod 600 /target/home/{{ vm_user }}/.ssh/authorized_keys; \
   in-target chown -R {{ vm_user }}:{{ vm_user }} /home/{{ vm_user }}/.ssh; \
+  echo '{{ vm_user }} ALL=(ALL) NOPASSWD: ALL' > /target/etc/sudoers.d/charlie-stage2-bootstrap; \
+  chmod 440 /target/etc/sudoers.d/charlie-stage2-bootstrap; \
   sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /target/etc/ssh/sshd_config; \
   sed -i '/^Port /d' /target/etc/ssh/sshd_config; \
   echo 'Port {{ vm_ssh_port }}' >> /target/etc/ssh/sshd_config; \

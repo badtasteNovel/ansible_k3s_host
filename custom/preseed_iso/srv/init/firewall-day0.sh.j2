@@ -56,20 +56,23 @@ fi
 #     擋死——實測真的撞到這個 bug：防火牆套用之後，host 端用同一把建置
 #     金鑰、同一個 port 連過去，連 SSH banner 都收不到，build 卡死在那裡
 #     永遠不會觸發 Packer 的自動 poweroff；
-# (2) SSH port——只准 WireGuard peer 子網，跟 sshd 自己的 ListenAddress
-#     鎖定是同一個不變量，ufw 只是再加一層。這條（跟下面 (4) 的 chrony）
-#     包在 wireguard_cluster_cidr is defined 底下：這個值是 Stage 2 表單
-#     現場填的（沒有預設值，表單強迫每次從空白打一次），day0.yml 渲染
-#     這份檔案時表單根本還不存在，而且 day0 映像檔上 WireGuard 本來就
-#     還沒設定（unit disabled、沒有 conf、連 authorized_keys 都沒有），
-#     放行任何網段都是死規則——以前這裡拿一個寫死的 fallback 網段
+# (2) SSH port——WireGuard peer 子網（跟 sshd 自己的 ListenAddress 鎖定
+#     是同一個不變量，ufw 只是再加一層）跟 lan_subnet 都放行，不是只有
+#     WireGuard 才能連。這條（跟下面 (4) 的 chrony）包在
+#     wireguard_cluster_cidr is defined 底下：這個值是 Stage 2 表單現場
+#     填的（沒有預設值，表單強迫每次從空白打一次），day0.yml 渲染這份
+#     檔案時表單根本還不存在，而且 day0 映像檔上 WireGuard 本來就還沒
+#     設定（unit disabled、沒有 conf、連 authorized_keys 都沒有），放行
+#     任何網段都是死規則——以前這裡拿一個寫死的 fallback 網段
 #     （10.106.0.0/24）硬渲染出來，結果 Stage 2 重跑時舊規則沒被清掉，
 #     真機上看到兩個「wg-cluster 網段」並存（debian-stage-a62d637a 實際
 #     撞到），所以 fallback 整個刪掉、day0 渲染時直接跳過這兩行；
-#     range_qemu_gateway 同上，無條件放行；lan_subnet 則仍然只有 range
-#     才放（這條是真正跟「正式/stage vs. 靶場」這個區分有關的規則，留著
-#     deploy_environment=='range' 閘門——如果之後
-#     range 換成真正的 bridge/tap 網路模式，才會真的用到這條）；
+#     range_qemu_gateway 同上，無條件放行。lan_subnet 這條（2026-12-22
+#     定案）原本只有 deploy_environment=='range' 才放——使用者指出這樣
+#     正式/stage 環境會變成唯一的進入手段只剩 WireGuard，WireGuard 本身
+#     出狀況（隧道沒接通、控制端那側設定出錯）就直接把自己鎖在外面，
+#     而內網本來就是受信任的環境，不值得為了這個邊角情況冒「登不進去」
+#     的風險，所以拿掉 deploy_environment 的閘門，三個環境一律放行；
 # (3) ansible-runner 用來 SSH 回這台 VM 自己的那條連線（EE 容器現在接的
 #     是 ansible-builder-network，不是 --network=host，見
 #     inventory/ansible_runner.ini 的說明）；
@@ -99,9 +102,7 @@ ufw allow from {{ lan_subnet }} to any port {{ wireguard_basic_listen_port }} pr
 ufw allow from {{ wireguard_cluster_peer_subnet }} to any port {{ vm_ssh_port }} proto tcp
 {% endif %}
 ufw allow from {{ range_qemu_gateway }} to any port {{ vm_ssh_port }} proto tcp
-{% if deploy_environment == 'range' %}
 ufw allow from {{ lan_subnet }} to any port {{ vm_ssh_port }} proto tcp
-{% endif %}
 ufw allow from 10.90.0.0/24 to 10.90.0.1 port {{ vm_ssh_port }} proto tcp
 {% if wireguard_cluster_cidr is defined %}
 ufw allow from {{ wireguard_cluster_peer_subnet }} to any port 123 proto udp

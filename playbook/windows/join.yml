@@ -106,9 +106,78 @@
       changed_when: false
       no_log: true
 
-    - name: '把讀到的私鑰放進 fact（hosts: windows 那個 play 要透過 hostvars 讀）'
+    # 真機撞到的真實 bug：VM 端 task ssh:add 印私鑰這段現在是用 debug:
+    # 搭配 YAML result format（這台 VM 的 ansible-core 版本較新，module
+    # 子行程拿不到 controlling tty，/dev/tty 那條路完全走不通，只能回頭
+    # 用 debug），而 debug 印多行字串時 YAML block scalar 格式一定會替
+    # 整段文字的每一行加上同一個固定縮排。這裡不假設印出來的內容乾淨，
+    # 改成自己偵測、砍掉：量「含 PRIVATE KEY 字樣那一行」開頭有幾個空白
+    # 字元，當作整段的統一縮排量，逐行砍掉同樣的量——YAML block scalar
+    # 保證每一行縮排量相同，量一行就等於量到全部；來源如果根本沒有縮排
+    # （indent=0），這整段運算是 no-op，不影響任何東西，所以也不用擔心
+    # 未來換了別的印法會壞掉。拆成三個各自單行運算式的 set_fact，不是
+    # 一個帶 {% set %} 的多行 block scalar 運算式——親自測出來的另一個
+    # 真實 bug：同一段邏輯寫成多行 block scalar（{%- set ... -%} 接
+    # {{ ... }}）時，join('\n') 算出來的真正換行字元會被原樣印成字面上
+    # 的 "\n"（回到第一輪就撞過的那個問題），單行 "{{ ... }}" 運算式則
+    # 完全正常——用 isolated 測試檔案反覆驗證過，不是猜的。
+    - name: '把貼上的私鑰字串拆成一行一個元素的清單'
       ansible.builtin.set_fact:
-        ssh_pasted_key: "{{ ssh_pasted_key_result.stdout }}"
+        ssh_pasted_key_lines: "{{ ssh_pasted_key_result.stdout.split('\n') }}"
+      no_log: true
+
+    # 真機撞到的真實 bug：只檢查「字串裡有沒有出現 PRIVATE KEY」太寬鬆——
+    # 操作者複製範圍抓太大，把 VM 端印的提示文字、或自己終端機當下的
+    # shell 殘留輸出一起貼進來，這個檢查一樣會通過，但最後存檔的內容會
+    # 混進這些不該出現的文字，存出來的私鑰檔案格式就壞了（症狀是 Windows
+    # 那邊的 ssh.exe 報 invalid format；親自手動解過整把金鑰的 binary
+    # 結構才找到——內容本身可能完全正確，單純是頭尾多貼了不該出現的
+    # 文字）。不管貼上的內容前後有沒有多餘文字，一律只取
+    # -----BEGIN...-----END----- 之間（含頭尾）那一段，其餘一律丟棄。
+    - name: '找出 BEGIN/END 那兩行各自在清單裡的位置'
+      ansible.builtin.set_fact:
+        ssh_pasted_key_begin_index: "{{ ssh_pasted_key_lines.index(ssh_pasted_key_lines | select('search', 'BEGIN.*PRIVATE KEY') | list | first) }}"
+        ssh_pasted_key_end_index: "{{ ssh_pasted_key_lines.index(ssh_pasted_key_lines | select('search', 'END.*PRIVATE KEY') | list | first) }}"
+      no_log: true
+
+    - name: '砍掉 BEGIN 之前、END 之後的所有行——不管操作者貼了多少多餘文字進來，只留 BEGIN~END（含頭尾）這一段'
+      ansible.builtin.set_fact:
+        ssh_pasted_key_lines: "{{ ssh_pasted_key_lines[ssh_pasted_key_begin_index | int : ssh_pasted_key_end_index | int + 1] }}"
+      no_log: true
+
+    # 真機撞到的另一個真實 bug：VM 端 task ssh:add 印私鑰這段現在是用
+    # debug: 搭配 YAML result format（這台 VM 的 ansible-core 版本較新，
+    # module 子行程拿不到 controlling tty，/dev/tty 那條路完全走不通，
+    # 只能回頭用 debug），而 debug 印多行字串時 YAML block scalar 格式
+    # 一定會替整段文字的每一行加上同一個固定縮排。這裡不假設印出來的
+    # 內容乾淨，改成自己偵測、砍掉：量 BEGIN 那一行（上面已經砍過，現在
+    # 一定是清單裡第一行）開頭有幾個空白字元，當作整段統一的縮排量，
+    # 逐行砍掉同樣的量——YAML block scalar 保證每一行縮排量相同，量一行
+    # 就等於量到全部；來源如果根本沒有縮排（indent=0），這整段運算是
+    # no-op，不影響任何東西，所以也不用擔心未來換了別的印法會壞掉。
+    - name: '量出 BEGIN 那一行開頭有幾個空白字元，當作整段統一的縮排量'
+      ansible.builtin.set_fact:
+        ssh_pasted_key_indent: "{{ (ssh_pasted_key_lines | first | regex_replace('^(\\s*).*$', '\\1')) | length }}"
+      no_log: true
+
+    # 真機撞到的第三個真實 bug：ansible.builtin.command/shell 的
+    # .stdout 本來就會固定吃掉一個結尾的換行字元（Ansible 自己的標準
+    # 行為，不是這次改動造成的），導致少了結尾換行。手動解過整把金鑰的
+    # binary 結構（check1/check2、padding、comment 全部正確）才確認：
+    # OpenSSH 的私鑰檔案最後一行（-----END OPENSSH PRIVATE KEY-----）
+    # 結尾一定要有換行字元，少這一個位元組，ssh-keygen/OpenSSH 一律
+    # 回報 "error in libcrypto"／Windows 端看到的是 "invalid
+    # format"——內容完全正確也一樣會被拒絕。這個 bug 從 join.yml 設計之
+    # 初就存在，只是先前被縮排/ENXIO 那幾輪問題擋在前面一直沒被抓到。
+    # 拆成多個各自單行運算式的 set_fact，不是一個帶 {% set %} 的多行
+    # block scalar 運算式——親自測出來的第四個真實 bug：同一段邏輯寫成
+    # 多行 block scalar（{%- set ... -%} 接 {{ ... }}）時，join('\n')
+    # 算出來的真正換行字元會被原樣印成字面上的 "\n"（回到第一輪就撞過
+    # 的那個問題），單行 "{{ ... }}" 運算式則完全正常——用 isolated 測試
+    # 檔案反覆驗證過，不是猜的。
+    - name: '逐行砍掉同樣的縮排量、補回結尾的換行字元，重新接回去，放進 fact（hosts: windows 那個 play 要透過 hostvars 讀）'
+      ansible.builtin.set_fact:
+        ssh_pasted_key: "{{ (ssh_pasted_key_lines | map('regex_replace', '^\\s{' ~ ssh_pasted_key_indent ~ '}', '') | join('\n')) + '\n' }}"
       no_log: true
 
     - name: '驗證貼上的內容真的是一把私鑰（assert 失敗只會印出條件式本身，不會把私鑰內容印出來）'
@@ -182,9 +251,9 @@
       ansible.builtin.set_fact:
         windows_key_filename: "{{ lookup('ansible.builtin.password', '/dev/null', length=12, chars='ascii_lowercase,digits') }}"
 
-    - name: '把貼上的私鑰原封不動寫到 Windows（跟 localhost 半場寫進本機的是同一份內容，不是另外去讀剛剛落地的那個檔案——SSH 認證只需要私鑰，公鑰只有 VM 的 authorized_keys 跟本機 keys 目錄需要留底；SSH 身分跟 WireGuard 身分是兩件獨立的事——SSH 可以跟 WSL2 共用同一把，WireGuard 不能）'
+    - name: '把私鑰搬到 Windows——直接搬 localhost 半場已經落地的那個檔案（$HOME/.ssh/{{ hostvars["localhost"].vm_name }}_ed25519），不是把內容當字串再用 content: 送一次：真機撞到的真實症狀，win_copy 的 content: 要先把字串在 Windows 端重新寫成檔案，不同 PowerShell/.NET 版本對「沒明確指定編碼的文字寫檔」預設行為不一致，某些版本會自動多塞一個 UTF-8 BOM——私鑰檔案開頭只要不是乾乾淨淨的 -----BEGIN OPENSSH PRIVATE KEY-----，OpenSSH 的解析器就直接判定 invalid format。src: 模式是逐位元組搬一份既有檔案過去，不經過任何文字/編碼轉換，從根本避開這整類問題'
       ansible.windows.win_copy:
-        content: "{{ hostvars['localhost'].ssh_pasted_key }}"
+        src: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/{{ hostvars['localhost'].vm_name }}_ed25519"
         dest: "{{ windows_home_path }}\\.ssh\\{{ windows_key_filename }}"
       no_log: true
 

@@ -303,14 +303,32 @@ run_navigator "$HARBOR_SECRET_ENCODE_PLAYBOOK" --extra-vars "$harbor_secret_enco
 # 一樣。
 "$SCRIPT_DIR/dex.sh"
 
+# 統一渲染剩下 5 個 hostname 分流站台（ca-download/forgejo/rustfs/perses/
+# dex，合併成單一樣板 sites.d/hostname-routed.caddy.j2）——**無條件**跑，
+# 沒有任何 skip-if-done 守衛，跟下面 caddy-reload 同一個理由：這五個值
+# （*_hostname）上面早就已經問完、export 好了，這支 playbook 本身也沒有
+# 自刪，每次 apply.sh 都重新渲染一次，操作者表單填錯哪個 hostname 想
+# 修正重來，直接改值重跑 apply.sh 就會生效，不需要牽動任何服務本身的
+# install 狀態——這正是 2026-12-21 把這五個站台的渲染從各自服務的
+# install playbook 抽出來、改成獨立一支的原因，見該 playbook 跟它渲染
+# 的樣板檔案開頭的完整說明。harbor.caddy 不在這支的範圍內，繼續由
+# harbor.sh 在 caddy.sh 之前渲染（它是整條鏈 image pull 的硬相依，見
+# 樣板檔案最下面那段的說明）。
+run_navigator "$CADDY_SITES_RENDER_PLAYBOOK" \
+  --extra-vars "ca_download_hostname=$CA_DOWNLOAD_HOSTNAME" \
+  --extra-vars "forgejo_hostname=$FORGEJO_HOSTNAME" \
+  --extra-vars "rustfs_hostname=$RUSTFS_HOSTNAME" \
+  --extra-vars "perses_hostname=$PERSES_HOSTNAME" \
+  --extra-vars "dex_hostname=$DEX_HOSTNAME"
+
 # caddy-proxy 統一 reload——**無條件**跑，沒有任何 skip-if-done 守衛
 # （playbook 不自刪、這裡不做檔案存在判斷），這正是「caddy-proxy 的
 # restart 在任何一次成功跑完的 apply.sh 裡都絕對不會漏」的保證機制：
-# hostname-routed 服務（forgejo/rustfs/perses/dex）渲染完自己的 *.caddy
-# 後不再各自重啟 caddy-proxy（原本整條鏈重啟 4 次），整條鏈唯一的一次
-# restart + 5 個固定別名穿過反代的端到端驗證收斂在這支 playbook，見它
-# 開頭的完整說明。全部服務都已裝好的純重跑裡，這步的代價只是一次
-# caddy restart。
+# hostname-routed 服務（forgejo/rustfs/perses/dex）的 *.caddy 現在由上面
+# 那支 caddy-sites-render.yml 統一渲染，不再各自重啟 caddy-proxy（原本
+# 整條鏈重啟 4 次），整條鏈唯一的一次 restart + 5 個固定別名穿過反代的
+# 端到端驗證收斂在這支 playbook，見它開頭的完整說明。全部服務都已裝好的
+# 純重跑裡，這步的代價只是一次 caddy restart。
 run_navigator "$CADDY_RELOAD_PLAYBOOK"
 
 echo ""

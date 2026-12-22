@@ -1,7 +1,9 @@
-# ci-daemon（buildkitd）的 site 設定——跟 harbor.caddy.j2/forgejo.caddy.j2
-# 長得像（都是 .j2），但渲染時機不一樣：harbor/forgejo 那兩份要等 VM 開機
-# 後，表單填了 harbor_hostname/forgejo_hostname 才知道值，只能留著 .j2
-# 等各自的 xxx-install.yml 在 VM 上現場渲染；ci-daemon 完全沒有「要等表單」
+# ci-daemon（buildkitd）的 site 設定——跟 harbor.caddy.j2/
+# hostname-routed.caddy.j2 長得像（都是 .j2），但渲染時機不一樣：
+# harbor.caddy.j2 要等 VM 開機後、表單填了 harbor_hostname 才知道值，只能
+# 留著 .j2 等 harbor-reverse-proxy.yml 在 VM 上現場渲染；
+# hostname-routed.caddy.j2 同理，等 caddy-sites-render.yml 現場渲染；
+# ci-daemon 完全沒有「要等表單」
 # 的值（沒有操作者能改的 hostname 表單欄位——k3s cluster 的 buildctl
 # client 2026-12-15 起改成連 ci-daemon.svc.internal 這個寫死的固定別名，
 # 不是操作者填的 _hostname，見本檔案下面 on_demand 那段的完整理由），
@@ -9,8 +11,9 @@
 # {{ ci_daemon_buildkit_port }} 全部 build time 就確定，所以直接由
 # control-panel/debian/debian.yml 在裝機前渲染成同名、無 .j2 的正式檔案，
 # 跟著 ISO 一起進去——VM 開機後看到的就已經是渲染完成的檔案，
-# ci-daemon-install.yml 完全不用管這個檔案的存在（不像 rustfs-install.yml
-# 還要自己渲染/刪除 rustfs.caddy.j2）。這兩個值的單一源頭分別是
+# ci-daemon-install.yml 完全不用管這個檔案的存在（不像
+# hostname-routed.caddy.j2 要靠獨立的 caddy-sites-render.yml 現場渲染）。
+# 這兩個值的單一源頭分別是
 # var/caddy-proxy.yaml（第一個）跟 var/ci-daemon.yaml（第二個），不要繞過
 # 這份檔案直接改別處的字面值。
 #

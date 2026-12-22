@@ -12,8 +12,13 @@
 # $HOME 解析到哪裡都還沒驗證過——明確寫死掛進來的 /data，不用去猜隱性
 # 預設值算出來的路徑對不對。
 #
-# import sites.d/*.caddy：每個服務各自一個檔案（跟 nginx 的 conf.d 慣例
-# 一樣），以後新增服務直接多放一個 .caddy 檔案，不用動這份主設定檔。
+# import sites.d/*.caddy：以後新增服務直接多放一個 .caddy 檔案，不用動
+# 這份主設定檔——大致是 nginx 的 conf.d 慣例，但不強求一個服務一個檔案：
+# hostname-routed.caddy.j2（ca-download/forgejo/rustfs/perses/dex 五個站台
+# 合併渲染，見該檔案開頭的完整說明）證明了這幾個站台渲染時機/內容模式
+# 一致時，合併成一份檔案反而比各自一份少很多重複說明；harbor.caddy 繼續
+# 獨立一份是因為它是整條 apply.sh 鏈的硬相依，渲染時機跟其他五個不一樣
+# （見 hostname-routed.caddy.j2 最下面那段），不是巧合漏合併。
 #
 # 裸 IP 連線（curl https://<位址>:443，沒帶 --resolve/-H 指定 hostname）
 # 不會帶 SNI——IP literal 依 RFC 6066 本來就不能放進 SNI 欄位。這裡曾經

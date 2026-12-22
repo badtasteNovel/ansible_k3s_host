@@ -73,7 +73,7 @@
 # 來源換成 Traefik 而已。
 #
 # port 直接寫死 8443（= config.sh 的 CADDY_PROXY_INTERNAL_PORT 常數），
-# 跟 harbor.caddy.j2/forgejo.caddy.j2 監聽的是同一個埠——這個專案目前
+# 跟 harbor.caddy.j2/hostname-routed.caddy.j2 監聽的是同一個埠——這個專案目前
 # 只有這一個埠會被 caddy-proxy 用到，沒有打算之後變成可變值才特別留
 # 模板位。
 :8443 {

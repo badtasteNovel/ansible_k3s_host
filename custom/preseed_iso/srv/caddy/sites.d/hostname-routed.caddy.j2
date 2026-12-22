@@ -1,0 +1,133 @@
+# 5 個「後端是這台 VM 自己的 podman 服務、site address 用表單填的
+# hostname 分流」的 site，合併成一份檔案（2026-12-21，從原本各自獨立的
+# ca-download.caddy.j2/forgejo.caddy.j2/rustfs.caddy.j2/perses.caddy.j2/
+# dex.caddy.j2 五份檔案合併過來）——harbor.caddy 不在這裡，理由見最下面
+# 單獨一段的說明。
+#
+# 為什麼合併：這五個 site block 本身都只有 3-6 行真正的 Caddy 指令
+# （tls internal + reverse_proxy），檔案其餘的篇幅幾乎都是同一段說明在
+# 五份檔案裡重複貼五次（TLS 共用同一張本地 CA、pasta -T 精準轉送讓
+# reverse_proxy 不用管閘道位址、hostname 跟固定別名雙掛同一個 site
+# address）。拆成五份檔案從來不是因為它們彼此需要不同的渲染邏輯——單純
+# 是以前「一個服務一份檔案」這個 nginx conf.d 式的慣例；這五個站台的
+# 渲染時機其實完全一致（見下面「為什麼渲染時機也跟著合併了」那段），拆開
+# 反而是五次重複貼同一段說明，不是五種不同的設定。
+#
+# 為什麼渲染時機也從「各自服務的 install playbook 執行到才渲染」改成
+# 「統一一支獨立的 caddy-sites-render.yml，排在 apply.sh 鏈尾端、
+# caddy-reload.yml 之前」：這五個 site 需要的值——*_hostname 全部是
+# bootstrap-services 表單一次問完的（main.go 在任何服務開始裝之前就已經
+# 問完所有欄位），後端埠（forgejo_internal_http_port/rustfs_console_port/
+# perses_port/dex_port）全部是 var/*.yaml 裡的 build-time 常數，沒有任何
+# 一個值是「必須等某個服務真的裝到那一步才會知道」的——所以渲染這五份
+# site 設定，從來就沒有必要被綁死在各自服務一次性、成功就自刪的 install
+# playbook 裡。綁在一起的唯一後果是：操作者如果表單打錯某個 hostname，
+# 想修正重來時，能重渲染這份 site 設定的那支 playbook（例如
+# forgejo-install.yml）早就因為成功裝過而自刪了，沒有入口可以「只重渲染
+# caddy 那段」，只能整個服務重裝。改成獨立、不自刪的 caddy-sites-render.yml
+# （跟 caddy-reload.yml 同一個「apply.sh 無條件呼叫、永不自刪」待遇）之後，
+# 修正路徑變成：改答案 → 單獨重跑這支 playbook → 重跑 caddy-reload.yml，
+# 不需要牽動任何服務本身的安裝狀態。
+#
+# 這份 .j2 本身也刻意不會被刪掉（跟以前五份各自渲染完就自己刪掉 .j2 原始
+# 樣板的做法不一樣）——它是 caddy-sites-render.yml 每次 apply.sh 都會重新
+# 渲染的活樣板，不是一次性用完即丟的東西，見該 playbook 開頭的說明。
+#
+# ────────────────────────── 五個 site 共用的設定 ──────────────────────────
+# tls internal：全部共用同一張 Caddy 自己內建的本地 CA（見 Caddyfile 的
+# storage file_system 設定）——不是每個 site 各自生一張。
+#
+# reverse_proxy 127.0.0.1:<port>：caddy-proxy 容器的 Network= 是
+# pasta:-T,...（精準轉送單一埠，見 caddy-proxy-install.yml 開頭的完整
+# 說明），容器內部打 127.0.0.1:<port> 會被轉送到 host 真正發布這個埠的
+# 地方，不需要閘道位址這個概念；每個 <port> 都是對應服務自己的 install
+# playbook 把容器發布到 127.0.0.1 的那個 host 端埠。
+#
+# <service>_service_alias（var/global/service-aliases.yaml 的固定常數，
+# 不受 <service>_hostname/tld 影響）跟對應的 *_hostname 同時掛在同一個
+# site block 上——人類瀏覽器還是打表單填的 hostname，但 k3s 側
+# （node-local-dns 的 customDomains）只認這個不會變的別名，見該檔案開頭
+# 「DNS 不能是服務的唯一識別值」那段完整說明。
+
+# ────────────────────────── CA 憑證下載頁 ──────────────────────────
+# 純靜態網頁，讓操作者自己的機器（不是這台 VM 本機）能下載 trust-local-ca
+# 這支小工具（linux/windows 各一份，見 custom/scripts/trust-local-ca/main.go），
+# 執行時自己去抓這張 Caddy 自己簽發的本地 CA、顯示指紋、裝進系統信任庫，
+# 裝好之後瀏覽器連其他 *.internal 網址就不會再跳 TLS 警告。k3s 不是消費者
+# （純粹是給人看的下載頁，不是任何 k3s 服務要連的東西）。
+#
+# root/file_server 指到 /etc/caddy/static——這是容器內部的路徑，不是 host
+# 上的 {{ caddy_proxy_home }}/static；caddy-proxy-install.yml 的 Quadlet
+# 定義另外把後者 bind mount 到這個路徑（跟 sites.d 掛進 /etc/caddy/sites.d
+# 同一個道理）。index.html/trust-local-ca/trust-local-ca.exe 三個檔案是
+# debian.yml 在控制節點交叉編譯/複製好、跟著整棵 srv/ 樹裝機前就注入的；
+# ca.crt 是 caddy-proxy-install.yml 在這張 CA 第一次生成之後才現場複製
+# 進去的（見該檔案「信任庫」那段），裝機當下還不存在——trust-local-ca
+# 執行時會向這個頁面自己要這份 ca.crt，見該程式開頭的完整說明。
+#
+# 已知的雞生蛋限制：這個頁面本身也是透過同一張自簽 CA 做 tls internal，
+# 第一次連線瀏覽器一樣會跳憑證警告——操作者要先手動接受一次警告才能
+# 打開這個頁面，裝完 CA 之後的連線才不會再跳。這是自簽 CA 透過 HTTPS
+# 自我發佈的固有限制，不是這個設定的 bug。
+{{ ca_download_hostname }}:{{ caddy_proxy_internal_port }}, {{ ca_download_service_alias }}:{{ caddy_proxy_internal_port }} {
+	tls internal
+	root * /etc/caddy/static
+	file_server
+}
+
+# ────────────────────────── Forgejo ──────────────────────────
+# Forgejo 自己完全不碰 TLS，只在 loopback 上講明文 HTTP（見
+# forgejo-install.yml 寫的 podman-compose.yml，-p 127.0.0.1:
+# {{ forgejo_internal_http_port }}:3000）。
+{{ forgejo_hostname }}:{{ caddy_proxy_internal_port }}, {{ forgejo_service_alias }}:{{ caddy_proxy_internal_port }} {
+	tls internal
+	reverse_proxy 127.0.0.1:{{ forgejo_internal_http_port }}
+}
+
+# ────────────────────────── RustFS（GUI，9001） ──────────────────────────
+# 這份只接 GUI 主控台（9001，-p 127.0.0.1:{{ rustfs_console_port }}:
+# {{ rustfs_console_port }}）。S3 API（9000）是完全獨立的另一份站台
+# ——sites.d/rustfs-s3.caddy（獨立高位埠，不走 hostname 分流，debian.yml
+# 裝機前就渲染好，跟這份的渲染時機完全不同），給 wg-cluster 側的外部消費者
+# 動態建 bucket 用，見該檔案跟 var/caddy-proxy.yaml 的
+# caddy_proxy_rustfs_s3_port 說明。兩份互不相干——這份管「人用瀏覽器連
+# 主控台」，那份管「程式用 S3 SDK 連 API」。
+{{ rustfs_hostname }}:{{ caddy_proxy_internal_port }}, {{ rustfs_service_alias }}:{{ caddy_proxy_internal_port }} {
+	tls internal
+	reverse_proxy 127.0.0.1:{{ rustfs_console_port }}
+}
+
+# ────────────────────────── Perses ──────────────────────────
+{{ perses_hostname }}:{{ caddy_proxy_internal_port }}, {{ perses_service_alias }}:{{ caddy_proxy_internal_port }} {
+	tls internal
+	reverse_proxy 127.0.0.1:{{ perses_port }}
+}
+
+# ────────────────────────── Dex ──────────────────────────
+# :{{ caddy_proxy_internal_port }} 一定要寫——Caddyfile 全域沒有設
+# https_port，不帶 port 的 site address 預設綁 443，但容器真正收到流量的
+# 埠是 8443（LAN/WireGuard 打 443 會被 NAT REDIRECT 到 8443 才進容器，
+# 見 caddy-proxy-install.yml 的 NAT 說明）——漏寫的話這個 site 綁在一個
+# 沒有流量的 443 listener 上，8443 上的 dex 請求全部 fallthrough 進
+# catch-all、被轉去 k3s traefik 回 502（2026-12-14 實機撞過：dex 本體
+# 活得好好的、loopback 直打 200，穿 caddy 卻 502，caddy error log 的
+# upstream 是 127.0.0.1:30080 才抓到）。合併進這份檔案之後這個教訓一樣
+# 適用，五個 block 現在全部都有寫 port，別再漏掉。
+{{ dex_hostname }}:{{ caddy_proxy_internal_port }}, {{ dex_service_alias }}:{{ caddy_proxy_internal_port }} {
+	tls internal
+	reverse_proxy 127.0.0.1:{{ dex_port }}
+}
+
+# ────────────────────────── 為什麼 harbor.caddy 不在這裡 ──────────────────────────
+# harbor.caddy 看起來跟這五個是同一類（hostname 分流、表單填的值、tls
+# internal + reverse_proxy），但它是整條 apply.sh 鏈的硬相依：harbor_registry
+# 這個 hostname 從 harbor_install() 算出來那一刻起，openbao.sh 的 image
+# pull、後面每一個服務的 pull_and_save_via_harbor() 全部要穿過 caddy-proxy
+# 打這個名字才拉得到 image（經由 Harbor 的 pull-through cache）。如果把
+# harbor.caddy 的渲染也挪到這支合併檔案、挪到 apply.sh 鏈尾端才做，caddy
+# 第一次啟動到鏈尾端這段期間，harbor_registry 這個名字在 caddy-proxy 上
+# 完全沒有對應的 site，打過去只會落進 catch-all 轉給 k3s 的 Traefik——
+# 整條鏈從 harbor_pull_caddy_image() 開始就會全部失敗。所以 harbor.caddy
+# 繼續留在它自己獨立的 harbor.caddy.j2/harbor-reverse-proxy.yml，繼續由
+# harbor.sh 的 harbor_install() 在 caddy.sh 啟動 caddy-proxy**之前**呼叫，
+# 不要因為「看起來可以合併」就把它搬過來。

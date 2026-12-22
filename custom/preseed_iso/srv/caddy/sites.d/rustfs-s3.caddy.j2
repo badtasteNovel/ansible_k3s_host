@@ -4,8 +4,9 @@
 # var/caddy-proxy.yaml 的 caddy_proxy_rustfs_s3_port 說明），
 # {{ caddy_proxy_rustfs_s3_port }}/{{ rustfs_s3_port }} 全部 build time 就
 # 確定，所以直接由 control-panel/debian/debian.yml 在裝機前渲染，跟著 ISO
-# 一起進去——rustfs-install.yml 完全不用管這個檔案的存在（它自己要管的是
-# rustfs.caddy.j2 那份 hostname 分流的主控台 site，兩份互不相干）。
+# 一起進去——rustfs-install.yml 完全不用管這個檔案的存在（hostname 分流
+# 的主控台 site 現在合併進 hostname-routed.caddy.j2，由獨立的
+# caddy-sites-render.yml 統一渲染，兩份互不相干）。
 #
 # 為什麼存在：wg-cluster 側的外部消費者要動態建 bucket、之後持續讀寫
 # （第一個消費者是 k3s agent-node 的備份 bucket——名字對應 agent 身份，
@@ -46,9 +47,10 @@
 # 會貢獻任何 subject 進 apps.tls.automation.policies。k3s 側的消費者連的
 # 是 rustfs.svc.internal 這個固定別名（var/global/service-aliases.yaml，
 # node-local-dns 會把它解到 wg_cluster_vm_address）——這個別名其實已經被
-# rustfs.caddy.j2（主控台 site）宣告成 site address、會在 Caddy 啟動時就
-# 簽好憑證，但那份檔案是 rustfs-install.yml 執行期才渲染的，這裡不依賴
-# 它的渲染時機，自己帶 on_demand 兜底。tls internal 是本機自己的 CA，
+# hostname-routed.caddy.j2（主控台 site 那個 block）宣告成 site address、
+# 會在 Caddy 啟動時就簽好憑證，但那份檔案是獨立的 caddy-sites-render.yml
+# 在 apply.sh 鏈尾端才渲染的，這裡不依賴它的渲染時機，自己帶 on_demand
+# 兜底。tls internal 是本機自己的 CA，
 # 沒有外部濫用疑慮，不需要額外的 ask 授權端點。還沒有拿真正的 wg-cluster
 # 側消費者實機驗證過這條路徑（S3 SigV4 簽名經過 caddy 反代——SigV4 簽的是
 # Host header 跟路徑，反代沒改寫這兩者，理論上簽名不會壞，但沒實測過）。

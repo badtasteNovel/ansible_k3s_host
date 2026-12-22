@@ -84,19 +84,19 @@
   gather_facts: false
 
   vars_files:
-    # 這四份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
+    # 這三份原封不動複製自 playbook/control-panel/debian/var/*.yaml（見
     # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
     # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
-    # 檔案。caddy_proxy_internal_port 現在直接從 var/caddy-proxy.yaml
-    # 來（渲染 perses.caddy 要用），不用再像以前那樣在這裡另外寫一個
-    # 重複的 vars: 字面值。
+    # 檔案。caddy_proxy_internal_port/perses_service_alias 原本也是這裡讀
+    # 的（渲染 perses.caddy 要用），那個 task 2026-12-21 合併進
+    # sites.d/hostname-routed.caddy.j2、搬給獨立的 caddy-sites-render.yml
+    # 在 apply.sh 鏈尾端統一渲染了（見該樣板檔案開頭的完整說明），這支
+    # 不再需要 var/caddy-proxy.yaml/service-aliases.yaml 這兩份。
     - /srv/ansible/var/perses.yaml
     - /srv/ansible/var/images.yaml # perses_image
     - /srv/ansible/var/prometheus.yaml # prometheus_port
-    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_internal_port
     - /srv/ansible/var/harbor.yaml # vm_harbor_mount_path——只在 install_harbor=true 時渲染 harbor.yaml 這個 dashboard 才用得到，但這份檔案本身是無條件複製進來的永久共用基礎設施（跟 harbor-install.yml 自己載入它同一個道理），不需要額外用 when 包住這個 vars_files 項目
     - /srv/ansible/var/rustfs.yaml # vm_rustfs_storage_mount_path——RustFS 跟 caddy-proxy/WireGuard 同一層級，是強制安裝的服務，不像 Harbor 那樣有 install_harbor 這種「本機裝還是接外部既有的」分支，所以下面渲染 provisioning/rustfs.yaml 這個 dashboard 不需要任何 when 條件，永遠會寫
-    - /srv/ansible/var/global/service-aliases.yaml # perses_service_alias——渲染 perses.caddy 要用，見該檔案開頭「DNS 不能是服務的唯一識別值」那段說明
 
   # install_harbor 這個變數（下面「渲染 provisioning/harbor.yaml」那個 task
   # 的 when 條件）沒有在這裡給預設值，是 perses.sh 用 --extra-vars 傳進來
@@ -975,20 +975,10 @@
     # r，不是 x），拿掉了。現在直接靠 UserNS=keep-id:uid=65532,gid=65532
     # 讓容器內的呼叫者本來就是這個資料夾的擁有者，不需要再動任何權限位元。
 
-    # ────────────────────────── 渲染 perses.caddy ──────────────────────────
-    # 跟 harbor.caddy.j2/forgejo.caddy.j2/rustfs.caddy.j2 同一個模式——
-    # perses_hostname 是表單填的值，裝機前渲染不到，等這支執行時才真正渲染。
-
-    - name: '渲染 perses.caddy（perses_hostname 是 perses.sh 用 --extra-vars 傳進來的表單值，裝機前渲染不到）'
-      ansible.builtin.template:
-        src: /srv/caddy/sites.d/perses.caddy.j2
-        dest: /srv/caddy/sites.d/perses.caddy
-        mode: "0644"
-
-    - name: '刪掉 perses.caddy.j2 原始樣板（渲染完就沒用了，留著容易被誤會成還在生效的設定）'
-      ansible.builtin.file:
-        path: /srv/caddy/sites.d/perses.caddy.j2
-        state: absent
+    # ────────────────────────── Caddy site ──────────────────────────
+    # perses.caddy 這個站台設定 2026-12-21 起合併進
+    # sites.d/hostname-routed.caddy.j2，由獨立的 caddy-sites-render.yml 在
+    # apply.sh 鏈尾端統一渲染，不在這支裡做，見該樣板檔案開頭的完整說明。
 
     # ────────────────────────── 起服務 ──────────────────────────
 

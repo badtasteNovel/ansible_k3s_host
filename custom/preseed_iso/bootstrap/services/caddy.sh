@@ -30,12 +30,11 @@ source /srv/ansible/config.sh
 # 才真的吃得到 pull-through cache。
 if [ -f "$CADDY_PROXY_PLAYBOOK" ]; then
   echo "==> 開始安裝 caddy-proxy（ansible-navigator run caddy-proxy-install.yml）..." >&2
-  # ca_download_hostname：caddy-proxy-install.yml 自己渲染 CA 下載頁
-  # （sites.d/ca-download.caddy，見該檔案「信任庫」那段），表單填的值
-  # 要在這裡傳進去，跟 forgejo_hostname 傳進 forgejo-install.yml 同一個
-  # 模式——差別只在這個值是傳給 caddy-proxy-install.yml 自己，不是傳給
-  # 某個後端服務的 install playbook。
-  run_navigator "$CADDY_PROXY_PLAYBOOK" --extra-vars "ca_download_hostname=$CA_DOWNLOAD_HOSTNAME"
+  # ca_download_hostname 不在這裡傳了——ca-download.caddy 這個站台設定
+  # 2026-12-21 起合併進 sites.d/hostname-routed.caddy.j2，由獨立的
+  # caddy-sites-render.yml 在 apply.sh 鏈尾端統一渲染，這支 playbook 自己
+  # 只剩複製 ca.crt 到靜態目錄，不需要知道 hostname。
+  run_navigator "$CADDY_PROXY_PLAYBOOK"
 else
   # $CADDY_PROXY_PLAYBOOK 跑完成功時會自刪自己（見該檔案結尾的說明）——
   # 不存在，代表上一次 apply.sh 呼叫鏈已經成功裝過一次，不用再重裝一次。

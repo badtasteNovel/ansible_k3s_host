@@ -188,7 +188,6 @@
     - /srv/ansible/var/dex.yaml # dex_port
     - /srv/ansible/var/rustfs.yaml # rustfs_console_port——原本是這支檔案自己 vars: 裡複寫的字面值（跟 rustfs-install.yml 自己的字面值靠註解提醒要一起改），使用者要求統一來源後搬進 var/rustfs.yaml，兩邊現在都用 vars_files 讀同一份；2026-12-17 起同一份也供 rustfs_s3_port（第九個 -T，見開頭說明）
     - /srv/ansible/var/global/k3s-ingress.yaml # k3s_traefik_web_node_port——第 8 個 -T 轉送，給 catch-all.caddy.j2 轉去 k3s 的 Traefik 用，見該檔案跟 var/global/k3s-ingress.yaml 開頭的完整說明
-    - /srv/ansible/var/global/service-aliases.yaml # ca_download_service_alias——渲染 ca-download.caddy 時要用，見 sites.d/ca-download.caddy.j2 跟這份檔案自己開頭的完整說明（2026-12-18 新增，其餘 7 個既有別名這支 playbook 從來不需要知道，不是突然要全部讀）
 
   vars:
     # caddy_proxy_https_port/internal_port/internal_http_port/ci_daemon_port/
@@ -201,7 +200,7 @@
     # 全專案就真的只有 var/caddy-proxy.yaml 這一個地方需要改。
     caddy_proxy_sites_dir: "{{ caddy_proxy_home }}/sites.d"
     caddy_proxy_data_dir: "{{ caddy_proxy_home }}/data" # Caddy 自己的資料目錄（CA 私鑰、自動簽發的憑證、OCSP staple），見 Caddyfile 的 storage file_system 設定——一定要是持久、容器重啟後還在的路徑，不然每次重啟都會生出一張新的 CA，之前信任過的人全部要重新信任一次
-    caddy_proxy_static_dir: "{{ caddy_proxy_home }}/static" # CA 下載頁的 file_server root（見 sites.d/ca-download.caddy.j2），裝 index.html/trust-local-ca/trust-local-ca.exe（debian.yml 在控制節點交叉編譯好、跟著 srv/ 樹裝機前就注入）+ ca.crt（這支 playbook 現場複製進去，見下面「信任庫」那段）
+    caddy_proxy_static_dir: "{{ caddy_proxy_home }}/static" # CA 下載頁的 file_server root（站台設定本身在 sites.d/hostname-routed.caddy.j2 裡，見該檔案開頭的完整說明），裝 index.html/trust-local-ca/trust-local-ca.exe（debian.yml 在控制節點交叉編譯好、跟著 srv/ 樹裝機前就注入）+ ca.crt（這支 playbook 現場複製進去，見下面「信任庫」那段）
     # caddy_proxy_image 不在這裡——全專案服務 image 現在統一宣告在
     # var/images.yaml，原封不動複製進 /srv/ansible/var/images.yaml，這支
     # playbook 從 vars_files 讀，不再自己寫死
@@ -435,9 +434,11 @@
     # 給操作者自己的機器（不是這台 VM 本機）下載這張 CA 用——跟上面灌進
     # 系統信任庫是兩件獨立的事：上面那步只解決這台 VM 自己的 podman/curl
     # 信不信任這張 CA，這裡解決的是操作者自己的瀏覽器/系統連 *.internal
-    # 網址會跳 TLS 警告的問題。ca_download_hostname 是表單填的值（見
-    # bootstrap-services/main.go），透過 --extra-vars 傳進來，跟
-    # forgejo_hostname 傳進 forgejo-install.yml 同一個模式。
+    # 網址會跳 TLS 警告的問題。這支只負責把 CA 複製進靜態目錄——
+    # ca-download.caddy 本身的站台設定（ca_download_hostname 是表單填的
+    # 值）2026-12-21 起合併進 sites.d/hostname-routed.caddy.j2，由獨立的
+    # caddy-sites-render.yml 在 apply.sh 鏈尾端統一渲染，不在這支裡做，見
+    # 該樣板檔案開頭的完整說明。
 
     - name: '把 Caddy 自己生成的本地 CA 複製一份到 CA 下載頁的靜態目錄（trust-local-ca/trust-local-ca.exe 執行時會向這個頁面現場 fetch 這份檔案——見 custom/scripts/trust-local-ca/main.go 開頭的說明）'
       ansible.builtin.copy:
@@ -447,17 +448,6 @@
         owner: "{{ caddy_proxy_user }}"
         group: "{{ caddy_proxy_user }}"
         mode: "0644"
-
-    - name: '渲染 ca-download.caddy（caddy-proxy 的 site 設定，要等表單填的 ca_download_hostname）'
-      ansible.builtin.template:
-        src: /srv/caddy/sites.d/ca-download.caddy.j2
-        dest: /srv/caddy/sites.d/ca-download.caddy
-        mode: "0644"
-
-    - name: '刪掉 ca-download.caddy.j2 原始樣板（渲染完就沒用了）'
-      ansible.builtin.file:
-        path: /srv/caddy/sites.d/ca-download.caddy.j2
-        state: absent
 
     # ────────────────────────── 收尾 ──────────────────────────
 

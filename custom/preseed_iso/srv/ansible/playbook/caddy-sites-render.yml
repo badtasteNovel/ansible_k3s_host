@@ -1,0 +1,50 @@
+---
+# 渲染 sites.d/hostname-routed.caddy——ca-download/forgejo/rustfs(GUI)/
+# perses/dex 這五個 hostname 分流站台合併後的單一樣板，見該檔案開頭的
+# 完整說明。這支 playbook 排在 apply.sh 鏈尾端、caddy-reload.yml 之前，
+# 統一呼叫，取代原本「各自服務的 install playbook 執行到才渲染自己那份
+# .caddy.j2」的舊設計。
+#
+# harbor.caddy 不在這支的職責範圍內——它是整條鏈的硬相依（image pull 全
+# 靠它），繼續由 harbor.sh/harbor-reverse-proxy.yml 在 caddy-proxy 啟動
+# **之前**處理，見 hostname-routed.caddy.j2 最下面那段的完整說明。
+#
+# 跟 caddy-reload.yml 同一個待遇：**不自刪、apply.sh 無條件呼叫**。
+# caddy-reload.yml 是刻意對 *_hostname 一無所知的（它自己的開頭說明：
+# 「這支永存的 playbook 拿不到也不該拿，那是表單值」），所以這支渲染
+# 邏輯不能塞進 caddy-reload.yml 本身，必須是它前面另一支獨立的 playbook
+# ——這支專職知道表單填的五個 hostname，caddy-reload.yml 繼續專職
+# 「重啟 + 用五個固定別名做端到端驗證」，兩邊職責不混在一起。
+#
+# 樣板渲染完**不刪除** .j2 原始檔——這是跟舊設計（harbor.caddy.j2/
+# forgejo.caddy.j2/... 渲染完就自刪，拿檔案存不存在當「要不要重渲染」的
+# 等冪性依據）刻意不同的地方：ansible.builtin.template 本身就是冪等的
+# （內容沒變就不會回報 changed），不需要靠刪樣板來避免重渲染。保留 .j2
+# 當作活樣板，讓操作者修正表單填錯的 hostname 之後，能直接重跑這支
+# playbook（進而重跑 caddy-reload.yml）就生效，不需要牽動任何服務本身的
+# install playbook/自刪狀態——這正是把這五個站台從各自服務的 install
+# playbook 裡抽出來的原因，見樣板檔案開頭的完整說明。
+
+- name: '渲染 hostname-routed.caddy（ca-download/forgejo/rustfs/perses/dex 這五個站台合併後的單一樣板，*_hostname 由 apply.sh 用 --extra-vars 傳進來）'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_internal_port
+    - /srv/ansible/var/global/service-aliases.yaml # 五個固定別名（ca_download/forgejo/rustfs/perses/dex）
+    - /srv/ansible/var/forgejo.yaml # forgejo_internal_http_port
+    - /srv/ansible/var/rustfs.yaml # rustfs_console_port
+    - /srv/ansible/var/perses.yaml # perses_port
+    - /srv/ansible/var/dex.yaml # dex_port
+
+  tasks:
+    - name: '渲染 hostname-routed.caddy'
+      ansible.builtin.template:
+        src: /srv/caddy/sites.d/hostname-routed.caddy.j2
+        dest: /srv/caddy/sites.d/hostname-routed.caddy
+        mode: "0644"
+
+    - name: '印出結果（跟著 apply.sh 的輸出一起看得到這段）'
+      ansible.builtin.debug:
+        msg: "hostname-routed.caddy 已渲染（ca-download/{{ forgejo_hostname }}/{{ rustfs_hostname }}/{{ perses_hostname }}/{{ dex_hostname }}）——要等 caddy-reload.yml 重啟 caddy-proxy 才會真的生效"

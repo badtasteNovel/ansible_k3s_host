@@ -115,8 +115,15 @@
     # vars_files 來源」那段的完整說明）。
     - /srv/ansible/var/dex.yaml
     - /srv/ansible/var/images.yaml # dex_image
-    - /srv/ansible/var/caddy-proxy.yaml # caddy_proxy_internal_port——渲染 dex.caddy 的 site address 要用（2026-12-14 實機撞過：dex.caddy 是五個 hostname-routed site 裡唯一沒寫 :port 的，site 綁去沒流量的 443，8443 上的請求 fallthrough 進 catch-all 轉去 k3s traefik 回 502，見 dex.caddy.j2 自己的說明；修好樣板之後這份 vars_files 就是必要的，曾經因為「沒人用」被拿掉過一次，別再拿掉）
-    - /srv/ansible/var/global/service-aliases.yaml # dex_service_alias——渲染 dex.caddy 要用，見該檔案開頭「DNS 不能是服務的唯一識別值」那段說明
+    # var/caddy-proxy.yaml（caddy_proxy_internal_port）原本在這裡是因為
+    # 「渲染 dex.caddy」那個 task 要用——曾經因為「沒人用」被誤刪過一次，
+    # 2026-12-14 補回來過；這次是真的不再需要了，不是重蹈覆轍：那個 task
+    # 本身 2026-12-21 整段搬走了（合併進 sites.d/hostname-routed.caddy.j2，
+    # 由獨立的 caddy-sites-render.yml 在 apply.sh 鏈尾端統一渲染，見該
+    # 樣板檔案開頭的完整說明），不是「這支還留著那個 task 但假裝不需要
+    # 這份 vars_files」。dex.caddy 缺 :port 會 502 的那個教訓原封不動帶
+    # 去了新檔案，見 hostname-routed.caddy.j2 裡 Dex 那段的註解。
+    - /srv/ansible/var/global/service-aliases.yaml # dex_service_alias——issuer 要用（見下面 config.yaml 的 content），不是因為 dex.caddy 了（那個 task 已經搬走，見上一行的說明）
 
   # dex_hostname 沒有在這裡給預設值，是 dex.sh 用 --extra-vars 傳進來的
   # 必填值（跟 harbor_hostname 待遇一樣），見上面開頭的完整說明。
@@ -207,21 +214,11 @@
               hash: "{{ dex_password_hash }}"
               userID: "{{ dex_static_password_user_id }}"
 
-    # ────────────────────────── 渲染 dex.caddy ──────────────────────────
-    # 跟 harbor.caddy.j2/forgejo.caddy.j2/rustfs.caddy.j2/perses.caddy.j2
-    # 同一個模式——dex_hostname 是表單填的值，裝機前渲染不到，等這支執行
-    # 時才真正渲染。
-
-    - name: '渲染 dex.caddy（dex_hostname 是 dex.sh 用 --extra-vars 傳進來的表單值，裝機前渲染不到）'
-      ansible.builtin.template:
-        src: /srv/caddy/sites.d/dex.caddy.j2
-        dest: /srv/caddy/sites.d/dex.caddy
-        mode: "0644"
-
-    - name: '刪掉 dex.caddy.j2 原始樣板（渲染完就沒用了，留著容易被誤會成還在生效的設定）'
-      ansible.builtin.file:
-        path: /srv/caddy/sites.d/dex.caddy.j2
-        state: absent
+    # ────────────────────────── Caddy site ──────────────────────────
+    # dex.caddy 這個站台設定 2026-12-21 起合併進
+    # sites.d/hostname-routed.caddy.j2，由獨立的 caddy-sites-render.yml 在
+    # apply.sh 鏈尾端統一渲染，不在這支裡做，見該樣板檔案開頭的完整說明
+    # （含 2026-12-14 那個「dex.caddy 漏寫 :port 導致 502」的教訓）。
 
     # ────────────────────────── 起服務 ──────────────────────────
 

@@ -40,6 +40,13 @@ tasks:
     desc: "🔑 現場產生一把新的 SSH 金鑰，公鑰加進 authorized_keys、私鑰印出來後立刻從這台 VM 刪除"
     silent: true
     deps: [':require-sudo']
+    env:
+      # 真機撞到的真實症狀：私鑰是多行字串，ansible-playbook 預設的
+      # default stdout callback 在這個情境下會整包用 JSON dump 印結果，
+      # 字串裡原本的換行字元被印成字面上的 "\n"，操作者沒辦法直接複製
+      # 貼上。改用內建的 yaml callback——它一律用乾淨的 YAML block 格式
+      # 印多行字串，不會有這個問題，不需要額外裝任何套件。
+      ANSIBLE_STDOUT_CALLBACK: "yaml"
     cmds:
       - ansible-playbook /srv/ansible/playbook/host/ssh-add.yml
 

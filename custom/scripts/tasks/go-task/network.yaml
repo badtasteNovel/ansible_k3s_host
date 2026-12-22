@@ -5,6 +5,7 @@ tasks:
   wsl:
     desc: "設定這台 WSL2 控制端的網路（修 ip rule 讓 SSH 連得到本機 Windows、k3s agent 用的防火牆/掛載）+ Windows 端的防火牆規則，見 playbook/wsl/network/"
     silent: true
+    deps: [':require-sudo']
     cmds:
       - |
         set -euo pipefail
@@ -35,9 +36,14 @@ tasks:
             -i inventory/windows.ini
         fi
 
+        # deps: [':require-sudo'] 已經在這支 task 開始前把 sudo 時間戳
+        # 預熱過了（根目錄 Taskfile.yaml，互動式 sudo -v），避免時間戳過期
+        # 時 sudo 的一次性 lecture 提示文字混進 --ask-become-pass 的密碼
+        # 提示、讓 Ansible 解析卡住不動。
+
         # --ask-become-pass：network.yml 的第一個 play 在 localhost 上動
-        # ufw/mount/systemd（都要 become: true），跟 task ssh:connect 同一個
-        # 理由，本機的 sudo 不是 NOPASSWD 的話沒這個旗標會直接失敗。
+        # ufw/mount/systemd（都要 become: true），本機的 sudo 不是 NOPASSWD
+        # 的話沒這個旗標會直接失敗。
         ansible-playbook playbook/wsl/network/network.yml \
           --ask-become-pass \
           -i inventory/windows.ini

@@ -42,7 +42,7 @@
 # lg-laravel 的 wsl-agent-network.service 是獨立的兩支，不互相依賴、不
 # 互相覆蓋。
 #
-# 目前有兩條例外規則，判斷準則不太一樣：
+# 目前有三條例外規則，判斷準則不太一樣：
 #   - SSH（22，原本 WinRM 時期是 5985，換成 SSH 之後連線用的 port 變了，
 #     這裡要跟著改，不然這條例外規則對新的連線方式沒有作用）：WSL2 是
 #     「連過去」的那一端，固定的是目的地埠，所以用 `to 127.0.0.1
@@ -67,6 +67,17 @@
 #     namespace 裡就地消化掉了），從來沒有真的送到 `loopback0`（mirrored
 #     networking 橋接回 Windows 的那個介面）——跟這條 SSH 的例外規則
 #     要解的根本問題完全一樣，只是方向相反。
+#   - 靶場 SSH（52222，`task range:deploy` 同一個 passt 多轉一個 TCP 埠，
+#     見 playbook/range/deploy.yml 的 `-t 127.0.0.1/52222`）：跟上面
+#     WireGuard 那條一模一樣的方向——Windows 主動連、WSL2/passt 是
+#     「回覆」的那一端——只是協定從 UDP 換成 TCP，所以沿用同一個模式：
+#     `to 127.0.0.1 ipproto tcp sport 52222`。這條是從「Windows 連
+#     127.0.0.1:52222 timeout、但 WSL2 自己連完全正常」這個真實回報的
+#     症狀反推出來的，症狀跟 WireGuard 當初撞到的一模一樣（回覆封包被
+#     blanket 規則導去 local table、沒有真的送回 `loopback0`），用同一條
+#     已經驗證過有效的規則模式補上這個之前漏掉的 port——**這條規則本身
+#     還沒有在真機上重新驗證過** (unverified)，下一步請跑一次
+#     `task network:wsl` 再重試 Windows 那邊的 SSH。
 #
 # ---------- SSH 金鑰（已搬到 windows-connection.yml，這裡只是留一段指引）----------
 #
@@ -148,6 +159,7 @@
             "to 127.0.0.1 ipproto tcp dport 22 lookup 127"
             "to 127.0.0.1 ipproto udp sport 51820 lookup 127"
             "to 127.0.0.1 ipproto udp sport 51821 lookup 127"
+            "to 127.0.0.1 ipproto tcp sport 52222 lookup 127"
           )
 
           RULES=$(ip rule show)
@@ -182,7 +194,7 @@
             ip rule add pref 0 $RULE
           done
           ip rule add pref 0 $BLANKET_RULE
-          echo "✅ 已修正 ip rule 順序：SSH(22)/WireGuard(51820/51821) 例外規則排在 127.0.0.0/8 → local 之前"
+          echo "✅ 已修正 ip rule 順序：SSH(22)/WireGuard(51820/51821)/靶場SSH(52222) 例外規則排在 127.0.0.0/8 → local 之前"
 
     - name: '立刻執行一次 ip rule 修復腳本'
       become: true
@@ -201,7 +213,7 @@
         mode: "0644"
         content: |
           [Unit]
-          Description=修正 WSL2 mirrored networking 的 ip rule 順序，讓這個專案的 SSH(22)/WireGuard(51820/51821) 連線能跨到本機 Windows（見 playbook/wsl/network/network.yml，跟 lg-laravel 的 wsl-agent-network.service 是獨立的兩支）
+          Description=修正 WSL2 mirrored networking 的 ip rule 順序，讓這個專案的 SSH(22)/WireGuard(51820/51821)/靶場SSH(52222) 連線能跨到本機 Windows（見 playbook/wsl/network/network.yml，跟 lg-laravel 的 wsl-agent-network.service 是獨立的兩支）
           After=network-online.target
           Wants=network-online.target
 

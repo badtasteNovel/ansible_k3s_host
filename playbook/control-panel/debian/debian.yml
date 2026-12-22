@@ -493,6 +493,13 @@
         dest: "{{ day1_payload_dir }}/srv/"
         mode: "0700" # 不能用 0600——實測撞過真的 bug：這個任務底下複製的東西包含大量 shell script（/srv/scripts/、各服務的 *.sh……），mode: "0600" 會無差別把每個檔案的執行位元都抹掉，不管來源檔案本身在 repo 裡是不是標成可執行；0700（不是只放行讀寫、也放行 owner 執行）才能讓這些腳本真的跑得起來。跟舊的單階段設計（late_command 的 `cp -r` 之後整批 `chmod -R 700 /target/srv`）是同一個道理、同一個數值，這裡只是換了個地方做同一件事
 
+    - name: '把 day1_payload_dir/srv/ansible/playbook/host/ 底下的檔案改回可讀——真機撞到的真實 bug：charlie 跑 task ssh:add/task ssh:block-password 時是直接 ansible-playbook（不經過 sudo，見 custom/preseed_iso/home/scripts/ssh.yaml），上面那個整批複製任務統一套用 mode: "0700" 是為了保留 /srv/scripts/ 那些 shell script 的可執行位元（見該 task 自己的說明），但這個資料夾裡放的是給 charlie 直接讀的 yaml playbook，不是 shell script——0700 root-only 的結果是 charlie 自己的 ansible-playbook 連 open() 這個檔案都被拒絕（[Errno 13] Permission denied），不是 sudoers 授權範圍的問題。用 `go+rX`（只加讀取/traverse，X 只對已經有執行位元或本來就是目錄的項目生效，不會憑空把一般檔案標成可執行）疊加上去，不整段放寬成別的 mode，也不需要每次新增這個資料夾裡的檔案都手動跟著改'
+      ansible.builtin.file:
+        path: "{{ day1_payload_dir }}/srv/ansible/playbook/host"
+        state: directory
+        recurse: true
+        mode: "go+rX"
+
     - name: '刪掉 day1_payload_dir/srv/init/——day-0 的範圍，已經在 day0 image 裡了，不該被帶進 day1.deb（上面整批複製進來的那份，下面會先整個砍掉，再重新建一個只放 firewall-day1.sh 這一個檔案的乾淨版本）'
       ansible.builtin.file:
         path: "{{ day1_payload_dir }}/srv/init"

@@ -22,6 +22,17 @@ tasks:
     cmds:
       - ansible-playbook playbook/create-ca.yml -i inventory/windows.ini
 
+  require-sudo:
+    desc: "🔑 預先確認 sudo 權限"
+    silent: true
+    interactive: true
+    cmds:
+      - |
+        if ! sudo -n true 2>/dev/null; then
+          echo "此任務需要管理員權限，請輸入密碼："
+          sudo -v
+        fi
+
   select-iso:
     desc: "互動式選擇要使用的 ISO 檔案（印出選中檔案的路徑）"
     silent: true

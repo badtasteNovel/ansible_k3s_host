@@ -329,6 +329,21 @@ d-i preseed/late_command string \
   rm -f /target/etc/ssh/ssh_host_ecdsa_key /target/etc/ssh/ssh_host_ecdsa_key.pub; \
   sed -i '/^HostKey /d' /target/etc/ssh/sshd_config; \
   echo 'HostKey /etc/ssh/ssh_host_ed25519_key' >> /target/etc/ssh/sshd_config; \
+### 關掉 AcceptEnv LANG LC_*（openssh-server 的 sshd_config 預設開著）——
+### 真機撞到的 bug：操作者從 Windows/WSL2 SSH 進來，client 端的
+### ssh_config 預設 SendEnv LANG LC_*，把操作者自己終端機的 locale
+### （例如 zh_TW.UTF-8）一併送進這台 VM 的 SSH session；這台 VM 的
+### debian-installer/locale 只生成了 en_US.UTF-8 一種，操作者送進來的
+### locale 沒被生成，接在這個 session 裡跑的 `task ssh:add`（VM 上直接
+### 呼叫 ansible-playbook，見 custom/preseed_iso/home/scripts/ssh.yaml）
+### 一啟動就死在 Python 的 locale 初始化：「ERROR: Ansible could not
+### initialize the preferred locale: unsupported locale setting」，連第
+### 一個 task 都還沒開始跑。這台 VM 是維運用的伺服器，不是互動式桌面，
+### 訊息語系本來就不需要跟操作者的終端機綁在一起，把 AcceptEnv 整行拿掉
+### 讓 server 端一律用自己裝好的 locale，從根本避免「操作者終端機語系
+### 剛好沒在這台 VM 上生成」這整類問題，而不是反過來追著生成操作者可能
+### 用到的每一種 locale。
+  sed -i '/^AcceptEnv LANG LC_\*/d' /target/etc/ssh/sshd_config; \
 ### NetworkManager 切換——完全是靜態的，跟哪一台 VM 無關。/etc/network/
 ### interfaces 只留 lo，其餘介面全部交給 NetworkManager（managed=true）。
 ### mask networking.service 是事後補的：實機跑出來發現這個 ifupdown 自己的

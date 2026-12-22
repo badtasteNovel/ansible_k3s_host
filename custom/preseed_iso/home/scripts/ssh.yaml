@@ -39,13 +39,13 @@ tasks:
   add:
     desc: "🔑 現場產生一把新的 SSH 金鑰，公鑰加進 authorized_keys、私鑰印出來後立刻從這台 VM 刪除"
     silent: true
-    deps: [require-sudo]
+    deps: [':require-sudo']
     cmds:
       - ansible-playbook /srv/ansible/playbook/host/ssh-add.yml
 
   block-password:
     desc: "🔒 關掉 SSH 密碼登入（只留金鑰）——task ssh:add 建好金鑰之後一定要接著跑這個，不然密碼登入會一直留著"
     silent: true
-    deps: [require-sudo]
+    deps: [':require-sudo']
     cmds:
       - ansible-playbook /srv/ansible/playbook/host/ssh-block-password.yml

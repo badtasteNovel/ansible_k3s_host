@@ -63,6 +63,12 @@
       ansible.builtin.debug:
         msg: "CA 已經就緒並且被這台控制端信任（{{ known_hosts_path }}）——之後任何一台用這把 CA 簽過 host certificate 的 VM，SSH 連線都會自動被信任，不需要再逐台核對 fingerprint。"
 
+    - name: "載入 custom/.env（SSH 連線到原生 Windows 用的密碼備援，見 inventory/group_vars/windows.yml 開頭說明——跟這支 playbook 要做的事本身無關，是下面 hosts: windows 那個 play 本來就需要的前提，沒有這一步 ansible_user/ansible_password 會因為 hostvars['localhost'].dotenv_vars 還不存在而範本解析失敗，見 playbook/windows/join.yml 同一個 task）"
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/../custom/scripts/tasks/ansible/load_env.yml"
+      vars:
+        dotenv_path: "{{ playbook_dir }}/../custom/.env"
+
 # 原生 Windows 也要信任同一把 CA，不然 Windows 自己發起的 SSH 連線（跟
 # task ssh:join 存金鑰是同一台機器，走同一條 inventory/windows.ini 的
 # SSH 連線）還是會卡在 TOFU/fingerprint 核對——跟 playbook/windows/

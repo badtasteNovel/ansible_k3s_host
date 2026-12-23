@@ -77,18 +77,30 @@
     #     digest，day1.yaml.gotmpl 自己的說明：故意直連 8443、不走
     #     443→8443 的 NAT 轉址，迴避那條 NAT 規則只認 wg-cluster 介面/
     #     LAN 來源、不認 pod 封包的問題）；
-    #   - argo-workflows 的 SSO 打 https://dex.svc.internal（沒寫埠號
-    #     預設 443 → 同一個 8443）；
+    #   - argo-workflows 的 SSO 打 https://dex.svc.internal:8443（同樣
+    #     故意直連 8443，不是「沒寫埠號預設 443 會自動變成同一個
+    #     8443」——2026-12-23 真機撞到的 real bug：這裡原本就是裸 443，
+    #     這條假設是錯的，443→8443 的 NAT REDIRECT 根本不認 pod 封包，
+    #     而且下面這幾條放行規則從頭到尾都只開 8443/8444/8446，從沒開過
+    #     443，裸 443 的封包只會被 ufw 默默 drop——已經在 dex-install.yml/
+    #     day1.yaml.gotmpl 把 issuer 字面值改成明寫 :8443 了，這裡只是
+    #     同步修正說明文字，不是新增規則）；
     #   - buildctl client 打 tcp://ci-daemon.svc.internal:8444
     #     （buildkitd）。
     # 不放行的話全部會被默默 DROP。
     #
-    # 這些規則不放進 firewall-day0.sh.j2/firewall-day1.sh.j2——那兩支是
-    # build time 渲染的 day0/day1 營運範圍，pod CIDR 是 runtime-only、
-    # k3s 自己才知道的值，跟 6443 那條故意不放進去的理由一模一樣，見
-    # day0/install.yml 開頭那個 task 自己的說明。這裡跟那個 task 一樣
-    # 現場讀 cilium 自己的 values 檔，不在這支 playbook 裡另外維護一份
-    # 重複的 pod CIDR 字面值。
+    # 這三條 ufw allow 規則目前還是留在這支 playbook，不是因為 pod CIDR
+    # 真的要等 k3s/cilium 跑起來才知道——2026-12-23 才發現這個假設是錯的：
+    # pod CIDR 讀自 values/network/cilium.yaml 的
+    # ipam.operator.clusterPoolIPv4PodCIDRList，是一份固定值的 plain
+    # yaml（Helmfile v1 只模板 .gotmpl/.tmpl，這份 .yaml 字面照搬），
+    # build time 現場讀就有，跟這支檔案本來就會用到的
+    # {{ wireguard_cluster_vm_address }} 待遇一樣（firewall-day1.sh.j2
+    # 裡的 OUTPUT/DNAT 那幾行早就在用這個變數了）——理論上可以搬進
+    # firewall-day1.sh.j2，跟同一天新增的 pod network → 443/80 NAT
+    # REDIRECT 規則（見該檔案自己的說明）一樣處理。這次沒有連這三條一起
+    # 搬，只是沒被要求順便做，不是技術上做不到；之後如果要做，記得這裡跟
+    # firewall-day1.sh.j2 要讀同一份 cilium.yaml，不要維護兩份重複字面值。
     - name: '讀 cilium 的 pod CIDR（values/network/cilium.yaml 的 ipam.operator.clusterPoolIPv4PodCIDRList，不在這裡另外維護一份重複的字面值）'
       ansible.builtin.slurp:
         src: /srv/k3s/helmfile/values/network/cilium.yaml
@@ -370,6 +382,7 @@
             target:
               name: dex-argo-workflow-client
               template:
+                mergePolicy: Merge # target.template.mergePolicy 沒寫的話 ESO CRD 預設是 Replace——最終 Secret 只會留下 template.data 裡明確列出的 key，下面 spec.data 從 OpenBao 抓回來的 client_secret 會在合併階段被整個丟掉（真的在真機撞過：Secret 裡只剩 client_id，argo-server 的 server.sso.clientSecret 永遠讀到空值，SSO 初始化判定設定不完整，/oauth2/redirect 固定回 501）。改成 Merge 讓 template 的 client_id 跟 spec.data 抓回來的 client_secret 一起進最終的 Secret。
                 data:
                   client_id: "argo-workflows"
             data:

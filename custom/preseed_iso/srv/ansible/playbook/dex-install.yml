@@ -177,11 +177,28 @@
     # 表單填的、隨時可能改的值）——2026-12-11 使用者糾正：day1.yaml.gotmpl
     # （當時叫 ci.yaml.gotmpl，2026-12-16 併入 day1）的 argo-workflows
     # release 已經把 server.sso.issuer 寫死成
-    # "https://dex.svc.internal"（跟這裡用的是同一個 dex_service_alias
+    # "https://dex.svc.internal:8443"（跟這裡用的是同一個 dex_service_alias
     # 字面值），OIDC spec 要求 client 拿去打 discovery 的 issuer URL 跟
     # IdP 自己回報的 issuer 欄位必須逐字相同，兩邊不一致會讓 argo-server
     # 的 OIDC discovery 直接判定 mismatch、整個 SSO 流程失敗。這裡改成
     # 跟 day1.yaml.gotmpl 對齊，單一事實來源永遠是 service-aliases.yaml。
+    #
+    # **:8443 一定要寫，2026-12-23 真機撞到的 real bug**：原本這裡跟
+    # day1.yaml.gotmpl 都沒寫埠號（裸 "https://dex.svc.internal"），
+    # day1.yml 當時的放行規則註解寫「沒寫埠號預設 443 → 同一個 8443」，
+    # 但這個假設是錯的——443→8443 的 NAT REDIRECT 只認 wg-cluster 介面/
+    # lan_subnet 來源，不認 pod 封包（跟 day1.yaml.gotmpl 裡
+    # harbor.svc.internal:8443 那段、argocd-image-updater 已經踩過、
+    # 也已經修掉的同一個理由），而且 day1.yml 的 ufw 放行名單裡 pod CIDR
+    # 本來就只開了 8443/8444/8446，從來沒開過 443——argo-server pod 對
+    # 這個 issuer 做 OIDC discovery 時封包直接被 ufw 默默 drop，SSO
+    # 初始化永遠失敗，/oauth2/redirect 固定回 501，跟 Secret 內容完全
+    # 無關（一開始誤以為是 ExternalSecret mergePolicy 吃掉 client_secret
+    # 的問題，那個是真的、也修了，但不是唯一的根因）。改成明寫 :8443，
+    # 跟 harbor.svc.internal:8443 同一個理由：直接打 caddy-proxy 真正在
+    # 聽的那個埠，完全不依賴 443→8443 這條只認 wg-cluster/LAN 來源的
+    # NAT 規則。
+    #
     # 已知但現在不處理的後續影響：Dex 的 discovery 文件裡
     # authorization_endpoint 也會跟著用這個別名組出來，而那個 URL是給
     # 人類瀏覽器導向用的——dex.svc.internal 只在 k3s 叢集內（透過
@@ -201,7 +218,7 @@
         group: "{{ dex_user }}"
         mode: "0600" # 跟 openbao-install.yml 的 config.hcl 同一個待遇——這份檔案內容直接含 password hash，不是像 perses 的 config.yaml 那樣純公開設定，不能 world-readable
         content: |
-          issuer: "https://{{ dex_service_alias }}"
+          issuer: "https://{{ dex_service_alias }}:8443"
           storage:
             type: sqlite3
             config:

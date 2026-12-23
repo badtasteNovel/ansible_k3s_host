@@ -485,6 +485,22 @@
         state: directory
         mode: "0700"
 
+    # k3s_pod_cidr（2026-12-23 新增）——values/network/cilium.yaml 的
+    # ipam.operator.clusterPoolIPv4PodCIDRList，給下面 firewall-day1.sh.j2
+    # 的 pod network → 443/80 NAT REDIRECT 規則用。這個值不是叢集跑起來
+    # 才動態分配的：cilium.yaml 是一份固定值的 plain yaml（Helmfile v1
+    # 只模板 .gotmpl/.tmpl，這份 .yaml 字面照搬，見 CLAUDE.md 的
+    # Helmfile 說明），build time 這裡就能現場讀到，不用等 k3s/cilium
+    # 真的裝起來。跟 day1.yml 裡「放行 pod→8443/8444/8446」那三個 task
+    # 讀的是同一份內容、同一個「不在這裡另外維護一份重複字面值」的理由——
+    # 那邊讀的是 VM 上已經部署好的同一份檔案，這裡讀的是 control node
+    # 本機的來源檔案，兩邊內容逐字相同（day1_payload_dir 那份就是從這裡
+    # 整批複製過去的，見上面砍掉/重建 day1_payload_dir/srv/init 之前那次
+    # 整批複製 task）。
+    - name: '讀 cilium 的 pod CIDR，給 firewall-day1.sh.j2 的 NAT REDIRECT 規則用'
+      ansible.builtin.set_fact:
+        k3s_pod_cidr: "{{ (lookup('file', playbook_dir + '/../../../custom/preseed_iso/srv/k3s/helmfile/values/network/cilium.yaml') | from_yaml).ipam.operator.clusterPoolIPv4PodCIDRList[0] }}"
+
     - name: '渲染這台 VM 自己的 firewall-day1.sh，放進 day1_payload_dir/srv/init/——day-1 的規則（caddy-proxy/ci-daemon/openbao 的埠、NAT redirect），day0 image 完全沒有這個檔案'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/srv/init/firewall-day1.sh.j2"

@@ -106,6 +106,21 @@ ufw allow from 10.90.0.0/24 to {{ wireguard_basic_vm_address }} port {{ caddy_pr
 # 比對來源網段，不是 -i 比對介面——VM 的 LAN IP 是 DHCP 動態拿的，裝機前
 # 不知道。
 #
+# k3s_pod_cidr 那兩條是 2026-12-23 補上的 real bug 修法：這台 VM 自己就是
+# k3s 的 control plane（見 CLAUDE.md），pod 打這台 VM 自己的 wg 位址時
+# 來源是 cilium 自己管的 pod CIDR，原本完全不在這份放行名單裡——真機撞到
+# 的後果：argo-workflows 的 SSO 對 https://dex.svc.internal（沒寫埠號，
+# 隱含 443）做 OIDC discovery，封包連 REDIRECT 這一步都碰不到，直接被
+# ufw 預設 deny 擋掉，SSO 永遠初始化失敗。跟 lan_subnet 那條一樣用 -s
+# 比對來源網段，不是 -i 比對介面——pod 封包進到這台 VM 走的是 cilium 自己
+# 管的介面，不保證固定名字，-s 比對 pod CIDR 本身更可靠。不需要對應的
+# OUTPUT/DNAT：那一對處理的是「VM 自己對自己」發起的連線（hairpin），pod
+# 不是 VM 自己的程序，進到 host netns 一樣走 PREROUTING，待遇跟 lan_subnet
+# 一致。k3s_pod_cidr 本身讀自 values/network/cilium.yaml 的
+# ipam.operator.clusterPoolIPv4PodCIDRList（debian.yml 渲染這支腳本之前
+# 現場讀出來的 build-time 固定值，不是叢集跑起來才動態分配——這份 yaml
+# 本來就是字面值，不在這裡另外維護一份重複字面值）。
+#
 # OUTPUT 這兩條是處理 VM 自己對自己連 443/80（hairpin NAT）——PREROUTING
 # 這個 hook 只看得到從真實網路介面「進來」的封包，VM 對自己發起的連線
 # 是走 OUTPUT 這個 hook，PREROUTING 的 REDIRECT 規則從來沒套用過。
@@ -138,6 +153,8 @@ if ! grep -q '^\*nat$' /etc/ufw/before.rules; then
 {% endif %}
 -A PREROUTING -s {{ lan_subnet }} -p tcp --dport 443 -j REDIRECT --to-port {{ caddy_proxy_internal_port }}
 -A PREROUTING -s {{ lan_subnet }} -p tcp --dport 80 -j REDIRECT --to-port {{ caddy_proxy_internal_http_port }}
+-A PREROUTING -s {{ k3s_pod_cidr }} -p tcp --dport 443 -j REDIRECT --to-port {{ caddy_proxy_internal_port }}
+-A PREROUTING -s {{ k3s_pod_cidr }} -p tcp --dport 80 -j REDIRECT --to-port {{ caddy_proxy_internal_http_port }}
 COMMIT
 EOF
 )

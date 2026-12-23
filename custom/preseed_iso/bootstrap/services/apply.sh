@@ -88,6 +88,27 @@ PERSES_HOSTNAME=$(jq -r '.perses_hostname' <<<"$answers")
 # INSTALL_DEX 這種分支（見 main.go 的說明）。
 DEX_HOSTNAME=$(jq -r '.dex_hostname' <<<"$answers")
 
+# ────────────────────────── 固定 service alias 寫進 /etc/hosts ──────────────────────────
+# var/global/service-aliases.yaml 那組寫死的 <service>.svc.internal 別名，
+# k3s 側一直都靠 node-local-dns 的 hosts plugin 解析到 wgClusterVmAddress，
+# 但 VM 自己的 /etc/hosts 從來沒寫過同一組對應——操作者在 VM 主控台上
+# curl https://harbor.svc.internal 一律 Could not resolve host（跟當年
+# forgejo_hostname 補 dns-apply.sh 是同一類問題，只是這次是固定別名而
+# 不是表單值）。值直接從 YAML 動態列出來，不在這裡重抄一份清單——以後
+# 檔案裡新增別名，這裡自動跟上。不傳 prefer-basic：這組別名指的都是這個
+# cluster 自己的 caddy-proxy，一律 wg-cluster 的 .1。兩個例外：
+# ca_download_service_alias 排除——它的消費者是操作者自己的機器（連
+# 「別台 VM」用它時也是 --resolve 帶裸 IP，見下面外部 Harbor 區塊），
+# 這台 VM 本機沒有任何東西要解析它；harbor_service_alias 在接外部既有
+# Harbor 的情境要指到 wg-basic 的 .1 而不是這裡寫的值——下面外部 Harbor
+# 區塊的 prefer-basic 呼叫排在這個迴圈之後，dns-apply.sh 自己會把這裡
+# 寫的那筆換掉（它寫之前先 sed 掉同名舊紀錄），順序對了就不衝突。
+yq 'to_entries[] | select(.key != "ca_download_service_alias") | .value' \
+  /srv/ansible/var/global/service-aliases.yaml |
+  while read -r service_alias; do
+    "$SCRIPT_DIR/../dns-apply.sh" "$service_alias"
+  done
+
 # ────────────────────────── 外部 Harbor：wg-basic／名字／CA 信任 ──────────────────────────
 # 排在這支腳本做任何事情之前（squid.sh 都還沒跑）——install_harbor=false
 # （接外部既有 Harbor）的三個前置，少一個後面全部動不了：

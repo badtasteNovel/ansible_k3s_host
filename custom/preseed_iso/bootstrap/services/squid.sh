@@ -236,6 +236,9 @@ sum.golang.org
 .githubusercontent.com
 .ansible.com
 .amazonaws.com
+.googlesource.com
+pear.php.net
+pecl.php.net
 EOF
 fi
 

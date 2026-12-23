@@ -77,14 +77,15 @@
     #     digest，day1.yaml.gotmpl 自己的說明：故意直連 8443、不走
     #     443→8443 的 NAT 轉址，迴避那條 NAT 規則只認 wg-cluster 介面/
     #     LAN 來源、不認 pod 封包的問題）；
-    #   - argo-workflows 的 SSO 打 https://dex.svc.internal:8443（同樣
-    #     故意直連 8443，不是「沒寫埠號預設 443 會自動變成同一個
-    #     8443」——2026-12-23 真機撞到的 real bug：這裡原本就是裸 443，
-    #     這條假設是錯的，443→8443 的 NAT REDIRECT 根本不認 pod 封包，
-    #     而且下面這幾條放行規則從頭到尾都只開 8443/8444/8446，從沒開過
-    #     443，裸 443 的封包只會被 ufw 默默 drop——已經在 dex-install.yml/
-    #     day1.yaml.gotmpl 把 issuer 字面值改成明寫 :8443 了，這裡只是
-    #     同步修正說明文字，不是新增規則）；
+    #   - argo-workflows 的 SSO 打 https://dex.svc.internal（沒寫埠號，
+    #     預設 443）——2026-12-23 真機撞到的 real bug：當時以為「沒寫
+    #     埠號預設 443 會自動變成同一個 8443」，這個假設是錯的，443→8443
+    #     的 NAT REDIRECT 當時根本不認 pod 封包，封包被 ufw 默默 drop。
+    #     一度把 dex-install.yml/day1.yaml.gotmpl 的 issuer 字面值改成
+    #     明寫 :8443 繞過去，但同一天定案改走更底層的修法：
+    #     firewall-day1.sh.j2 的 *nat 區塊直接補上 pod CIDR → 443/80 的
+    #     REDIRECT（見該檔案自己的說明），裸 443 對 pod 封包也能正常轉成
+    #     8443 了，issuer 字面值已經改回裸的，不用再明寫 :8443）；
     #   - buildctl client 打 tcp://ci-daemon.svc.internal:8444
     #     （buildkitd）。
     # 不放行的話全部會被默默 DROP。

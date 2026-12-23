@@ -235,18 +235,17 @@ releases:
             # 不存在,real bug：environments 補宣告之後第一次 helmfile
             # build 就在這一行炸 "map has no entry for key"。CLAUDE.md
             # 的 Template-render comment trap 講的就是這件事。）
-            # :8443 一定要寫,2026-12-23 真機撞到的 real bug:裸 "https://
-            # dex.svc.internal"(沒寫埠號,預設 443)在 argo-server pod 這一側
-            # 連不到——443→8443 的 NAT REDIRECT 只認 wg-cluster 介面/
-            # lan_subnet 來源,不認 pod 封包(跟上面 harbor.svc.internal:8443
-            # 那段、argocd-image-updater 已經踩過也修掉的同一個理由),day1.yml
-            # 的 ufw 放行名單裡 pod CIDR 也從來沒開過 443,只開了
-            # 8443/8444/8446——argo-server pod 對這個 issuer 做 OIDC
-            # discovery 時封包被 ufw 默默 drop,SSO 初始化永遠失敗,
-            # /oauth2/redirect 固定回 501。dex-install.yml 寫的 Dex 自己的
-            # config.yaml issuer 要同步改成一樣的 :8443(OIDC spec 要求兩邊
-            # issuer 字串逐字相同),已經在那支 playbook 改掉了。
-            issuer: "https://dex.svc.internal:8443"
+            # 這裡故意不寫 :8443——2026-12-23 真機撞到的 real bug 曾經一度
+            # 改成明寫 "https://dex.svc.internal:8443":argo-server pod 對
+            # 裸 443 的 issuer 做 OIDC discovery 時,443→8443 的 NAT
+            # REDIRECT 當時只認 wg-cluster/wg-basic 介面跟 lan_subnet 來源,
+            # 不認 pod 封包,封包被 ufw 默默 drop,SSO 初始化永遠失敗。但
+            # 使用者同一天定案改走更底層的修法:firewall-day1.sh.j2 的
+            # *nat 區塊直接補上 pod CIDR → 443/80 的 REDIRECT(見該檔案
+            # 自己的說明),裸 443 對 pod 封包也能正常轉成 8443 了,這裡才
+            # 改回原本的裸字面值——跟 dex-install.yml 的 config.yaml issuer
+            # 同步改回去(OIDC spec 要求兩邊 issuer 字串逐字相同)。
+            issuer: "https://dex.svc.internal"
             # 2026-12-16 起不再用 .Values.tld 猜一個 argo-workflow.<tld>
             # 佔位——argoWorkflowHostname 是操作者在 day1/apply.sh 透過
             # k3s-form 表單真正填的值，day1.yml 的 helmfile apply 用
@@ -716,9 +715,10 @@ releases:
             url: "https://{{ .Values.argocdHostname }}"
             "oidc.config": |
               name: Dex
-              # :8443 一定要寫,同一個 real bug,見上面 argo-workflows release
-              # 的 sso.issuer 那段完整說明——裸 443 在 pod 這一側連不到。
-              issuer: https://dex.svc.internal:8443
+              # 不寫 :8443,同一個理由,見上面 argo-workflows release 的
+              # sso.issuer 那段完整說明——firewall-day1.sh.j2 已經把裸 443
+              # 對 pod 封包的 NAT REDIRECT 補上了,不用在這裡明寫高位埠。
+              issuer: https://dex.svc.internal
               clientID: argo-workflows
               clientSecret: $argo-server-sso:client-secret
               requestedScopes: ["openid", "profile", "email", "groups"]

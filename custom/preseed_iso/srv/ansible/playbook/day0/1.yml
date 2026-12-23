@@ -516,6 +516,18 @@
               background:
                 enabled: false
             matchConstraints:
+              # 「只限 agent namespace」用 namespaceSelector 表達，不能寫成
+              # 讀 namespaceObject 的 matchCondition——kyverno/kyverno#19274：
+              # matchCondition 會被原樣複製進 Kyverno 產生的原生
+              # ValidatingAdmissionPolicy，而 VAP 的 matchConditions 階段
+              # namespaceObject 永遠是 null，agent 的每個寫入都直接炸
+              # "no such key: metadata" 被拒（2026-12-23 真機撞到）。
+              # Exists 跟原本的「label 值非空」語意差一個極端狀況（label
+              # 存在但值為空字串）——實務上 dev-name 一定帶真值，等價。
+              namespaceSelector:
+                matchExpressions:
+                  - key: dev-name
+                    operator: Exists
               resourceRules:
                 - apiGroups: ["external-secrets.io"]
                   apiVersions: ["v1"]
@@ -525,9 +537,6 @@
               - name: is-agent-service-account
                 expression: >-
                   request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
-              - name: in-agent-namespace
-                expression: >-
-                  namespaceObject.metadata.?labels['dev-name'].orValue('') != ''
             variables:
               - name: sa
                 expression: parseServiceAccount(request.userInfo.username)

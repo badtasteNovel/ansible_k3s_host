@@ -355,7 +355,7 @@ run_navigator "$CADDY_RELOAD_PLAYBOOK"
 echo ""
 echo "全部裝完了："
 if [ "$INSTALL_HARBOR" = "true" ]; then
-  echo "  Harbor：https://${harbor_registry}（admin/local-robot 密碼已交給 OpenBao 管理，sudo /srv/scripts/openbao/decode/openbao.sh 查）"
+  echo "  Harbor：https://${harbor_registry}（admin/local-ci-pusher 密碼已交給 OpenBao 管理，sudo /srv/scripts/openbao/decode/openbao.sh 查）"
 else
   echo "  已接上外部 Harbor：${harbor_registry}"
 fi

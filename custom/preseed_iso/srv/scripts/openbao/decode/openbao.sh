@@ -19,7 +19,7 @@ set -euo pipefail
 # ——這個專案的 KV 佈局是固定、已知的小集合，見 openbao-install.yml 寫進
 # 去的那幾個路徑，寫死清單比較簡單，也不用處理「harbor 分類在
 # install_harbor=false 時其實是空的」這種動態情況）。harbor 底下的
-# admin/local-robot 兩個 key 在 install_harbor=false 時查不到值，curl 會
+# admin/local-ci-pusher 兩個 key 在 install_harbor=false 時查不到值，curl 會
 # 印出 OpenBao 的 404 JSON——這是預期行為，不是這支腳本的 bug，使用者看
 # 得出來是「這個分類沒有東西」不是「腳本壞了」。
 #
@@ -46,13 +46,16 @@ ROOT_TOKEN=$(openbao_root_token)
 # 其實只是選單過時。2026-12-14 補 k3s（cluster-token，generate-token.sh/
 # day0/install.yml 寫進去的那把；專用的查詢入口是 openbao/k3s/
 # show-token.sh，這裡只是讓「任何密碼都查得到」的承諾不漏這一格）。
+# 2026-12-23 補 rustfs 的 app-user（2026-12-17 隨 S3 API 8446 共用 SA
+# 設計一起寫進 rustfs-install.yml 的那把，secret/rustfs/app-user——
+# 清單當時沒跟著補，查不到時像「沒存這把」，其實只是這份選單漏列）。
 category=$(printf '%s\n' harbor forgejo rustfs docker nas dex k3s | gum choose --header "選擇類別：")
 [ -z "$category" ] && exit 0
 
 case "$category" in
-  harbor) key=$(printf '%s\n' admin local-robot mirror-puller | gum choose --header "選擇 secret：") ;;
+  harbor) key=$(printf '%s\n' admin local-ci-pusher mirror-puller | gum choose --header "選擇 secret：") ;;
   forgejo) key=admin ;;
-  rustfs) key=$(printf '%s\n' root metrics-reader | gum choose --header "選擇 secret：") ;;
+  rustfs) key=$(printf '%s\n' root metrics-reader app-user | gum choose --header "選擇 secret：") ;;
   docker) key=hub ;;
   nas) key=rclone ;;
   dex) key=argo-workflow ;;

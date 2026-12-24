@@ -149,9 +149,18 @@ harbor_install() {
 
     harbor_healthcheck "http://127.0.0.1:${harbor_port}"
 
-    # HARBOR_HOSTNAME 是 bootstrap-services 表單問出來的，由 apply.sh 設成
-    # 環境變數傳進來，這支不重新問、不重新算。
-    harbor_registry="${HARBOR_HOSTNAME}:${CADDY_PROXY_HTTPS_PORT}"
+    # registry 身分一律用固定別名（var/global/service-aliases.yaml 的
+    # harbor_service_alias），不用表單值 HARBOR_HOSTNAME——這個值會流進
+    # mirror conf（registries.conf.d/harbor-mirror.conf）、
+    # /srv/harbor/registry-location（k3s registries.yaml 的來源）、
+    # authfile 的 key（harbor-secret-encode.yml 經 apply.sh extra-vars
+    # 拿到同一個值），全是機器對機器的識別，不該跟著操作者隨時可能改掉
+    # 的表單 hostname 走；外部分支的 HARBOR_URL 本來就是這個別名，兩個
+    # 分支因此統一。表單 hostname 只留給人用（harbor.yml 的 external_url、
+    # harbor.caddy 的第一個 site 位址——別名是同一個 site 的第二位址，
+    # TLS/SNI 兩個名字都簽得出來）。別名的 /etc/hosts 解析由 apply.sh
+    # 開頭那個固定別名迴圈負責，跑到這裡保證已經寫好。
+    harbor_registry="$(yq '.harbor_service_alias' /srv/ansible/var/global/service-aliases.yaml):${CADDY_PROXY_HTTPS_PORT}"
 
     # 這裡的登入身份是 admin（bootstrap 臨時密碼），不是 mirror-puller——
     # 2026-12-11 重構：mirror-puller robot 的建立整段搬到 apply.sh 的

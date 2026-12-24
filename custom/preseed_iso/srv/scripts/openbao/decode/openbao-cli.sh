@@ -4,7 +4,7 @@ set -euo pipefail
 # decode/openbao.sh（互動式 gum choose，給人手動 sudo 執行）的非互動版——
 # 給 playbook/其他腳本當呼叫用，純讀取、不經過任何 gum 介面。
 #
-# 存在的理由：ci-daemon-install.yml 要讀回 Harbor 的 local-robot 帳密
+# 存在的理由：ci-daemon-install.yml 要讀回 Harbor 的 local-ci-pusher 帳密
 # （openbao-install.yml 交接過去之後唯一還留著的副本，見該檔案開頭的
 # 說明）——原本沒有專門的「讀」腳本，只能借用 /srv/scripts/openbao/
 # encode/openbao.sh：那支是「沒有就生成，有就回傳既有值」的語意，呼叫端明明
@@ -15,7 +15,7 @@ set -euo pipefail
 # 當成「空值」吞掉、也不會、也不能順手生成一個新值寫進去。
 #
 # 用法：openbao-cli.sh <category>/<key>
-# 例如：sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh harbor/local-robot
+# 例如：sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh harbor/local-ci-pusher
 #
 # 呼叫身份跟 encode.sh 一致（openbao 或 root）——道理相同：
 # /srv/openbao/secrets/init.json 現在是 openbao:openbao 0600（見

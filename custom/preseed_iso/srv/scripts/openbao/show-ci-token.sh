@@ -14,7 +14,7 @@ set -euo pipefail
 # 背景：k3s cluster 之後會是 wg-cluster（網段是 build 表單填的）的 WireGuard
 # peer（跟現在 Windows/WSL2 加入的方式一樣，見 playbook/windows/
 # add-peer.yml），加入之後它自己的 CI pipeline（argo-ci 的 buildctl 之類）
-# 需要讀 OpenBao 裡的一些 secret（目前已知的是 secret/harbor/local-robot
+# 需要讀 OpenBao 裡的一些 secret（目前已知的是 secret/harbor/local-ci-pusher
 # 這組 Harbor push 憑證——ci-daemon-install.yml 已經先把這組憑證向 OpenBao
 # 要過一次、存成自己的 podman secret，但 buildctl client 本身目前是自己
 # 帶認證資訊，不是透過常駐的 buildkitd daemon 處理登入，所以 k3s 那邊
@@ -50,7 +50,7 @@ set -euo pipefail
 # 自己清掉（見 decode.sh 旁邊，目前還沒有專門撤銷 token 的腳本）。
 #
 # policy 本身是冪等建立（存在就不重寫）——跟 encode.sh「已存在的值不覆寫」
-# 同一個理由：這個 policy 的內容是固定的（讀 harbor/local-robot 這一組），
+# 同一個理由：這個 policy 的內容是固定的（讀 harbor/local-ci-pusher 這一組），
 # 不需要每次呼叫都重新 PUT 一次。
 #
 # TTL：目前寫死 8760h（1 年）——**沒有實機驗證過 OpenBao 這個版本的
@@ -86,15 +86,15 @@ policy_check_status=$(curl -s -o /dev/null -w '%{http_code}' \
   "${BAO_ADDR}/v1/sys/policies/acl/${POLICY_NAME}")
 
 if [ "$policy_check_status" != "200" ]; then
-  echo "建立 ${POLICY_NAME} policy（唯讀 secret/data/harbor/local-robot）..." >&2
+  echo "建立 ${POLICY_NAME} policy（唯讀 secret/data/harbor/local-ci-pusher）..." >&2
   # policy 內容用「加引號的 heredoc」（<<'POLICY_HCL'）存進變數——HCL 語法
   # 本身的雙引號不會被 bash 的引號規則解析，不用額外跳脫，跟 lg-laravel
   # 的 openbao.yaml 寫 policy HCL 同一個手法。
   policy_hcl=$(cat <<'POLICY_HCL'
-path "secret/data/harbor/local-robot" {
+path "secret/data/harbor/local-ci-pusher" {
   capabilities = ["read"]
 }
-path "secret/metadata/harbor/local-robot" {
+path "secret/metadata/harbor/local-ci-pusher" {
   capabilities = ["read"]
 }
 POLICY_HCL
@@ -127,7 +127,7 @@ echo ""
 echo "=== k3s 用的 OpenBao token（只印這一次，不會存檔，請現在複製走） ==="
 echo "連線位址：https://<這台 VM 的 wg-cluster 位址>:8445（k3s 加入 wg-cluster 後才摸得到，見 firewall.sh.j2）"
 echo "CA 憑證：/srv/caddy/data/pki/authorities/local/root.crt（跟 buildctl 連 ci-daemon 用的是同一張，k3s 那端要先信任這張才能跟這個埠談 TLS）"
-echo "權限範圍：只能讀 secret/harbor/local-robot（${POLICY_NAME} policy）"
+echo "權限範圍：只能讀 secret/harbor/local-ci-pusher（${POLICY_NAME} policy）"
 echo "實際 TTL：${actual_ttl} 秒（如果跟上面要求的 8760h 不一致，代表被 OpenBao 系統上限砍過，見本腳本開頭的說明）"
 echo "Token：${k3s_token}"
-echo "讀取方式（k3s 那端）：curl --cacert <上面那張 CA> -H \"X-Vault-Token: <上面的 token>\" https://<wg-cluster 位址>:8445/v1/secret/data/harbor/local-robot"
+echo "讀取方式（k3s 那端）：curl --cacert <上面那張 CA> -H \"X-Vault-Token: <上面的 token>\" https://<wg-cluster 位址>:8445/v1/secret/data/harbor/local-ci-pusher"

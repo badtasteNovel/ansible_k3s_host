@@ -467,7 +467,7 @@
         msg:
           - "Harbor 已就緒：https://{{ harbor_hostname }}:{{ caddy_proxy_https_port }}（透過 caddy-proxy 連，不是 harbor_internal_http_port）"
           - "admin 密碼：目前還是現場生成的臨時值，apply.sh 呼叫完 openbao.sh 之後會立刻換成 OpenBao 管理的正式值，到時候向 OpenBao 要"
-          - "mirror-puller robot（pull-through cache 拉取用）跟 local project robot（ci-daemon push 用）都由 apply.sh 在 openbao.sh 之後建立，secret 由 OpenBao 生成並持有（secret/harbor/mirror-puller、secret/harbor/local-robot）"
+          - "mirror-puller robot（pull-through cache 拉取用）跟 local project robot（ci-daemon push 用）都由 apply.sh 在 openbao.sh 之後建立，secret 由 OpenBao 生成並持有（secret/harbor/mirror-puller、secret/harbor/local-ci-pusher）"
 
     # 只刪 harbor-install.yml 自己：harbor.sh 的 harbor_install() 用這個
     # 檔案還存不存在判斷「要不要重裝」——不存在就代表上一輪已經成功裝過，

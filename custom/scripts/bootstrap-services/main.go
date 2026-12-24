@@ -262,7 +262,7 @@ func main() {
 
 	// 不管本機裝還是接外部既有的，都要在 Harbor 上有一個「local」project +
 	// 一個 project-level robot 帳號給 ci-daemon push 自己 build 出來的
-	// image 用（見 harbor.sh 的 harbor_ensure_local_robot() 的說明）——
+	// image 用（即 secret/harbor/local-ci-pusher，見 harbor-secret-encode.yml 的說明）——
 	// 這個 project 名稱改成讓使用者自己填，不是自動幫忙帶 hostname 當尾碼
 	// 硬湊一個名字：接外部既有 Harbor 的情境下，這個名字可能同時被接到
 	// 同一個外部 Harbor 的其他 VM 用過，使用者自己決定要用什麼名字（看得

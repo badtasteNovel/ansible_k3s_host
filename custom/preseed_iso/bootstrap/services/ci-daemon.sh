@@ -21,7 +21,7 @@ source /srv/ansible/config.sh
 # 全部的來源路徑，不只是這次用到的那一個），這裡不用再處理。
 
 # install_harbor 用 --extra-vars 傳進去——ci-daemon-install.yml 要用這個
-# 值決定要不要向 OpenBao 要 Harbor 的 local-robot 推送憑證（只有本機裝的
+# 值決定要不要向 OpenBao 要 Harbor 的 local-ci-pusher 推送憑證（只有本機裝的
 # Harbor 才有這組憑證可以要，外部既有的 Harbor 不是這個專案管理的範圍，
 # 見 openbao-install.yml/var/openbao.yaml 開頭的說明），跟 openbao.sh 自己
 # 傳這個值的理由一致。

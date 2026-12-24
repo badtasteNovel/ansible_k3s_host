@@ -214,8 +214,69 @@ releases:
       # 逐一在這裡核對過，套用前建議先
       # `helm show values argo/argo-workflows --version 2.0.1` 自己對一次，
       # 跟本專案一路以來的 Unverified 慣例一致。
+      #
+      # singleNamespace: true——2026-12-23 查 /var/projects/lg-laravel 的
+      # deploy/values/argo-workflows/values.yaml 才抓到的真因,SSO 登入
+      # 成功後點進 UI 出現 "Failed to load version/info Error: {code:7,
+      # message:not allowed}"：controller/server 預設是叢集範圍,UI/API
+      # 預設查詢範圍是「所有 namespace」,但 SSO 登入者的 RoleBinding（下面
+      # argo-workflow-ui-viewer）刻意只綁在 argo-workflow 這一個
+      # namespace——兩者範圍對不上,跨 namespace 的查詢直接被 RBAC 拒絕。
+      # 這個專案的 workflow 本來就只跑在 argo-workflow 這一個 namespace,
+      # 開這個模式讓 controller 加 --namespaced、UI/API 預設查詢範圍收斂
+      # 成這一個 namespace,跟 RoleBinding 的範圍對齊。原封不動抄 lg-laravel
+      # 的做法與註解理由,不是這個專案自己推敲出來的。
+      - singleNamespace: true
       - server:
+          # authModes 要明寫包含 sso——2026-12-23 真機撞到的 real bug：
+          # server.sso.* 這整個區塊只是「SSO 有啟用的話，它的設定值」,
+          # 真正決定「要不要啟用 SSO」的是這個獨立欄位,chart 預設只有
+          # ["client"],兩者完全沒有自動連動。原本這裡沒寫這個欄位,
+          # argo-server 啟動 log 直接印 authModes=[client]／"SSO disabled"
+          # ——不是連線失敗、不是 Secret 讀不到,是根本沒被要求啟用,前面
+          # 修的 ESO mergePolicy、firewall-day1.sh.j2 的 NAT REDIRECT 全部
+          # 都是對的,只是從來沒機會被用到。保留 "client"（kubectl 外掛/CLI
+          # 既有的 token-based 認證方式),額外加 "sso" 給瀏覽器走 Dex 登入。
+          authModes: ["client", "sso"]
+          # 掛 caddy-local-ca-bundle 這個 Secret（day0/1.yml 的
+          # sync-caddy-local-ca Kyverno ClusterPolicy 複製進每個
+          # namespace 的那份，key 是 ca.crt）進 argo-server 容器,再用
+          # SSL_CERT_FILE 指過去——2026-12-23 真機撞到的第三層 real bug:
+          # authModes/sso.enabled 修好、防火牆 DNAT 也修好之後,argo-server
+          # 真的連到 Dex 做 OIDC discovery 了,但 TLS 驗證失敗："x509:
+          # certificate signed by unknown authority"——Caddy 的
+          # dex.svc.internal 走 `tls internal { on_demand }`,憑證是這個
+          # 專案自己的內部 CA 簽的,argo-server 這個泛用 Go 容器預設系統信任
+          # 清單裡當然沒有這張 CA。SSL_CERT_FILE 是 Go 的 crypto/x509 在
+          # Linux 上認的環境變數,设定後 Go 只信任這一個檔案列出的 CA（不會
+          # 自動跟系統原本的信任清單合併）——這裡可以接受,因為 argo-server
+          # 唯一會主動發起的對外 TLS 連線就是這個 OIDC discovery,沒有其他
+          # 需要系統原生信任清單的場景（連 k8s apiserver 走的是
+          # serviceaccount 掛載的 CA,不受這個環境變數影響）。
+          volumes:
+            - name: caddy-local-ca
+              secret:
+                secretName: caddy-local-ca-bundle
+          volumeMounts:
+            - name: caddy-local-ca
+              mountPath: /etc/ssl/certs/caddy-local-ca
+              readOnly: true
+          extraEnv:
+            - name: SSL_CERT_FILE
+              value: /etc/ssl/certs/caddy-local-ca/ca.crt
           sso:
+            # enabled 一定要寫,2026-12-23 真機撞到的 real bug:
+            # `helm show values argo/argo-workflows --version 2.0.1` 查到
+            # 的真正 schema,server.sso 底下預設是 enabled: false——不是
+            # 「填了 issuer/clientId/clientSecret 就自動生效」,這個獨立
+            # 開關決定 chart 會不會把整個 sso 區塊渲染進
+            # argo-workflows-workflow-controller-configmap。沒寫這個欄位
+            # 的後果：ConfigMap 裡完全沒有 sso 這個 key（kubectl get
+            # configmap 驗證過),authModes 修好、--auth-mode=sso 真的被
+            # argo-server 收到之後,它去讀 configmap 卻找不到 sso 設定,
+            # 直接 panic "issuer empty"、pod crash-loop,比之前的 501 更
+            # 嚴重（501 至少 pod 是活的）。
+            enabled: true
             # 不是用 tld 拼出 Dex 的 hostname（dex 接 tld 那種寫法）——那
             # 是*猜測*的 Dex hostname,假設操作者從來沒把 dex_hostname 表單
             # 改成預設值以外的東西,2026-12-11 使用者指出這個假設本身就是
@@ -263,7 +324,7 @@ releases:
               key: client_secret
     # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
     # hook（kubectl apply 建兩個 ExternalSecret——dex-argo-workflow-client/
-    # harbor-local-robot——加一個 ConfigMap：ci-daemon-endpoint）——
+    # harbor-local-ci-pusher——加一個 ConfigMap：ci-daemon-endpoint）——
     # helmfile hook 裡塞 kubectl 指令，在這個專案已經有
     # day1.yml 這支 playbook 的前提下，是相對不理想的實作
     # （跟 CLAUDE.md「k8s 操作走 kubernetes.core，不要 kubectl+shell」

@@ -111,7 +111,7 @@
 
     # ────────────────────────── cluster_token ──────────────────────────
     #
-    # 不是 .env/runtime.env 裡的值——跟 harbor/local-robot、
+    # 不是 .env/runtime.env 裡的值——跟 harbor/local-ci-pusher、
     # dex/argo-workflow 這些機密同一個模式：底層是通用、冪等的
     # /srv/scripts/openbao/encode/openbao.sh（第一次呼叫現場生成，之後
     # 重跑一律原封不動讀回同一個值，見該腳本自己的說明），不過這裡呼叫
@@ -202,7 +202,7 @@
     # （harbor-secret-encode.yml 建立、secret 由 OpenBao 生成並持有的
     # pull 專用 robot——本機裝跟外部既有 Harbor 兩個分支都是這台 VM 專屬
     # 的真 robot，不是 admin 憑證的副本），這裡跟
-    # ci-daemon-install.yml 讀 harbor/local-robot 同一招：openbao-cli.sh
+    # ci-daemon-install.yml 讀 harbor/local-ci-pusher 同一招：openbao-cli.sh
     # 純讀取——2026-12-11 使用者要求：k3s 這份設定的憑證必須經過 OpenBao，
     # 不走任何檔案。
     - name: '向 OpenBao 要 mirror-puller 拉取憑證（apply.sh 建立 robot 時就交給 OpenBao 持有的那組）'

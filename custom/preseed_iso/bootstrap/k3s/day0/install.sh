@@ -40,7 +40,7 @@ echo "==> 開始安裝 k3s（ansible-navigator run day0/install.yml）..." >&2
 # 見 config.sh 裡 wg_gateway_ip()/wg_cluster_peer_subnet()/
 # is_basic_host_live() 自己的完整說明。
 #
-# CLUSTER_TOKEN 不是 .env/runtime.env 裡的值——跟 harbor/local-robot、
+# CLUSTER_TOKEN 不是 .env/runtime.env 裡的值——跟 harbor/local-ci-pusher、
 # dex/argo-workflow 這些機密同一個模式，day0/install.yml 自己用
 # /srv/scripts/openbao/k3s/generate-token.sh 跟 OpenBao 要（第一次
 # 呼叫現場生成、寫進 OpenBao 的 KV；之後重跑一律讀回同一個值），不需要

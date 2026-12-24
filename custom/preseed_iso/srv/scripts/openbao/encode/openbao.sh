@@ -18,7 +18,7 @@ set -euo pipefail
 # 帳密」「rustfs 需要 access/secret key」這種屬於*別的服務*的知識——每多
 # 一個新服務要用 OpenBao 存密碼，只要新服務自己呼叫這支腳本就好，不用
 # 回頭改 openbao-install.yml。openbao-install.yml 現在唯一還留著的「幫
-# 別人生密碼」邏輯是 Harbor 的 admin/local-robot 交接（見該檔案開頭的
+# 別人生密碼」邏輯是 Harbor 的 admin/local-ci-pusher 交接（見該檔案開頭的
 # 說明）——那是因為 Harbor 已經有一組臨時值在跑、需要「交接」而不是單純
 # 「生一組全新的」，跟這支腳本處理的情況本質不同，不適用同一套機制。
 #

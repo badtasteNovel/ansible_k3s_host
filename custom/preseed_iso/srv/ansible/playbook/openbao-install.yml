@@ -5,7 +5,7 @@
 # Forgejo 之前（見 apply.sh 的編排），完整理由見 var/openbao.yaml 開頭的
 # 說明——這支只負責把 OpenBao 本身架起來（init/unseal/啟用 KV v2）跟種子
 # docker hub 這組複本，**不處理任何其他服務的密碼**，包括 Harbor 自己的
-# admin/local-robot 密碼交接：那件事本質上是跨 Harbor/OpenBao 兩個服務
+# admin/local-ci-pusher 密碼交接：那件事本質上是跨 Harbor/OpenBao 兩個服務
 # 的事，不屬於「安裝 OpenBao」這個範疇，已經整段搬到 apply.sh 自己的流程
 # 裡（不是任何一支 playbook），apply.sh 呼叫完這支之後直接用 bash +
 # curl/encode.sh 處理，見 apply.sh「Harbor 帳密交給 OpenBao 管理」那一段
@@ -476,7 +476,7 @@
       no_log: true
       when: use_nas | bool
 
-    # Harbor admin/local-robot 密碼交接原本在這裡——已經整段搬到 apply.sh
+    # Harbor admin/local-ci-pusher 密碼交接原本在這裡——已經整段搬到 apply.sh
     # 自己的流程裡（不是任何一支 playbook）：這件事本質上是跨 Harbor/
     # OpenBao 兩個服務的事，不屬於「安裝 OpenBao」這個範疇，留在這支
     # playbook 裡等於讓它多扛一個跟自己職責無關的責任。apply.sh 在呼叫完

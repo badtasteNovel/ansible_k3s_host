@@ -139,7 +139,7 @@
     # root_token 做*一次性*讀取，呼叫者是這支 playbook 自己，不是常駐在
     # k3s 裡面的 ESO pod——ESO 要的是一張自己能長期拿去認證的 token，兩者
     # 服務的角色不同），也不能借用 show-ci-token.sh（那支核發的
-    # k3s-ci-reader policy 範圍寫死只能讀 secret/harbor/local-robot，是
+    # k3s-ci-reader policy 範圍寫死只能讀 secret/harbor/local-ci-pusher，是
     # 給 k3s 端 CI 讀 Harbor 憑證用的，ESO 要的是通用橋接，範圍不對）。
     # 新增的 srv/scripts/openbao/k3s/eso/generate-token.sh 是這個用途
     # 專屬的腳本：核發/讀回掛著 k3s-eso-reader policy（唯讀整個 secret/

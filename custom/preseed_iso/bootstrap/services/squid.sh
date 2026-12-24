@@ -239,6 +239,13 @@ sum.golang.org
 .googlesource.com
 pear.php.net
 pecl.php.net
+# 本機 Harbor 的固定別名（var/global/service-aliases.yaml，apply.sh 開頭
+# 已寫進 host 的 /etc/hosts）——EE/image build 容器的出網只有 squid 這條
+# 路（ee-build-network 刻意不通 WireGuard），build 的 RUN 步驟要拉本機
+# Harbor 的 image/檔案時，CONNECT 的目的地就是這個名字；squid 在 host 上
+# 跑，解析走 host 的 /etc/hosts，對 wg 位址的 443 連線由既有的 hairpin
+# OUTPUT DNAT 轉到 caddy 8443。
+harbor.svc.internal
 EOF
 fi
 

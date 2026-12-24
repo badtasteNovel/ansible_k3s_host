@@ -79,8 +79,9 @@ harbor_internal_http_port: 45443
 # 不同——不是接上游的 pull-through cache，是給之後自己 build 出來的 image
 # push 進來存放用（ci-daemon 用）。project 名稱不在這裡——不再是寫死常數，
 # 是 bootstrap-services 表單問出來的 HARBOR_LOCAL_PROJECT_NAME（預設帶這台
-# VM 的 hostname，使用者可以自己改），見該程式那一題跟 harbor.sh 的
-# harbor_ensure_local_robot() 的完整說明：外部既有 Harbor 可能同時被多台
+# VM 的 hostname，使用者可以自己改），見該程式那一題跟
+# harbor-secret-encode.yml（建這個 project+robot 的那支，secret/harbor/
+# local-ci-pusher）的完整說明：外部既有 Harbor 可能同時被多台
 # VM 接上，project 名稱如果是全專案唯一的字面值，第二台 VM 會撞名。
 #
 # 只有一組帳密，不是 push/pull 分兩組——一度考慮過拆開（威脅模型不同：
@@ -94,7 +95,7 @@ harbor_internal_http_port: 45443
 # ci-daemon 用，沒有理由要人手動決定值），也否決了「生成臨時值、寫進
 # 檔案當跨行程橋樑」的原始設計（違反「密碼只能存在 OpenBao 或單一行程
 # 記憶體」的原則）。現在的做法：robot 本身就是 apply.sh 在 openbao.sh
-# 之後才建立的——secret 先由 OpenBao 生成（encode.sh harbor/local-robot
+# 之後才建立的——secret 先由 OpenBao 生成（encode.sh harbor/local-ci-pusher
 # secret=generate），再拿這個值直接 POST 建 robot，出生那一刻 OpenBao
 # 就是唯一真值來源。之後 ci-daemon 要用這組憑證，向 OpenBao 要就有
 # （ci-daemon-install.yml 透過 openbao-cli.sh 讀，存成 podman secret）。

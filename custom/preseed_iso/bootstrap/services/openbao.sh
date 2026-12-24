@@ -6,7 +6,7 @@ set -euo pipefail
 # forgejo.sh 之前才呼叫這支——順序理由見 var/openbao.yaml 開頭的完整說明：
 # Forgejo/RustFS 之後的帳密改成向 OpenBao 現場要，OpenBao 自己得先存在。
 #
-# Harbor admin/local-robot 密碼從臨時值換成 OpenBao 管理的正式值，不在
+# Harbor admin/local-ci-pusher 密碼從臨時值換成 OpenBao 管理的正式值，不在
 # openbao-install.yml 裡做，也不是這支腳本的事——那件事本質上是跨
 # Harbor/OpenBao 兩個服務的事，整段搬到 apply.sh 自己的流程裡了，排在
 # 這支（也就是呼叫這支）之後，見 apply.sh「Harbor 帳密交給 OpenBao

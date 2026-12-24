@@ -107,7 +107,7 @@
     # control-panel/debian/debian.yml「/srv/ansible/var/：VM 側共用的
     # vars_files 來源」那段的完整說明）——不再是專屬這支 playbook 的合成
     # 檔案。var/harbor.yaml 原本只是為了 harbor_local_account 這個寫死
-    # 常數才列進來（組 Harbor local-robot 帳號名稱用）——改用
+    # 常數才列進來（組 Harbor local-ci-pusher 帳號名稱用）——改用
     # decode/openbao-cli.sh 純讀取既有憑證之後，這支 playbook 已經完全
     # 不需要知道帳號名稱本身（openbao-cli.sh 回傳的就是既有的
     # account/secret 整組），所以把這份 vars_files 拿掉，不留一個其實
@@ -215,8 +215,8 @@
 
     # ────────────────────────── 向 OpenBao 要 Harbor 的 push 憑證 ──────────────────────────
     # 只有本機裝的 Harbor 才有這組憑證可以要——openbao-install.yml 已經在
-    # ci-daemon 之前的裝機步驟完成 Harbor 的 admin/local-robot 交接，把
-    # 正式值寫進 secret/harbor/local-robot 了（見該檔案開頭的說明）；外部
+    # ci-daemon 之前的裝機步驟完成 Harbor 的 admin/local-ci-pusher 交接，把
+    # 正式值寫進 secret/harbor/local-ci-pusher 了（見該檔案開頭的說明）；外部
     # 既有的 Harbor 不是這個專案管理的範圍，install_harbor=false 時這整段
     # 直接跳過。
     #
@@ -243,8 +243,8 @@
     # 之後真的要接上（例如 buildkitd 自己的 registry auth 設定），直接
     # podman secret create 的目標就已經備好，不是這次的範圍。
 
-    - name: '向 OpenBao 要 Harbor 的 local-robot push 憑證'
-      ansible.builtin.command: "sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh harbor/local-robot" # 寫死 "openbao"，理由跟 rustfs-install.yml/forgejo-install.yml 呼叫 encode.sh 同一個理由
+    - name: '向 OpenBao 要 Harbor 的 local-ci-pusher push 憑證'
+      ansible.builtin.command: "sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh harbor/local-ci-pusher" # 寫死 "openbao"，理由跟 rustfs-install.yml/forgejo-install.yml 呼叫 encode.sh 同一個理由
       delegate_to: ansible_runner_host
       register: ci_daemon_harbor_push_secret
       changed_when: false

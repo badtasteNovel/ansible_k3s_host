@@ -108,8 +108,8 @@ func main() {
 	// custom/generated/<vm_name>/ 這些建置路徑、WireGuard 命名……全部
 	// 用這個值）傳的是加上這組隨機尾碼的版本——理由是外部既有 Harbor 的
 	// 情境下，可能有多台 VM 接到同一個外部 Harbor，這幾台各自要在那個
-	// Harbor 上建自己專屬的 local project robot 帳號（見 harbor.sh 的
-	// harbor_ensure_local_robot()），帳號名稱目前規劃直接帶 vm_name，如果
+	// Harbor 上建自己專屬的 local project robot 帳號（即 secret/harbor/
+	// local-ci-pusher，見 harbor-secret-encode.yml 的說明），帳號名稱目前規劃直接帶 vm_name，如果
 	// 兩台 VM 不小心取了同名字（人為失誤，例如不同環境各自取了
 	// "debian-vm"），帳號會撞名、第二台永遠拿不到可用的 push 憑證（Harbor
 	// 的 robot secret 只在建立那一刻回傳一次，查不到既有的值）。從 vm_name

@@ -113,10 +113,26 @@ ufw allow from 10.90.0.0/24 to {{ wireguard_basic_vm_address }} port {{ caddy_pr
 # 隱含 443）做 OIDC discovery，封包連 REDIRECT 這一步都碰不到，直接被
 # ufw 預設 deny 擋掉，SSO 永遠初始化失敗。跟 lan_subnet 那條一樣用 -s
 # 比對來源網段，不是 -i 比對介面——pod 封包進到這台 VM 走的是 cilium 自己
-# 管的介面，不保證固定名字，-s 比對 pod CIDR 本身更可靠。不需要對應的
-# OUTPUT/DNAT：那一對處理的是「VM 自己對自己」發起的連線（hairpin），pod
-# 不是 VM 自己的程序，進到 host netns 一樣走 PREROUTING，待遇跟 lan_subnet
-# 一致。k3s_pod_cidr 本身讀自 values/network/cilium.yaml 的
+# 管的介面，不保證固定名字，-s 比對 pod CIDR 本身更可靠。
+#
+# **這兩條用 DNAT --to-destination，不是 REDIRECT --to-port**——跟上面
+# wg-cluster/wg-basic 的 OUTPUT 那兩條一樣的理由，只是這次換成在
+# PREROUTING 踩到：一開始跟 lan_subnet 一樣寫成 REDIRECT，真機上補了這條
+# 規則之後 argo-server 還是 `dial tcp {{ wireguard_cluster_vm_address }}:443:
+# i/o timeout`，用 iptables 的封包計數器排查發現 REDIRECT 那條真的有被
+# 打中，但下一條「放行 pod→{{ wireguard_cluster_vm_address }}:8443」的規則
+# 計數器卻是 0——因為 iptables 的 REDIRECT target 真正的行為是把目的位址
+# 改寫成「封包進來那個介面的主位址」，不是「保留原本打的那個目的位址，只
+# 換埠號」。lan_subnet 那條沒事,是因為 LAN 封包進來的那張實體網卡,它的
+# 主位址剛好就是操作者打的那個目的位址（沒有實際改變）；但 pod 的封包是
+# 從 cilium 自己的 veth/lxc 介面進來的,那個介面根本沒有
+# {{ wireguard_cluster_vm_address }} 這個位址,REDIRECT 把目的位址換成了
+# 別的東西,封包流向一個沒人在聽的位址,連線因此卡住逾時（不是立刻被拒絕,
+# 這也是一開始排查方向被導偏的原因）。改用 DNAT 明確指定
+# --to-destination {{ wireguard_cluster_vm_address }}:<port>，位址不變、
+# 只換埠號，下游的 ufw allow 規則才會真的吻合。
+#
+# k3s_pod_cidr 本身讀自 values/network/cilium.yaml 的
 # ipam.operator.clusterPoolIPv4PodCIDRList（debian.yml 渲染這支腳本之前
 # 現場讀出來的 build-time 固定值，不是叢集跑起來才動態分配——這份 yaml
 # 本來就是字面值，不在這裡另外維護一份重複字面值）。
@@ -153,8 +169,8 @@ if ! grep -q '^\*nat$' /etc/ufw/before.rules; then
 {% endif %}
 -A PREROUTING -s {{ lan_subnet }} -p tcp --dport 443 -j REDIRECT --to-port {{ caddy_proxy_internal_port }}
 -A PREROUTING -s {{ lan_subnet }} -p tcp --dport 80 -j REDIRECT --to-port {{ caddy_proxy_internal_http_port }}
--A PREROUTING -s {{ k3s_pod_cidr }} -p tcp --dport 443 -j REDIRECT --to-port {{ caddy_proxy_internal_port }}
--A PREROUTING -s {{ k3s_pod_cidr }} -p tcp --dport 80 -j REDIRECT --to-port {{ caddy_proxy_internal_http_port }}
+-A PREROUTING -s {{ k3s_pod_cidr }} -p tcp --dport 443 -j DNAT --to-destination {{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_port }}
+-A PREROUTING -s {{ k3s_pod_cidr }} -p tcp --dport 80 -j DNAT --to-destination {{ wireguard_cluster_vm_address }}:{{ caddy_proxy_internal_http_port }}
 COMMIT
 EOF
 )

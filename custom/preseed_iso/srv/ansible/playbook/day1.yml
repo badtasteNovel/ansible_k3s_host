@@ -354,6 +354,129 @@
       become: true
       changed_when: true
 
+    # ────────── argo-workflow-ui-viewer（SSO 登入者的 RBAC 身份） ──────────
+    #
+    # 2026-12-23 真機撞到的 real bug，原封不動抄
+    # /var/projects/lg-laravel 的
+    # deploy/helm/infra/argo-ci/templates/argo-workflow-ui-viewer-rbac.yaml
+    # （連同上面 release 的 singleNamespace: true 一起）：SSO 登入成功後
+    # 點進 UI，`Failed to load version/info Error: {"code":7,"message":
+    # "not allowed"}`——SSO 認證本身沒問題，是授權（RBAC）完全沒接，任何
+    # 登入者什麼權限都沒有。argo-server 的 SSO RBAC 機制：登入請求比對
+    # 哪個 ServiceAccount 的 `workflows.argoproj.io/rbac-rule` annotation
+    # 求值為 true（precedence 數字小的先比對），符合就拿那個 SA 的 token
+    # 代替登入者呼叫 K8s API——這個 SA 不會被任何 pod 掛載啟動，純粹是給
+    # argo-server 這樣用的。Dex 只有 static-passwords connector、沒有
+    # groups claim 可以細分身份，所以這裡跟 lg-laravel 一樣用最簡單的
+    # `"true"`（任何登入成功的人一視同仁），不分級。
+    #
+    # 只綁 view（叢集內建的 aggregate ClusterRole，chart 裝起來就有，不用
+    # 自己定義）+ 下面這個專案自訂的窄範圍 retry 權限，不給 edit/admin：
+    # 登入是為了看 workflow 列表/log、CI 失敗時能重跑，不需要手動送出新的
+    # 或刪除 workflow（送出走 Forgejo push→webhook→Argo Events 觸發，刪除
+    # 維持只有 workflow 自己的執行身份或叢集管理者能做）。retry 在 Argo
+    # 這邊除了對 workflows 物件 update，argo-server 還會直接呼叫 K8s API
+    # 刪掉要重跑那幾個 node 的舊 pod，所以除了 workflows 的
+    # get/list/watch/update/patch，也要給 pods 的 delete。
+    - name: '建立 argo-workflow-ui-viewer ServiceAccount（帶 rbac-rule annotation，SSO 登入者的代理身份）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: argo-workflow-ui-viewer
+            namespace: argo-workflow
+            annotations:
+              workflows.argoproj.io/rbac-rule: "true"
+              workflows.argoproj.io/rbac-rule-precedence: "1"
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '把 argo-workflow-ui-viewer 綁到內建的 argo-workflows-view ClusterRole'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: argo-workflow-ui-viewer
+            namespace: argo-workflow
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: argo-workflows-view
+          subjects:
+            - kind: ServiceAccount
+              name: argo-workflow-ui-viewer
+              namespace: argo-workflow
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '建立 argo-workflow-ui-retry ClusterRole（workflows 的 get/list/watch/update/patch + pods 的 delete，給重跑失敗 CI 用）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: argo-workflow-ui-retry
+          rules:
+            - apiGroups: ["argoproj.io"]
+              resources: ["workflows", "workflows/finalizers"]
+              verbs: ["get", "list", "watch", "update", "patch"]
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["delete"]
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '把 argo-workflow-ui-viewer 綁到 argo-workflow-ui-retry ClusterRole'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: argo-workflow-ui-retry
+            namespace: argo-workflow
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: argo-workflow-ui-retry
+          subjects:
+            - kind: ServiceAccount
+              name: argo-workflow-ui-viewer
+              namespace: argo-workflow
+      delegate_to: ansible_runner_host
+      become: true
+
+    # K8s 1.24+ 建立 ServiceAccount 不會再自動附一個長效 token Secret，
+    # server.sso.rbac 拿這個 SA 代替登入者呼叫 API 時需要一個真的存在的
+    # 長效 token——跟這份檔案最下面 openbao-token-reviewer 同一個手動
+    # service-account-token Secret 慣例：建這個 Secret、打上
+    # kubernetes.io/service-account.name annotation，K8s 自己的 controller
+    # 會偵測到、自動把 token/ca.crt/namespace 填進 data 裡，不用自己產生。
+    - name: '建立 argo-workflow-ui-viewer 的長效 token Secret'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: argo-workflow-ui-viewer.service-account-token
+            namespace: argo-workflow
+            annotations:
+              kubernetes.io/service-account.name: argo-workflow-ui-viewer
+          type: kubernetes.io/service-account-token
+      delegate_to: ansible_runner_host
+      become: true
+
     # ────────────────────── argo-workflows 的 hook 內容：自動建立 ──────────────────────
     #
     # 2026-12-16 使用者定案：原本掛在 argo-workflows release 自己
@@ -394,7 +517,7 @@
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '建立 harbor-local-robot ExternalSecret（account/secret 來自 OpenBao 的 secret/harbor/local-robot）'
+    - name: '建立 harbor-local-ci-pusher ExternalSecret（account/secret 來自 OpenBao 的 secret/harbor/local-ci-pusher）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -402,7 +525,7 @@
           apiVersion: external-secrets.io/v1
           kind: ExternalSecret
           metadata:
-            name: harbor-local-robot
+            name: harbor-local-ci-pusher
             namespace: argo-workflow
           spec:
             refreshInterval: 1h
@@ -410,15 +533,15 @@
               name: openbao
               kind: ClusterSecretStore
             target:
-              name: harbor-local-robot
+              name: harbor-local-ci-pusher
             data:
               - secretKey: account
                 remoteRef:
-                  key: harbor/local-robot
+                  key: harbor/local-ci-pusher
                   property: account
               - secretKey: secret
                 remoteRef:
-                  key: harbor/local-robot
+                  key: harbor/local-ci-pusher
                   property: secret
       delegate_to: ansible_runner_host
       become: true

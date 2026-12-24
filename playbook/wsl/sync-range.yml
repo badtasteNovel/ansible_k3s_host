@@ -96,7 +96,7 @@
       ansible.builtin.command: bash -c "chmod -R u+x /home/{{ ansible_user }}/bootstrap || true"
       changed_when: true
 
-    - name: '同步 custom/preseed_iso/srv/ → /srv/（需要 root：charlie 寫不進大部分 /srv 底下的東西，借助它本來就有的 NOPASSWD sudo）'
+    - name: '同步 custom/preseed_iso/srv/ → /srv/（需要 root：charlie 寫不進大部分 /srv 底下的東西——charlie 沒有 NOPASSWD（2026-12-21 起），密碼由 task range:sync 的 --ask-become-pass 問來）'
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../custom/preseed_iso/srv/"
         dest: "/srv/"

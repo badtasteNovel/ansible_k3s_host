@@ -23,6 +23,12 @@ tasks:
           "要同步到哪一台 VM？" \
           "task build:debian"
 
+        # --ask-become-pass：sync-remote.yml 的 /srv 同步 task 要
+        # become: true，而 charlie 2026-12-21 起沒有任何 NOPASSWD 規則
+        # （見 CLAUDE.md 的 charlie-authentication 段），不帶這個旗標會
+        # 死在 "Missing sudo password"。問的是 VM 上 charlie 的密碼
+        # （vm-form 填的那個），不是控制台本機的 sudo。
         ansible-playbook playbook/wsl/sync-remote.yml \
+          --ask-become-pass \
           --extra-vars "vm_name=${vm_name}" \
           --extra-vars "vm_wg_address=${vm_wg_address}"

@@ -39,7 +39,10 @@
 #         argo-workflow-ci-user（共用 ClusterRole + per-SA RoleBinding，
 #         只綁 argo-workflow 這一個 namespace）——讓 agent 自己也能
 #         create/get/list/watch argoproj.io 的 workflows，不再只能靠
-#         Forgejo webhook→Sensor 觸發 CI；workflowtemplates 只給唯讀。
+#         Forgejo webhook→Sensor 觸發 CI；workflowtemplates 只給唯讀；
+#         pods（get/list/watch）+ pods/log（get）是 argo submit --log
+#         跟著 step pod 串流日誌所需（真機 2026-12-24：少了這兩條，
+#         submit 成功但立刻死在 "cannot watch resource pods"）。
 #         已知限制見該 ClusterRole 自己的說明（RBAC 的 CREATE 擋不住
 #         「送任意 workflow 定義」，不是只能用 workflowTemplateRef）。
 #   沒搬：gateway namespace 的 agent-domain-ca Role（這裡沒有 gateway
@@ -289,7 +292,7 @@
     # 指到的範本」；要真的鎖死後者，需要額外的 Kyverno 驗證規則（目前沒有
     # 這一條，agent repo 端的 workflow 若直接內嵌 pod spec 而不是透過
     # workflowTemplateRef，理論上能繞過樣板的既定內容）。
-    - name: '建立/更新 argo-workflow-ci-user ClusterRole（agent 自己建立/觸發 workflow 用——只給 workflows 的 create/get/list/watch，不給 update/patch/delete；workflowtemplates 只唯讀）'
+    - name: '建立/更新 argo-workflow-ci-user ClusterRole（agent 自己建立/觸發 workflow 用——只給 workflows 的 create/get/list/watch，不給 update/patch/delete；workflowtemplates 只唯讀；pods watch + pods/log get 是 argo submit --log 串流 step pod 日誌所需，實際效力被下方 RoleBinding 鎖在 argo-workflow namespace）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -305,6 +308,12 @@
             - apiGroups: ["argoproj.io"]
               resources: ["workflowtemplates"]
               verbs: ["get", "list"]
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: [""]
+              resources: ["pods/log"]
+              verbs: ["get"]
       delegate_to: ansible_runner_host
       become: true
 

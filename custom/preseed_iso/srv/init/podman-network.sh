@@ -21,14 +21,15 @@ set -euo pipefail
 # ansible-builder-network（10.90.0.0/24，gateway 10.90.0.1）：原本是給
 # EE image build 用的（名字因此得名），現在改給 ansible-navigator 真正
 # 執行 playbook 時的 EE 容器用（見 ansible-navigator.yml 的
-# container-options，取代原本的 --network=host）。2026-12-24 多一個
-# 消費者：ci-daemon（buildkitd）也接上這個網路——CI build 的 RUN 步驟
-# 要出網（走 squid 白名單），同時這個網路也是 firewall.sh.j2 唯一明確
-# 開放連到 WireGuard 位址的（ci-daemon 連 Harbor 需要這條），ee-build-
-# network 做不到；借用既有網路，不是新開一個第三個專屬網路，見
-# ci-daemon-install.yml 自己的完整說明（含一段未解的 Unverified：這樣
-# 接會不會打斷 ci-daemon 原本連 Harbor 的路，只能真機驗證）——這支腳本
-# 改動之前，
+# container-options，取代原本的 --network=host）。（2026-12-24 曾短暫
+# 讓 ci-daemon 的 Quadlet 也接這個網路——真機直接啟動失敗：這兩個網路
+# 是這支腳本以 root 身份建的 **rootful** 網路，rootless 的 ci-daemon
+# 查不到這個名字；root 跟每個 rootless 使用者的 podman 網路儲存彼此
+# 完全獨立，跟下面否決 caddy-services-network 的隔離界線是同一條，只是
+# 這次是 root 對 rootless。EE 容器用得到純粹是因為 apply.sh 鏈是 root
+# 跑的、EE 容器是 rootful podman。ci-daemon 改走自己的
+# Network=pasta:-T,3128，見 ci-daemon-install.yml 的完整說明。）
+# ——這支腳本改動之前，
 # 這兩件事共用同一個網路；拆開的理由是 harbor-install.yml/
 # caddy-proxy-install.yml 跑的時候，容器裡還留著幾個沒有
 # delegate_to（純讀取/網路檢查、不是真的操作 podman/systemd 狀態）的

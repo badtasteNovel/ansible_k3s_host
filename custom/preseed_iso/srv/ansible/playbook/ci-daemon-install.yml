@@ -83,6 +83,26 @@
 # build steps，預設的 seccomp/apparmor/systempaths 設定檔會擋掉這些操作
 # 需要的 syscall/路徑），跟是不是 rootless 無關，一般版一樣要帶。
 #
+# **AddCapability=CAP_SYS_ADMIN（2026-12-24 真機第一次跑 CI build 撞到
+# 才補）**：上面「namespace-UID0 在自己的 namespace 裡有完整能力」只說
+# 對了一半——那是 userns 的能力**上限**，但 podman 實際發給容器進程的是
+# 它預設的 capability 清單（CHOWN/SETUID/SYS_CHROOT 那十來個），不含
+# SYS_ADMIN；mount(2) 要的是 userns 內的 CAP_SYS_ADMIN，所以 buildkitd
+# solve 階段的 bind mount 直接 EPERM（"failed to mount /tmp/buildkit-
+# mount...: operation not permitted"——seccomp/apparmor 早就 unconfined，
+# 擋人的就只剩 cap 檢查這層）。同一個缺陷的另一個症狀：啟動時 overlayfs
+# 探測也因為不能 mount 而失敗，buildkitd **默默退回 native snapshotter**
+# （log 路徑 runc-native/snapshots 是證據）——也就是下面待驗證清單第 (2)
+# 點的答案：真的退了，但退的是 native 不是 fuse。補上 SYS_ADMIN 後兩個
+# 症狀應該一起消失（overlayfs 探測會過）。rootless 標籤的 image 不需要
+# 這個 cap 是因為 rootlesskit 自己再 unshare 一層 userns——新建 userns
+# 的進程在裡面天生持有全部 cap；一般版沒有那層，cap 只能跟 podman 要。
+# 刻意**不加 NET_ADMIN**：沒有它，buildkit 想給 RUN 步驟配獨立 CNI netns
+# 也建不起來，只能回落「RUN 步驟共用 buildkitd 容器自身的 netns」——而
+# 那正是 Network=pasta:-T,3128 的設計所依賴的行為（RUN 步驟要摸得到
+# 127.0.0.1:3128 的 squid 轉送），少這個 cap 是在幫忙鎖定想要的行為，
+# 不是省略。
+#
 # **改用 Quadlet（.container 檔案），不再手寫 systemd unit + podman run**
 # ——完整理由、跟手寫寫法的對照、還沒確認的細節都寫在 openbao-install.yml
 # 開頭的說明，四個單容器服務（openbao/caddy-proxy/rustfs/ci-daemon）這次
@@ -188,32 +208,54 @@
     #
     # squid 的 CA 不需要另外掛——上面這個合併過的檔案已經包含了。但 squid
     # 本身是**顯式**的 forward proxy，不是透明攔截，光信任它的 CA 不會讓
-    # 流量真的走它——還需要兩件事：(1) 能實際路由到 squid 的 gateway、
-    # (2) 來源子網在 squid 的 acl localnet 白名單裡（只認
-    # 10.89.0.0/24/10.90.0.0/24，見 squid.sh 的說明）。
+    # 流量真的走它——還需要兩件事：(1) 能實際路由到 squid、(2) 來源位址
+    # 在 squid 的 acl localnet 白名單裡（10.89.0.0/24、10.90.0.0/24、
+    # 127.0.0.1 三個，見 squid.sh 的說明）。
     #
-    # 2026-12-24 使用者定案：接 ansible-builder-network（10.90.0.0/24），
-    # 不是 ee-build-network——後者 podman-network.sh 自己的註解明講
-    # 「完全不跟任何 WireGuard 網段打交道」，接上去會連不到
-    # harbor.svc.internal（本質是 wireguard_cluster_vm_address，上面才剛
-    # 修好）；ansible-builder-network 是唯一一個 firewall.sh.j2 明確開放
-    # 連到 WireGuard 位址、同時也在 squid 白名單裡的網路，兩邊都滿足。
-    # **借用一個原本只為 EE 容器設計的網路**，不是新建第三個——多開一個
-    # 專屬網路、一套新的 firewall allow 規則，對現在唯一的消費情境（CI
-    # build 出網）是過度工程；之後如果這個共用網路上的消費者變多、需要
-    # 的放行範圍彼此衝突，再考慮拆開。
+    # 2026-12-24 第一版接錯：Network=ansible-builder-network——真機
+    # systemctl --user start 直接失敗（unable to find network
+    # ansible-builder-network: network not found）。那個網路是
+    # podman-network.service（**root** 的系統 oneshot）建的 rootful
+    # 網路，而每個 podman 身份（root 跟每一個 rootless 使用者）的網路
+    # 儲存彼此完全獨立——podman-network.sh 否決 caddy-services-network
+    # 時記錄的就是同一條隔離界線，只是那次是 rootless 對 rootless，這次
+    # 是 root 對 rootless：ci-daemon 自己的 podman 根本查不到這個名字。
+    # EE 容器之所以用得到這個網路，是因為 apply.sh 鏈是 root 跑的、
+    # ansible-navigator 起的 EE 容器是 rootful podman。就算在 ci-daemon
+    # 自己底下建同名同網段的網路也沒用：rootless bridge 關在自己的 netns
+    # 裡（連 host 的 ip link 都看不到，podman-network.sh 實測記錄過），
+    # 它的 10.90.0.1 不會是真正的 squid gateway——只是讓服務「看起來」
+    # 啟動成功，錯誤延後到 build 時才爆。
     #
-    # **Unverified，而且沒辦法只看程式碼驗證**：這支 Quadlet 原本完全
-    # 沒寫 Network=，用的是 podman rootless 的隱含預設——這個專案其他
-    # 服務（harbor/caddy-proxy）的隱含預設是 slirp4netns，而這個專案另
-    # 一處明確記過「pasta/bridge 是互斥的網路模式」（day1.yml 的 Forgejo
-    # webhook 那段）。如果 ci-daemon 現在也是靠 slirp4netns 類的機制連到
-    # Harbor，明確寫一條 Network= 指到 ansible-builder-network 這種
-    # netavark bridge 網路，有可能不是「疊加」而是**整個取代**掉原本的
-    # 連線方式——這件事只能真機跑過 day1 驗證 push 還通不通，程式碼讀不
-    # 出來。如果真的斷了，不是退回不接網路，是要查清楚 ci-daemon 原本
-    # 連 Harbor 走的到底是哪條機制，再決定怎麼讓兩者並存。
-    - name: '裝 Quadlet .container 檔案（~ci-daemon/.config/containers/systemd/ci-daemon.container）——改用 Quadlet 而不是手寫 systemd unit + podman run，理由跟具體對照見 openbao-install.yml 開頭的完整說明，這裡只記跟其他三個不一樣的地方：Network= 接 ansible-builder-network（2026-12-24 補，給 squid 用，見上面的說明；原本這裡沒有任何 Network= 設定）'
+    # 2026-12-24 真機實測（在 ci-daemon 身份下用預設 slirp4netns 網路跑
+    # alpine 測試容器）確認的兩件事，決定了現在的做法：
+    # (1) rootless 容器的對外連線是 host 上的 slirp/pasta 行程代發的，
+    #     直接連 VM 自己的 wg-cluster 位址（harbor.svc.internal 的真身）
+    #     的 8444 實測是通的——ufw default allow outgoing 放行，根本
+    #     不需要任何 Network= 設定、不需要 10.90.0.0/24 那條放行規則。
+    #     第一版想解決的「連 Harbor」那一半，問題本來就不存在。
+    # (2) squid 那一半改用專案既定的 pasta -T 精準轉送（跟 caddy-proxy/
+    #     openbao 的 Network=pasta:-T,... 同一招）：-T,3128 把容器內對
+    #     127.0.0.1:3128 的連線轉到 host loopback 的 squid，squid 看到
+    #     的來源是 127.0.0.1，本來就在 acl localnet 裡（squid.sh 為了
+    #     host 自己的 podman/skopeo 走代理已經加了這條）。刻意不用
+    #     slirp4netns:allow_host_loopback=true——那會把 host 整個
+    #     loopback（OpenBao 8200、RustFS 9000、各服務內部埠...）都暴露
+    #     給 build steps 跑的任意程式碼；pasta -T 只開 squid 一個埠，
+    #     暴露面剛好等於需要面，這正是專案全面改用 pasta -T 的原始理由。
+    #     消費端：day1.yml 的 ci-build-push WorkflowTemplate 把
+    #     build-arg http_proxy/https_proxy 指到 http://127.0.0.1:3128
+    #     （不再是 10.90.0.1:3128——那個位址在這個容器裡不存在）。
+    #
+    # **Unverified（真機只驗過 slirp4netns 下連 wg 位址通；pasta 本身
+    # 還沒實跑）**：(1) 換成 pasta 之後 push 到 harbor.svc.internal
+    # （wg 位址）是否同樣走 host 代發出站——理論上 pasta 跟 slirp 同屬
+    # host 行程代發，但沒實測；(2) buildkit 的 RUN 步驟是否共用 buildkitd
+    # 容器自己的 netns（決定它看不看得到 -T 的 loopback 轉送——如果這個
+    # buildkit 版本預設給 RUN 步驟開獨立的 CNI netns，127.0.0.1:3128 就
+    # 摸不到，得改查 CNI gateway 或調 buildkitd 的 network mode）。兩者
+    # 都只能跑一次真的 CI build 驗證。
+    - name: '裝 Quadlet .container 檔案（~ci-daemon/.config/containers/systemd/ci-daemon.container）——改用 Quadlet 而不是手寫 systemd unit + podman run，理由跟具體對照見 openbao-install.yml 開頭的完整說明，這裡只記跟其他三個不一樣的地方：Network=pasta:-T,3128（2026-12-24，給 build steps 出網走 squid 用；第一版錯接 rootful 的 ansible-builder-network 導致服務起不來，完整經過見上面的說明）'
       ansible.builtin.copy:
         dest: "/home/{{ ci_daemon_user }}/.config/containers/systemd/ci-daemon.container"
         owner: "{{ ci_daemon_user }}"
@@ -228,9 +270,10 @@
           ContainerName=ci-daemon
           Image={{ ci_daemon_image }}
           SeccompProfile=unconfined
+          AddCapability=CAP_SYS_ADMIN
           PodmanArgs=--security-opt apparmor=unconfined --security-opt systempaths=unconfined
           PublishPort=127.0.0.1:{{ ci_daemon_buildkit_port }}:{{ ci_daemon_buildkit_port }}
-          Network=ansible-builder-network
+          Network=pasta:-T,3128
           Volume={{ ci_daemon_home }}/buildkit-cache:/var/lib/buildkit
           Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
           Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt

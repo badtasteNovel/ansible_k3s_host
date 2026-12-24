@@ -226,7 +226,12 @@ tasks:
         # VM 現在固定透過 QEMU hostfwd 轉發 SSH（見 task range:deploy），
         # 不是像以前 Hyper-V External Switch 那樣配一個會變動的 LAN DHCP
         # IP，不需要再現場問。
+        # --ask-become-pass：sync-range.yml 的 /srv 同步 task 要
+        # become: true，而 charlie 2026-12-21 起沒有任何 NOPASSWD 規則
+        # （見 CLAUDE.md 的 charlie-authentication 段）。問的是 VM 上
+        # charlie 的密碼（vm-form 填的那個），不是本機 sudo。
         ansible-playbook playbook/wsl/sync-range.yml \
+          --ask-become-pass \
           --extra-vars "vm_ip=127.0.0.1" \
           --extra-vars "vm_name=${vm_name}"
 

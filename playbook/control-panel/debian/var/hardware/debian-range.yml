@@ -39,6 +39,12 @@
 #                    這個分割區 chown 給這個使用者——Harbor/RustFS 這種
 #                    rootless 服務需要從第一次開機就能直接寫入，不等
 #                    runtime 的 install playbook 才補一次 chown
+#     mode         - （可選，預設 0755——owner 可寫、other 可讀/列目錄/
+#                    穿越但不可寫，讓操作者 charlie 能直接 cd/ls 進 /data
+#                    這類分割區拿東西）掛載點的權限，
+#                    format-extra-disks.sh.j2 chmod 用。注意 0755 下 other
+#                    仍然沒有寫入權——owner 維持 root 的分割區，charlie
+#                    還是不能直接 scp 寫進去
 #     bucket_names - （可選）裝機時順便在這個分割區底下建好的子資料夾
 #                    清單——目前只有 RustFS 的 storage 分割區用到，見
 #                    var/rustfs.yaml 裡 vm_rustfs_bucket_names 的說明。
@@ -68,7 +74,7 @@ vm_extra_disks:
   - name: data
     size_gb: 10 # 跟 stage/production 檔的差異之一：range 給小一點
     partitions:
-      - mount_path: "{{ vm_data_mount_path }}" # 拿來存檔案/測試用，沒有特定 owner，維持 root
+      - mount_path: "{{ vm_data_mount_path }}" # 拿來存檔案/測試用，沒有特定 owner，維持 root；權限走 mode 欄位的預設 0755（見開頭欄位說明）
   - name: harbor
     size_gb: 50 # range 給小一點（stage/production 150GB）——9 個 project（8 個 proxy-cache + 1 個自製 image 用的 local）的 quota 在小規格 VM 上用不滿，沒必要跟 stage/production 一樣大
     partitions:

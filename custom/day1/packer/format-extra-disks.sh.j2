@@ -47,7 +47,11 @@ mkdir -p {{ part.mount_path }}
 echo "UUID=$(blkid -s UUID -o value /dev/{{ dev }}{{ loop.index }}) {{ part.mount_path }} ext4 defaults,nofail 0 2" >> /etc/fstab
 mount /dev/{{ dev }}{{ loop.index }} {{ part.mount_path }}
 chown {{ part.owner | default('root') }}:{{ part.owner | default('root') }} {{ part.mount_path }}
-chmod 0751 {{ part.mount_path }}
+{# 預設 0755（owner 可寫、other 可讀/列目錄/穿越，但不可寫）——操作者
+   （charlie）要能直接 cd/ls 進 /data 這類分割區拿東西。分割區可用 mode
+   欄位覆寫（見 var/hardware/debian-range.yml 的欄位說明）。下面 bucket
+   目錄自己的 chmod 0751 是獨立寫死的值，不受這個 default 影響 #}
+chmod {{ part.mode | default('0755') }} {{ part.mount_path }}
 {% if part.bucket_names is defined %}
 {% for bucket in part.bucket_names %}
 {# bucket 目錄的所有權一律跟分割區走（rustfs）——RustFS server 行程的

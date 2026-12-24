@@ -755,9 +755,20 @@
     # buildctl 的 git context 語法是 <git-url>#<ref>[:<subdir>]（BuildKit
     # dockerfile frontend 原生支援 git URL 當 context，不需要額外的
     # git-clone 步驟/image，context 本身的拉取由 buildkitd 自己處理）——
-    # 這裡用 https://x-access-token:<token>@<host>/<repo> 這種把認證嵌進
+    # **`.git` 後綴是必要的，不是風格選擇（2026-12-24 真機撞到）**：
+    # BuildKit 的 gitutil.ParseGitRef 對 https:// 開頭的 ref 只在路徑以
+    # .git 結尾時才認定是 git repo，不然 dockerfile frontend 會退回
+    # 「把 URL 當普通 HTTP 檔案抓」的 tarball context（錯誤現場的 vertex
+    # 名稱是分辨關鍵：`[internal] load remote build context` ＝走了 HTTP
+    # 下載那條路；真的 git source 會叫 `load git source`）——當時抓到的
+    # 是 Forgejo 對私有 repo 回的 404，表面像認證問題，根因是 context
+    # 類型判定。
+    # 這裡用 https://oauth2:<token>@<host>/<repo>.git 這種把認證嵌進
     # URL 的形式帶 Forgejo token，比走 buildkit session 的 git 認證
-    # provider 簡單、純 buildctl CLI 就做得到，不需要額外工具。token 來自
+    # provider 簡單、純 buildctl CLI 就做得到，不需要額外工具。
+    # basic-auth 使用者名用 oauth2（lg-laravel 既有能跑的 CI 驗證過的
+    # 前綴；第一版寫的 x-access-token 是 GitHub 慣例，Forgejo 認不認
+    # 沒驗過，直接換成參考專案驗證過的）。token 來自
     # argo-ci-secret（已存在，見上面的說明），用 container 的
     # env.valueFrom.secretKeyRef 注入，不出現在 Workflow 物件本身的任何
     # 欄位裡（kubectl get workflow -o yaml 看不到明文）。
@@ -777,28 +788,39 @@
     # ——那種情境需要另開一個只掛 pull 憑證的模板、分兩次 buildctl 呼叫
     # 處理，或是重新考慮這把 push/pull 分流的決定。
     #
-    # **Unverified（整支都還沒跑過，比這個 repo 其他 Unverified 項目更
-    # 生、疊的假設更多）**：buildkit 這個版本的 git context 語法細節、
-    # buildctl 是否真的吃 DOCKER_CONFIG 這個環境變數、BUILDKIT_HOST 的
-    # scheme 寫 tcp:// 而不是 tls://（照抄上面既有的 ci-daemon-endpoint
-    # ConfigMap 字面值，那個字面值本身有沒有考慮到 caddy 在前面做 TLS
-    # 終止也沒驗證過，見 ci-daemon 那段「Unverified: ...Caddy h2c→gRPC
-    # 端到端」的既有說明）、argo-ci-secret 的 token 範圍（write:repository）
-    # 夠不夠權限 clone 私有 repo。
+    # **Unverified（比這個 repo 其他 Unverified 項目更生、疊的假設更
+    # 多）**：buildctl 是否真的吃 DOCKER_CONFIG 這個環境變數、
+    # argo-ci-secret 的 token 範圍（write:repository）夠不夠權限 clone
+    # 私有 repo、buildkitd 端（ci-daemon VM 的容器）經 pasta 出網拉
+    # forgejo.svc.internal 的 git clone 這整段（名稱解析靠 podman 以
+    # host /etc/hosts 為底生成容器 hosts、443→8443 靠 hairpin OUTPUT
+    # DNAT、TLS 信任靠掛進去的 ca-certificates.crt——三個環節都有既有
+    # 機制該接住，但都沒真機走過這條組合）。
     #
-    # --opt build-arg:http_proxy/https_proxy 指向 10.90.0.1:3128
+    # 已驗證（2026-12-24 真機）：BUILDKIT_HOST 維持 tcp:// 但**裸連必掛**
+    # ——caddy 在 8444 做 TLS 終止，buildctl 不帶 CA 的明文連線在 TLS
+    # handshake 就死（"error reading server preface: EOF"，list workers
+    # 都過不了）。修法照 ci-daemon-install.yml 完工訊息早就寫的：位址
+    # scheme 不是換 tls://，而是 global flag --tlscacert 疊在 tcp:// 上
+    # （放在 build 子指令之前），CA 用 trust-manager 投射進本 namespace
+    # 的 caddy-local-ca-bundle Secret（跟 Harbor 同一張本地 CA，見下面
+    # volumeMounts 的說明）。
+    #
+    # --opt build-arg:http_proxy/https_proxy 指向 127.0.0.1:3128
     # ——2026-12-24 補，讓 RUN 步驟（go mod download 之類）的出網經過
     # squid 的白名單稽核，不是直接連公網。這兩個是 buildkit dockerfile
     # frontend 的 predefined build arg（跟 podman build 的 --build-arg
     # http_proxy 同一招，RUN 步驟自動吃到），buildctl 的語法是
-    # --opt build-arg:<KEY>=<VALUE>。10.90.0.1 是 ansible-builder-network
-    # 的 gateway——這些 RUN 步驟實際執行在 buildkitd（ci-daemon VM）自己
-    # 的網路命名空間裡，不是這個 k3s workflow pod，所以要用
-    # ci-daemon-install.yml 那邊 Quadlet 新接的 ansible-builder-network
-    # 的 gateway 位址，不是 k3s pod 這一側摸得到的任何位址。CA 信任已經
-    # 在 ci-daemon-install.yml 解決（掛了 host 系統層合併過的
-    # ca-certificates.crt，squid 的 CA 也在裡面），這裡只補「流量真的
-    # 路由過去」那一半。
+    # --opt build-arg:<KEY>=<VALUE>。這些 RUN 步驟實際執行在 buildkitd
+    # （ci-daemon VM）自己的網路命名空間裡，不是這個 k3s workflow pod，
+    # 而 ci-daemon 的 Quadlet 是 Network=pasta:-T,3128——容器內對
+    # 127.0.0.1:3128 的連線由 pasta 精準轉送到 host loopback 的 squid
+    # （第一版寫 10.90.0.1:3128 是錯的：那是 root 建的 rootful
+    # ansible-builder-network 的 gateway，rootless 的 ci-daemon 容器裡
+    # 根本不存在這個位址，完整經過見 ci-daemon-install.yml 的說明）。
+    # CA 信任已經在 ci-daemon-install.yml 解決（掛了 host 系統層合併過
+    # 的 ca-certificates.crt，squid 的 CA 也在裡面），這裡只補「流量
+    # 真的路由過去」那一半。
     - name: '建立 ci-build-push WorkflowTemplate（通用 build+push 機制，不含任何 app-specific 的觸發/部署邏輯）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
@@ -851,7 +873,7 @@
                     - |
                       set -eu
                       IMAGE_REF="${HARBOR_REGISTRY}/${LOCAL_PROJECT}/${IMAGE_NAME}:${IMAGE_TAG}"
-                      GIT_URL="https://x-access-token:${FORGEJO_TOKEN}@${FORGEJO_HOST}/${GIT_REPO}"
+                      GIT_URL="https://oauth2:${FORGEJO_TOKEN}@${FORGEJO_HOST}/${GIT_REPO}.git"
                       if [ "${BUILD_CONTEXT}" = "." ]; then
                         CONTEXT_REF="${GIT_URL}#${GIT_REVISION}"
                       else
@@ -861,12 +883,14 @@
                       for kv in ${BUILD_ARGS}; do
                         BUILD_ARG_OPTS="${BUILD_ARG_OPTS} --opt build-arg:${kv}"
                       done
-                      buildctl --addr "${BUILDKIT_HOST}" build \
+                      buildctl --addr "${BUILDKIT_HOST}" \
+                        --tlscacert /etc/ssl/certs/caddy-local-ca/ca.crt \
+                        build \
                         --frontend dockerfile.v0 \
                         --opt filename="${DOCKERFILE_PATH}" \
                         --opt context="${CONTEXT_REF}" \
-                        --opt build-arg:http_proxy=http://10.90.0.1:3128 \
-                        --opt build-arg:https_proxy=http://10.90.0.1:3128 \
+                        --opt build-arg:http_proxy=http://127.0.0.1:3128 \
+                        --opt build-arg:https_proxy=http://127.0.0.1:3128 \
                         ${BUILD_ARG_OPTS} \
                         --output type=image,name="${IMAGE_REF}",push=true
                   env:
@@ -903,6 +927,14 @@
                     - name: push-auth
                       mountPath: /docker-config
                       readOnly: true
+                    # caddy-proxy 本地 CA（trust-manager Bundle 投射到每個
+                    # namespace 的 caddy-local-ca-bundle Secret，key ca.crt）
+                    # ——buildctl --tlscacert 指向它，掛法跟 day1.yaml.gotmpl
+                    # argo-workflows release 的 SSL_CERT_FILE 同一套慣例
+                    # （整顆 Secret 掛目錄，不用 subPath）。
+                    - name: caddy-local-ca
+                      mountPath: /etc/ssl/certs/caddy-local-ca
+                      readOnly: true
                 volumes:
                   - name: push-auth
                     secret:
@@ -910,6 +942,9 @@
                       items:
                         - key: .dockerconfigjson
                           path: config.json
+                  - name: caddy-local-ca
+                    secret:
+                      secretName: caddy-local-ca-bundle
       delegate_to: ansible_runner_host
       become: true
 

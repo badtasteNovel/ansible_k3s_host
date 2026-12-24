@@ -187,13 +187,47 @@
       ansible.builtin.set_fact:
         harbor_registry: "{{ harbor_registry_location_file.content | b64decode }}"
 
-    # 這裡只示範 docker.io 這一個上游——harbor.sh 寫給 podman 用的
+    # mirrors 段展開整份 proxy_map.json——跟 harbor.sh 寫給 podman 用的
     # MIRROR_CONF_PATH（/etc/containers/registries.conf.d/harbor-mirror.conf）
-    # 實際上是迴圈整份 proxy_map.json、每個上游 registry 各寫一條
-    # [[registry.mirror]]，k3s/containerd 要不要做到同樣的多上游對應，
-    # 是另一個還沒決定的範圍問題，不是這次要解決的「跨行程拿不到常數」
-    # 這個問題本身——如果要補齊，一樣可以用上面已經讀到的 harbor_registry
-    # 搭配 lookup('file', ...) | from_json 讀同一份 proxy_map.json 展開。
+    # 同一份來源、同一套「上游 registry → proxy-cache project」對應，只是
+    # containerd 吃的設定格式不同（2026-12-24 補齊：原本只寫 docker.io 一條
+    # 當示範）。這裡用 slurp 讀 VM 上的檔案（跟上面讀 registry-location
+    # 同一招），刻意不用 lookup('file', ...)——lookup 永遠在 controller
+    # （EE 容器）內執行，會依賴 /srv/harbor 有沒有被 mount 進 EE 的
+    # volume-mounts 清單；slurp 走 delegate_to 的 SSH 讀 VM 真實檔案系統，
+    # 沒有這個依賴。
+    - name: '讀 Harbor proxy-cache 的上游對應表（harbor.sh 建 proxy project 用的同一份 proxy_map.json）'
+      ansible.builtin.slurp:
+        src: /srv/harbor/proxy_map.json
+      register: harbor_proxy_map_file
+      delegate_to: ansible_runner_host
+
+    - name: '解析 proxy_map.json'
+      ansible.builtin.set_fact:
+        harbor_proxy_map: "{{ harbor_proxy_map_file.content | b64decode | from_json }}"
+
+    # 每條 mirror 的重點是 rewrite：Harbor 的 proxy-cache 是「project 前綴」
+    # 制（例：dockerhub-proxy/library/postgres），但 containerd 的 mirror
+    # endpoint 本身只有 host——沒有 rewrite 的話，containerd 拉
+    # docker.io/library/postgres 時會對 Harbor 要 /v2/library/postgres/...，
+    # Harbor 沒有 library 這個 project → 404 → containerd 靜默 fallback
+    # 直連上游（跟下面帳密註解講的是同一類「mirror 看似設了、其實每次都
+    # 退回上游」的 bug——2026-12-24 盤點時發現原本的 docker.io 條目就
+    # 因為缺 rewrite 而從來沒真正命中過 mirror）。rewrite 是 k3s
+    # registries.yaml 自己的擴充（官方 Private Registry Configuration 文件
+    # 有載），lg-laravel 參考 monorepo 的 registry:mirror task 同一寫法、
+    # 真機在用；在本專案這份組態上未實測。
+    - name: '組 registries.yaml 的 mirrors 段（proxy_map.json 每個上游一條，rewrite 到對應的 proxy-cache project）'
+      ansible.builtin.set_fact:
+        k3s_registry_mirrors: >-
+          {{ k3s_registry_mirrors | default({}) | combine({
+               item.registry_host: {
+                 'endpoint': ['https://' ~ harbor_registry],
+                 'rewrite': {'^(.*)$': item.project ~ '/$1'}
+               }
+             }) }}
+      loop: "{{ harbor_proxy_map }}"
+
     #
     # 帳密（configs.<registry>.auth）：proxy-cache project 是私有的
     # （public: "false"），不帶認證打 mirror 會 401、containerd 靜默退回
@@ -218,22 +252,22 @@
         harbor_mirror_secret: "{{ (k3s_mirror_puller_secret.stdout | from_json).secret }}"
       no_log: true
 
+    # content 用 to_nice_yaml 從上面組好的 dict 轉出來，不用 content: | 手刻
+    # ——mirrors 段是迴圈展開的，手刻就得在 YAML block scalar 裡塞 {% for %}
+    # 標籤（本專案真實踩過的 parse 地雷，見 CLAUDE.md 的 assorted gotchas），
+    # dict → to_nice_yaml 完全繞開這個問題。configs 的 auth 是 host 級，
+    # 所有 mirror 條目共用同一個 Harbor host，一條就夠。
     - name: '寫 /etc/rancher/k3s/registries.yaml（k3s 自己的 containerd 用這份設定判斷要不要先試 Harbor 這個 mirror，跟 harbor.sh 寫給 podman 用的是同一個 harbor_registry 值，只是 containerd 吃的設定格式不同，不透過 podman 那份設定；configs 的 auth 讓 containerd 打 mirror 時帶上 mirror-puller 認證，不會因為 proxy-cache project 是私有的而靜默 fallback 直連上游）'
       ansible.builtin.copy:
         dest: "{{ k3s_config_dir }}/registries.yaml"
         owner: root
         group: root
         mode: "0600"
-        content: |
-          mirrors:
-            docker.io:
-              endpoint:
-                - "https://{{ harbor_registry }}"
-          configs:
-            "{{ harbor_registry }}":
-              auth:
-                username: "{{ harbor_mirror_account }}"
-                password: "{{ harbor_mirror_secret }}"
+        content: >-
+          {{ {'mirrors': k3s_registry_mirrors,
+              'configs': {harbor_registry: {'auth': {'username': harbor_mirror_account,
+                                                     'password': harbor_mirror_secret}}}}
+             | to_nice_yaml(indent=2) }}
       delegate_to: ansible_runner_host
       become: true
       no_log: true

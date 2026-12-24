@@ -186,14 +186,34 @@
     # 認證還沒接上，見本檔案「向 OpenBao 要 Harbor 的 push 憑證」那段的
     # 說明），需要真正的公開 CA 信任鏈，不能只信任這個專案自己的本地 CA。
     #
-    # 不需要另外掛 squid 的 CA——上面這個合併過的檔案已經包含了，squid
-    # 本身是不是真的有路由到就是另一回事：squid 是**顯式**的 forward
-    # proxy，不是透明攔截，要讓流量真的走它還得另外設 http_proxy/
-    # https_proxy（像 build_and_save_via_harbor() 的 --build-arg 那樣），
-    # 這支 Quadlet 目前完全沒有這個設定，RUN 步驟如果要連公網，現在是
-    # 直接連、不經過 squid 的白名單稽核——這是獨立於「CA 信任」的另一個
-    # 缺口，這次不處理。
-    - name: '裝 Quadlet .container 檔案（~ci-daemon/.config/containers/systemd/ci-daemon.container）——改用 Quadlet 而不是手寫 systemd unit + podman run，理由跟具體對照見 openbao-install.yml 開頭的完整說明，這裡只記跟其他三個不一樣的地方：Network= 沒用到（預設 bridge 網路，跟現有行為一致）'
+    # squid 的 CA 不需要另外掛——上面這個合併過的檔案已經包含了。但 squid
+    # 本身是**顯式**的 forward proxy，不是透明攔截，光信任它的 CA 不會讓
+    # 流量真的走它——還需要兩件事：(1) 能實際路由到 squid 的 gateway、
+    # (2) 來源子網在 squid 的 acl localnet 白名單裡（只認
+    # 10.89.0.0/24/10.90.0.0/24，見 squid.sh 的說明）。
+    #
+    # 2026-12-24 使用者定案：接 ansible-builder-network（10.90.0.0/24），
+    # 不是 ee-build-network——後者 podman-network.sh 自己的註解明講
+    # 「完全不跟任何 WireGuard 網段打交道」，接上去會連不到
+    # harbor.svc.internal（本質是 wireguard_cluster_vm_address，上面才剛
+    # 修好）；ansible-builder-network 是唯一一個 firewall.sh.j2 明確開放
+    # 連到 WireGuard 位址、同時也在 squid 白名單裡的網路，兩邊都滿足。
+    # **借用一個原本只為 EE 容器設計的網路**，不是新建第三個——多開一個
+    # 專屬網路、一套新的 firewall allow 規則，對現在唯一的消費情境（CI
+    # build 出網）是過度工程；之後如果這個共用網路上的消費者變多、需要
+    # 的放行範圍彼此衝突，再考慮拆開。
+    #
+    # **Unverified，而且沒辦法只看程式碼驗證**：這支 Quadlet 原本完全
+    # 沒寫 Network=，用的是 podman rootless 的隱含預設——這個專案其他
+    # 服務（harbor/caddy-proxy）的隱含預設是 slirp4netns，而這個專案另
+    # 一處明確記過「pasta/bridge 是互斥的網路模式」（day1.yml 的 Forgejo
+    # webhook 那段）。如果 ci-daemon 現在也是靠 slirp4netns 類的機制連到
+    # Harbor，明確寫一條 Network= 指到 ansible-builder-network 這種
+    # netavark bridge 網路，有可能不是「疊加」而是**整個取代**掉原本的
+    # 連線方式——這件事只能真機跑過 day1 驗證 push 還通不通，程式碼讀不
+    # 出來。如果真的斷了，不是退回不接網路，是要查清楚 ci-daemon 原本
+    # 連 Harbor 走的到底是哪條機制，再決定怎麼讓兩者並存。
+    - name: '裝 Quadlet .container 檔案（~ci-daemon/.config/containers/systemd/ci-daemon.container）——改用 Quadlet 而不是手寫 systemd unit + podman run，理由跟具體對照見 openbao-install.yml 開頭的完整說明，這裡只記跟其他三個不一樣的地方：Network= 接 ansible-builder-network（2026-12-24 補，給 squid 用，見上面的說明；原本這裡沒有任何 Network= 設定）'
       ansible.builtin.copy:
         dest: "/home/{{ ci_daemon_user }}/.config/containers/systemd/ci-daemon.container"
         owner: "{{ ci_daemon_user }}"
@@ -210,6 +230,7 @@
           SeccompProfile=unconfined
           PodmanArgs=--security-opt apparmor=unconfined --security-opt systempaths=unconfined
           PublishPort=127.0.0.1:{{ ci_daemon_buildkit_port }}:{{ ci_daemon_buildkit_port }}
+          Network=ansible-builder-network
           Volume={{ ci_daemon_home }}/buildkit-cache:/var/lib/buildkit
           Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
           Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt

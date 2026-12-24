@@ -785,6 +785,20 @@
     # 終止也沒驗證過，見 ci-daemon 那段「Unverified: ...Caddy h2c→gRPC
     # 端到端」的既有說明）、argo-ci-secret 的 token 範圍（write:repository）
     # 夠不夠權限 clone 私有 repo。
+    #
+    # --opt build-arg:http_proxy/https_proxy 指向 10.90.0.1:3128
+    # ——2026-12-24 補，讓 RUN 步驟（go mod download 之類）的出網經過
+    # squid 的白名單稽核，不是直接連公網。這兩個是 buildkit dockerfile
+    # frontend 的 predefined build arg（跟 podman build 的 --build-arg
+    # http_proxy 同一招，RUN 步驟自動吃到），buildctl 的語法是
+    # --opt build-arg:<KEY>=<VALUE>。10.90.0.1 是 ansible-builder-network
+    # 的 gateway——這些 RUN 步驟實際執行在 buildkitd（ci-daemon VM）自己
+    # 的網路命名空間裡，不是這個 k3s workflow pod，所以要用
+    # ci-daemon-install.yml 那邊 Quadlet 新接的 ansible-builder-network
+    # 的 gateway 位址，不是 k3s pod 這一側摸得到的任何位址。CA 信任已經
+    # 在 ci-daemon-install.yml 解決（掛了 host 系統層合併過的
+    # ca-certificates.crt，squid 的 CA 也在裡面），這裡只補「流量真的
+    # 路由過去」那一半。
     - name: '建立 ci-build-push WorkflowTemplate（通用 build+push 機制，不含任何 app-specific 的觸發/部署邏輯）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
@@ -838,6 +852,8 @@
                         --frontend dockerfile.v0 \
                         --opt filename="${DOCKERFILE_PATH}" \
                         --opt context="${CONTEXT_REF}" \
+                        --opt build-arg:http_proxy=http://10.90.0.1:3128 \
+                        --opt build-arg:https_proxy=http://10.90.0.1:3128 \
                         --output type=image,name="${IMAGE_REF}",push=true
                   env:
                     - name: HARBOR_REGISTRY

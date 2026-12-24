@@ -21,7 +21,14 @@ set -euo pipefail
 # ansible-builder-network（10.90.0.0/24，gateway 10.90.0.1）：原本是給
 # EE image build 用的（名字因此得名），現在改給 ansible-navigator 真正
 # 執行 playbook 時的 EE 容器用（見 ansible-navigator.yml 的
-# container-options，取代原本的 --network=host）——這支腳本改動之前，
+# container-options，取代原本的 --network=host）。2026-12-24 多一個
+# 消費者：ci-daemon（buildkitd）也接上這個網路——CI build 的 RUN 步驟
+# 要出網（走 squid 白名單），同時這個網路也是 firewall.sh.j2 唯一明確
+# 開放連到 WireGuard 位址的（ci-daemon 連 Harbor 需要這條），ee-build-
+# network 做不到；借用既有網路，不是新開一個第三個專屬網路，見
+# ci-daemon-install.yml 自己的完整說明（含一段未解的 Unverified：這樣
+# 接會不會打斷 ci-daemon 原本連 Harbor 的路，只能真機驗證）——這支腳本
+# 改動之前，
 # 這兩件事共用同一個網路；拆開的理由是 harbor-install.yml/
 # caddy-proxy-install.yml 跑的時候，容器裡還留著幾個沒有
 # delegate_to（純讀取/網路檢查、不是真的操作 podman/systemd 狀態）的

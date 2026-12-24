@@ -284,7 +284,10 @@ cat >/etc/squid/squid.conf <<'EOF'
 # 得名），現在改給 ansible-navigator 真正執行 playbook 時的 EE 容器用
 # （取代原本的 --network=host，見 ansible-navigator.yml），兩者都需要
 # 經過這裡連外網（分別是 apt-get/pip，跟 harbor-install.yml 查 GitHub
-# release/下載 offline installer tgz），所以都要認。
+# release/下載 offline installer tgz），所以都要認。2026-12-24 補第三個
+# 消費者：ci-daemon（buildkitd）也接上 ansible-builder-network，CI build
+# 的 RUN 步驟（go mod download 之類）走這裡出網——借用這個既有網路，不是
+# 新開第三個，見 ci-daemon-install.yml 那支 Quadlet task 自己的完整說明。
 
 acl localnet src 10.89.0.0/24
 acl localnet src 10.90.0.0/24

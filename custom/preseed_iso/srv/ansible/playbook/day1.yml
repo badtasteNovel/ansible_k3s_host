@@ -833,6 +833,15 @@
                   value: ""
                 - name: imageTag
                   value: ""
+                # 2026-12-24 補——lg-laravel 那邊的 ci.sh 建 my-dev-php-base/
+                # my-php-base 時要注入 PHP_IMAGE=<digest 釘死的上游 tag>
+                # 當 build-arg，但這個通用模板原本完全沒開放這個管道（只有
+                # http_proxy/https_proxy 兩個寫死的）。格式跟呼叫端一致：
+                # 空白分隔的多個 KEY=VALUE（buildctl 的 git context 語法
+                # 本身也不含空白，不衝突）；VALUE 裡本身若含空白會被
+                # 錯誤拆開，目前沒做跳脫處理，呼叫端自己避免即可。
+                - name: buildArgs
+                  value: ""
             templates:
               - name: build-push
                 container:
@@ -848,12 +857,17 @@
                       else
                         CONTEXT_REF="${GIT_URL}#${GIT_REVISION}:${BUILD_CONTEXT}"
                       fi
+                      BUILD_ARG_OPTS=""
+                      for kv in ${BUILD_ARGS}; do
+                        BUILD_ARG_OPTS="${BUILD_ARG_OPTS} --opt build-arg:${kv}"
+                      done
                       buildctl --addr "${BUILDKIT_HOST}" build \
                         --frontend dockerfile.v0 \
                         --opt filename="${DOCKERFILE_PATH}" \
                         --opt context="${CONTEXT_REF}" \
                         --opt build-arg:http_proxy=http://10.90.0.1:3128 \
                         --opt build-arg:https_proxy=http://10.90.0.1:3128 \
+                        ${BUILD_ARG_OPTS} \
                         --output type=image,name="${IMAGE_REF}",push=true
                   env:
                     - name: HARBOR_REGISTRY
@@ -876,6 +890,8 @@
                       value: "{% raw %}{{workflow.parameters.imageName}}{% endraw %}"
                     - name: IMAGE_TAG
                       value: "{% raw %}{{workflow.parameters.imageTag}}{% endraw %}"
+                    - name: BUILD_ARGS
+                      value: "{% raw %}{{workflow.parameters.buildArgs}}{% endraw %}"
                     - name: DOCKER_CONFIG
                       value: /docker-config
                     - name: FORGEJO_TOKEN

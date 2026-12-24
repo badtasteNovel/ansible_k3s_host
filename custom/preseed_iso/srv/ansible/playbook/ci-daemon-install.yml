@@ -164,6 +164,35 @@
         group: "{{ ci_daemon_user }}"
         mode: "0750"
 
+    # 2026-12-24 補 CA 信任——buildkitd 自己要 push 到 harbor.svc.internal
+    # 時完全沒有信任任何 CA（原本只掛了 buildkit-cache 這一個 volume），
+    # TLS handshake 一定會以「x509: certificate signed by unknown
+    # authority」失敗，跟這次對話稍早 argo-server 連 Dex 那個第三層真機
+    # bug 同一個失敗模式。掛的是 host 系統層**已經合併過**的那份
+    # ca-certificates.crt（/etc/ssl/certs/ca-certificates.crt），不是單獨
+    # 只挑 Caddy 的 root.crt——這個檔案本身已經同時含有 Caddy 的本地 CA
+    # （caddy-proxy-install.yml 自己 update-ca-certificates 那步合進去的）
+    # 跟 squid 的 CA（squid.sh 同一招合進去的），世界可讀（Debian 的
+    # ca-certificates 套件慣例），直接 bind-mount 給另一個 rootless 使用者
+    # 讀沒有權限問題——不用另外複製一份進 ci-daemon 自己的家目錄。只掛
+    # 這一個檔案、不是整個 /etc/ssl/certs 目錄，降低暴露面。SSL_CERT_FILE
+    # 是 Go 的 crypto/x509 在 Linux 上認的環境變數，buildkit 這個 image
+    # 不保證是 Debian-based（不能假設容器內建的系統信任清單路徑剛好對得
+    # 上），明確指過去跟 day1.yml 修 argo-server 那個 bug 同一招——**跟
+    # argo-server 那次不同**：那次刻意只掛 Caddy 一張 CA、取代系統清單
+    # 也沒差（argo-server 唯一對外 TLS 連線就是內部的 Dex）；這裡用的是
+    # **已經合併過系統清單**的那份，因為 buildkitd 除了連 Harbor，FROM
+    # base image 目前還是直接打公網 registry（docker.io/gcr.io，mirror
+    # 認證還沒接上，見本檔案「向 OpenBao 要 Harbor 的 push 憑證」那段的
+    # 說明），需要真正的公開 CA 信任鏈，不能只信任這個專案自己的本地 CA。
+    #
+    # 不需要另外掛 squid 的 CA——上面這個合併過的檔案已經包含了，squid
+    # 本身是不是真的有路由到就是另一回事：squid 是**顯式**的 forward
+    # proxy，不是透明攔截，要讓流量真的走它還得另外設 http_proxy/
+    # https_proxy（像 build_and_save_via_harbor() 的 --build-arg 那樣），
+    # 這支 Quadlet 目前完全沒有這個設定，RUN 步驟如果要連公網，現在是
+    # 直接連、不經過 squid 的白名單稽核——這是獨立於「CA 信任」的另一個
+    # 缺口，這次不處理。
     - name: '裝 Quadlet .container 檔案（~ci-daemon/.config/containers/systemd/ci-daemon.container）——改用 Quadlet 而不是手寫 systemd unit + podman run，理由跟具體對照見 openbao-install.yml 開頭的完整說明，這裡只記跟其他三個不一樣的地方：Network= 沒用到（預設 bridge 網路，跟現有行為一致）'
       ansible.builtin.copy:
         dest: "/home/{{ ci_daemon_user }}/.config/containers/systemd/ci-daemon.container"
@@ -182,6 +211,8 @@
           PodmanArgs=--security-opt apparmor=unconfined --security-opt systempaths=unconfined
           PublishPort=127.0.0.1:{{ ci_daemon_buildkit_port }}:{{ ci_daemon_buildkit_port }}
           Volume={{ ci_daemon_home }}/buildkit-cache:/var/lib/buildkit
+          Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+          Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
           Exec=--addr tcp://0.0.0.0:{{ ci_daemon_buildkit_port }}
 
           [Service]

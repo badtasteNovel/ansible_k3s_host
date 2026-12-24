@@ -103,6 +103,17 @@
 # 127.0.0.1:3128 的 squid 轉送），少這個 cap 是在幫忙鎖定想要的行為，
 # 不是省略。
 #
+# **CAP_MKNOD / CAP_NET_RAW / CAP_AUDIT_WRITE（2026-12-24 同日第二輪真機
+# 撞到才補）**：SYS_ADMIN 讓 solve 階段的 mount 全通了（git context、
+# base image 解壓、COPY 都過），下一步 runc 真的要起 RUN 步驟的容器時
+# 又 EPERM（"unable to apply caps: can't apply capabilities"）——buildkit
+# 給 RUN 容器的預設 cap 集合是 Docker 標準的那 14 個，其中這三個不在
+# podman 的預設清單裡（新版 podman 刻意從預設拿掉），而 runc 不可能把
+# 自己 bounding set 裡沒有的 cap 發給子容器。跟 SYS_ADMIN 同一個結構性
+# 根因（rootless 標籤靠巢狀 userns 天生全 cap、一般版得跟 podman 逐個
+# 要），同樣整組被 userns 圈死——這三個本來就是 Docker 跑任何容器的
+# 預設集合成員，不是額外放寬。
+#
 # **改用 Quadlet（.container 檔案），不再手寫 systemd unit + podman run**
 # ——完整理由、跟手寫寫法的對照、還沒確認的細節都寫在 openbao-install.yml
 # 開頭的說明，四個單容器服務（openbao/caddy-proxy/rustfs/ci-daemon）這次
@@ -270,7 +281,7 @@
           ContainerName=ci-daemon
           Image={{ ci_daemon_image }}
           SeccompProfile=unconfined
-          AddCapability=CAP_SYS_ADMIN
+          AddCapability=CAP_SYS_ADMIN CAP_MKNOD CAP_NET_RAW CAP_AUDIT_WRITE
           PodmanArgs=--security-opt apparmor=unconfined --security-opt systempaths=unconfined
           PublishPort=127.0.0.1:{{ ci_daemon_buildkit_port }}:{{ ci_daemon_buildkit_port }}
           Network=pasta:-T,3128

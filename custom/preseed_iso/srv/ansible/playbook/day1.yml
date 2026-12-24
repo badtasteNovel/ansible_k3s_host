@@ -348,6 +348,71 @@
       delegate_to: ansible_runner_host
       become: true
 
+    # ────────── dex-argo-workflow-client Secret（必須先於 helmfile apply） ──────────
+    #
+    # 2026-12-24 真機死結修正（debian-vm-b016be20，day1 連續第四次在同一個
+    # 點失敗後才抓到真因）：argo-workflows server pod「啟動時」就要讀
+    # dex-argo-workflow-client 這個 Secret（server.sso 的 clientSecret），
+    # 讀不到直接 crash（容器 log：Error: secrets "dex-argo-workflow-client"
+    # not found）。這個 task 原本排在下面 helmfile apply 之後（12-16 從
+    # postsync hook 搬進 playbook 時原樣保留的位置），形成死結：pod 等
+    # Secret → helm --wait 等 pod ready 到 120s 超時 → playbook 中止 →
+    # 永遠執行不到建 ExternalSecret 的這一步——重跑也只是原地再死一次。
+    # hook 時代的「postsync＝release 同步完才建」對這種 pod 啟動期就要的
+    # Secret 本來就是錯的順序（helm --wait 卡住時 postsync 同樣永遠不會
+    # 觸發），搬進 playbook 時連同這個錯誤一起搬了過來。
+    # 提前到這裡是安全的：argo-workflow namespace 由 day0/install.yml 預先
+    # 建好（那個 task 的註解寫明目的就是「讓 Secret 能在第一次 helmfile
+    # 之前建齊」），eso 這個 ClusterSecretStore 是 basic 層建的——兩個
+    # 前提在 day1 開跑時都已成立。
+    - name: '建立 dex-argo-workflow-client ExternalSecret（client_secret 來自 OpenBao 的 secret/dex/argo-workflow，透過 eso 這個 ClusterSecretStore 同步，見 basic.yaml.gotmpl 的 eso release 說明；client_id 是固定字面值，不是密碼，用 target.template 直接塞進同一個 Secret，不是另外建一個獨立的 Secret）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: external-secrets.io/v1
+          kind: ExternalSecret
+          metadata:
+            name: dex-argo-workflow-client
+            namespace: argo-workflow
+          spec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: openbao
+              kind: ClusterSecretStore
+            target:
+              name: dex-argo-workflow-client
+              template:
+                mergePolicy: Merge # target.template.mergePolicy 沒寫的話 ESO CRD 預設是 Replace——最終 Secret 只會留下 template.data 裡明確列出的 key，下面 spec.data 從 OpenBao 抓回來的 client_secret 會在合併階段被整個丟掉（真的在真機撞過：Secret 裡只剩 client_id，argo-server 的 server.sso.clientSecret 永遠讀到空值，SSO 初始化判定設定不完整，/oauth2/redirect 固定回 501）。改成 Merge 讓 template 的 client_id 跟 spec.data 抓回來的 client_secret 一起進最終的 Secret。
+                data:
+                  client_id: "argo-workflows"
+            data:
+              - secretKey: client_secret
+                remoteRef:
+                  key: dex/argo-workflow
+                  property: client_secret
+      delegate_to: ansible_runner_host
+      become: true
+
+    # ExternalSecret 建好 ≠ Secret 已存在——ESO 的同步是非同步的；而且萬一
+    # OpenBao→eso 這條鏈本身壞了，在這裡用明確的錯誤失敗，比讓下面 helmfile
+    # 的 --wait 超時後再從 helm 的 context deadline exceeded 倒推要好查得多。
+    # until 等真正的目標 Secret 出現（跟 cert-manager CRD Established 的
+    # 等待同一個 k8s_info + until/retries idiom）。
+    - name: '等待 ESO 把 dex-argo-workflow-client Secret 真的同步出來（argo-workflows server pod 啟動的硬前提）'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: v1
+        kind: Secret
+        name: dex-argo-workflow-client
+        namespace: argo-workflow
+      register: k3s_day1_dex_client_secret
+      until: (k3s_day1_dex_client_secret.resources | default([])) | length > 0
+      retries: 30
+      delay: 5
+      delegate_to: ansible_runner_host
+      become: true
+
     - name: '部署 day1 層（helmfile -f /srv/k3s/helmfile/day1.yaml.gotmpl -e <stage|production> --concurrency 1 apply，冪等——沒有變動時 helm-diff 判斷沒有要做的事，直接跳過）'
       ansible.builtin.command: >-
         helmfile -f /srv/k3s/helmfile/day1.yaml.gotmpl -e {{ k3s_helmfile_environment }}
@@ -494,38 +559,11 @@
     # 有這支 playbook 的前提下是相對不理想的實作，跟 CLAUDE.md「k8s 操作
     # 走 kubernetes.core，不要 kubectl+shell」同一個原則，跟
     # day0/1.yml 搬 kyverno/eso 兩個 hook 同一批決定、同一天
-    # 動手，完整理由見該檔案開頭的說明。這幾個 task 要排在上面 helmfile
-    # apply 之後——argo-workflow namespace 要等 release 的 createNamespace
-    # 先建出來。
-    - name: '建立 dex-argo-workflow-client ExternalSecret（client_secret 來自 OpenBao 的 secret/dex/argo-workflow，透過 eso 這個 ClusterSecretStore 同步，見 basic.yaml.gotmpl 的 eso release 說明；client_id 是固定字面值，不是密碼，用 target.template 直接塞進同一個 Secret，不是另外建一個獨立的 Secret）'
-      kubernetes.core.k8s:
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        state: present
-        definition:
-          apiVersion: external-secrets.io/v1
-          kind: ExternalSecret
-          metadata:
-            name: dex-argo-workflow-client
-            namespace: argo-workflow
-          spec:
-            refreshInterval: 1h
-            secretStoreRef:
-              name: openbao
-              kind: ClusterSecretStore
-            target:
-              name: dex-argo-workflow-client
-              template:
-                mergePolicy: Merge # target.template.mergePolicy 沒寫的話 ESO CRD 預設是 Replace——最終 Secret 只會留下 template.data 裡明確列出的 key，下面 spec.data 從 OpenBao 抓回來的 client_secret 會在合併階段被整個丟掉（真的在真機撞過：Secret 裡只剩 client_id，argo-server 的 server.sso.clientSecret 永遠讀到空值，SSO 初始化判定設定不完整，/oauth2/redirect 固定回 501）。改成 Merge 讓 template 的 client_id 跟 spec.data 抓回來的 client_secret 一起進最終的 Secret。
-                data:
-                  client_id: "argo-workflows"
-            data:
-              - secretKey: client_secret
-                remoteRef:
-                  key: dex/argo-workflow
-                  property: client_secret
-      delegate_to: ansible_runner_host
-      become: true
-
+    # 動手，完整理由見該檔案開頭的說明。其中 dex-argo-workflow-client
+    # 2026-12-24 又搬到了上面 helmfile apply「之前」（server pod 啟動期
+    # 就要讀它，放在 apply 之後是死結，見該 task 自己的完整說明）；留在
+    # 這裡的都是 workflow「執行期」才會消費的資源，pod 啟動不依賴它們，
+    # 排在 apply 之後沒有問題。
     # 2026-12-24 改成 dockerconfigjson——這組憑證真正的消費者是 workflow
     # pod 裡的 buildctl client：push 的 registry 認證是 BuildKit 的 session
     # 機制由 client 端現場供應，不是 buildkitd（ci-daemon）daemon 自己

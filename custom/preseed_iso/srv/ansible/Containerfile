@@ -24,34 +24,45 @@
 # 次就夠，整段邏輯都可以拿掉。
 FROM debian:13-slim
 
-# DEBIAN_MIRROR_HOSTNAME 透過 --build-arg 從外面傳進來（config.sh 的
-# ensure_ee_image()，值本身放在 ee.conf，跟 http_proxy/https_proxy 同一個
-# 理由同一個做法）——這是呼叫端才知道的環境事實，不是 Containerfile 本身
-# 該寫死決定的事。實機撞過：這個環境連 deb.debian.org（Fastly CDN）速度
-# 非常差（實測個位數到十幾 KB/s，下面 apt-get update 抓 Packages 索引要
-# 卡好幾分鐘），換成台灣鏡像站（ee.conf 目前填的是 ftp.tw.debian.org）
-# 實測同一個檔案能到 20MB/s 以上，差了三個數量級。直接整個覆寫
-# /etc/apt/sources.list.d/debian.sources（debian:13-slim 預設就是這個
-# deb822 格式），不是拿 sed 去改 base image 既有的檔案內容——不依賴
-# base image 這份檔案現在長什麼樣子，以後 base image 的格式/排版換了，
-# 這裡也不會因為 sed 的比對字串不再吻合而悄悄失效、沒改到卻也不報錯。
-# main archive 換成這個鏡像站，security archive 刻意留著指回
-# deb.debian.org：台灣鏡像站這類區域鏡像站沒有 mirror debian-security
-# （實測 404），兩者本來就該分開處理，不隨 DEBIAN_MIRROR_HOSTNAME 一起換。
-ARG DEBIAN_MIRROR_HOSTNAME
-RUN printf '%s\n' \
-      'Types: deb' \
-      "URIs: http://${DEBIAN_MIRROR_HOSTNAME}/debian" \
-      'Suites: trixie trixie-updates' \
-      'Components: main' \
-      'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
-      '' \
+# DEBIAN_MIRROR_HOSTNAMES（空白分隔的候選清單）透過 --build-arg 從外面
+# 傳進來（config.sh 的 ensure_ee_image()，值本身放在 ee.conf，跟
+# http_proxy/https_proxy 同一個理由同一個做法）——這是呼叫端才知道的環境
+# 事實，不是 Containerfile 本身該寫死決定的事。實機撞過兩個問題：①這個
+# 環境連 deb.debian.org（Fastly CDN）速度非常差（實測個位數到十幾
+# KB/s，下面 apt-get update 抓 Packages 索引要卡好幾分鐘），換成台灣
+# 鏡像站（ftp.tw.debian.org）實測同一個檔案能到 20MB/s 以上，差了三個
+# 數量級；②2026-12-24 又撞過 ftp.tw.debian.org 本身偶爾連不上——這個
+# Containerfile 的 apt-get 是每次 apply.sh 執行時才真正連線（不是 build
+# 時一次性決定），單一寫死的鏡像站撐不住這個時間跨度。修法：main
+# archive 為候選清單裡每一個鏡像站各自寫一條獨立的 sources 條目（標準
+# apt 多來源容錯寫法，不依賴新版 apt 才有的「一條 URIs 塞多個值」語法，
+# 只要其中一個連得上，apt-get update 就不會整個主套件庫開天窗）。直接
+# 整個覆寫 /etc/apt/sources.list.d/debian.sources（debian:13-slim 預設
+# 就是這個 deb822 格式），不是拿 sed 去改 base image 既有的檔案內容——
+# 不依賴 base image 這份檔案現在長什麼樣子，以後 base image 的格式/
+# 排版換了，這裡也不會因為 sed 的比對字串不再吻合而悄悄失效、沒改到卻
+# 也不報錯。security archive 刻意留著只指回 deb.debian.org、不跟著候選
+# 清單展開：台灣鏡像站這類區域鏡像站沒有 mirror debian-security（實測
+# 404），兩者本來就該分開處理。
+ARG DEBIAN_MIRROR_HOSTNAMES
+RUN : > /etc/apt/sources.list.d/debian.sources; \
+    for h in $DEBIAN_MIRROR_HOSTNAMES; do \
+      printf '%s\n' \
+        'Types: deb' \
+        "URIs: http://${h}/debian" \
+        'Suites: trixie trixie-updates' \
+        'Components: main' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
+        '' \
+        >> /etc/apt/sources.list.d/debian.sources; \
+    done; \
+    printf '%s\n' \
       'Types: deb' \
       'URIs: http://deb.debian.org/debian-security' \
       'Suites: trixie-security' \
       'Components: main' \
       'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
-      > /etc/apt/sources.list.d/debian.sources
+      >> /etc/apt/sources.list.d/debian.sources
 
 # ca-certificates 要先裝——debian:13-slim 本身沒有內建（實機撞過
 # "update-ca-certificates: not found"，上一版把 COPY+update-ca-certificates

@@ -38,6 +38,15 @@
     # openbao-install.yml 同一招，ansible.builtin.uri + 從 init.json 讀
     # root_token），不透過 /srv/scripts/openbao/ 底下的任何腳本。
     - /srv/ansible/var/openbao.yaml
+    # forgejo_service_alias——ci-build-push WorkflowTemplate 的
+    # forgejoHost 預設參數用，固定別名、不是操作者可能改掉的
+    # forgejo_hostname 表單值，理由見該 task 自己的說明。
+    - /srv/ansible/var/global/service-aliases.yaml
+    # ci_daemon_image——ci-build-push WorkflowTemplate 的 buildctl client
+    # container 用，跟 ci-daemon 自己的 daemon image 同一個版本 pin（見
+    # var/images.yaml 自己的說明：buildkit 的 image 同時內建 buildkitd
+    # 跟 buildctl 兩個二進位檔），不是另外挑一個版本。
+    - /srv/ansible/var/images.yaml
 
   tasks:
     # ────────────────────────── 前提：k3s 已經活著 ──────────────────────────
@@ -517,7 +526,20 @@
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '建立 harbor-local-ci-pusher ExternalSecret（account/secret 來自 OpenBao 的 secret/harbor/local-ci-pusher）'
+    # 2026-12-24 改成 dockerconfigjson——這組憑證真正的消費者是 workflow
+    # pod 裡的 buildctl client：push 的 registry 認證是 BuildKit 的 session
+    # 機制由 client 端現場供應，不是 buildkitd（ci-daemon）daemon 自己
+    # 持有再主動去 push，所以憑證天生就該長在 workflow pod 這一側、長成
+    # buildctl/一般 docker 工具認得的 ~/.docker/config.json 格式，不是
+    # account/secret 兩個平面 key 讓 workflow 自己重組。寫法跟下面
+    # local-registry-auth（argocd-image-updater 用那個）同一招，host
+    # 一樣是 harbor.svc.internal:8443（caddy 的真 TLS 埠，pod→這台 VM
+    # 自己位址的放行規則已經存在，見本檔開頭 pod→8443 那條）。
+    # project 欄位原樣多存一個 plain key（不是 dockerconfigjson 的一部分）
+    # ——workflow 組 push 目的地 <harbor_registry>/<project>/<repo>:<tag>
+    # 時要用，來源是 2026-12-24 harbor-secret-encode.yml 新補的
+    # secret/harbor/local-ci-pusher 的 project 欄位。
+    - name: '建立 harbor-local-ci-pusher ExternalSecret（dockerconfigjson，workflow pod 的 buildctl push 用；project 欄位另存一個 plain key，給 workflow 組 push 路徑）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -534,6 +556,12 @@
               kind: ClusterSecretStore
             target:
               name: harbor-local-ci-pusher
+              template:
+                type: kubernetes.io/dockerconfigjson
+                data:
+                  .dockerconfigjson: |-
+                    {% raw %}{"auths":{"harbor.svc.internal:8443":{"username":"{{ .account }}","password":"{{ .secret }}","auth":"{{ printf "%s:%s" .account .secret | b64enc }}"}}}{% endraw %}
+                  project: '{% raw %}{{ .project }}{% endraw %}'
             data:
               - secretKey: account
                 remoteRef:
@@ -543,6 +571,55 @@
                 remoteRef:
                   key: harbor/local-ci-pusher
                   property: secret
+              - secretKey: project
+                remoteRef:
+                  key: harbor/local-ci-pusher
+                  property: project
+      delegate_to: ansible_runner_host
+      become: true
+
+    # pull 方向的鏡像——來源是 secret/harbor/mirror-puller，同一個
+    # target.template 手法。這個名字（harbor-mirror-puller）跟下面
+    # local-registry-auth 是兩個不同的 Secret：local-registry-auth 給
+    # argocd-image-updater 在 argocd namespace 用，這個給 workflow pod
+    # 在 argo-workflow namespace 用，雖然來源都是同一把 mirror-puller
+    # OpenBao 憑證，消費者/namespace 不同，不能共用同一個 K8s Secret。
+    - name: '建立 harbor-mirror-puller ExternalSecret（dockerconfigjson，workflow pod 的 buildctl 需要 pull 回先前 push 的 image 時用；project 欄位另存一個 plain key）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: external-secrets.io/v1
+          kind: ExternalSecret
+          metadata:
+            name: harbor-mirror-puller
+            namespace: argo-workflow
+          spec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: openbao
+              kind: ClusterSecretStore
+            target:
+              name: harbor-mirror-puller
+              template:
+                type: kubernetes.io/dockerconfigjson
+                data:
+                  .dockerconfigjson: |-
+                    {% raw %}{"auths":{"harbor.svc.internal:8443":{"username":"{{ .account }}","password":"{{ .secret }}","auth":"{{ printf "%s:%s" .account .secret | b64enc }}"}}}{% endraw %}
+                  project: '{% raw %}{{ .project }}{% endraw %}'
+            data:
+              - secretKey: account
+                remoteRef:
+                  key: harbor/mirror-puller
+                  property: account
+              - secretKey: secret
+                remoteRef:
+                  key: harbor/mirror-puller
+                  property: secret
+              - secretKey: project
+                remoteRef:
+                  key: harbor/mirror-puller
+                  property: project
       delegate_to: ansible_runner_host
       become: true
 
@@ -596,11 +673,185 @@
       delegate_to: ansible_runner_host
       become: true
 
+    # ────────────────────── 通用的 ci-build-push WorkflowTemplate ──────────────────────
+    #
+    # 2026-12-24 使用者定案：「怎麼 build+push 到 Harbor」是跟任何 app 都
+    # 無關的機械性操作，放這個 repo（control-panel/infra）合理；「決定
+    # build 什麼、什麼時候觸發」才是 app-specific 的決策，繼續留給
+    # /var/projects/lg-laravel 自己的 Sensor（原因見下面 EventBus/
+    # EventSource 那段的更新說明）。這支 WorkflowTemplate 只負責前者。
+    #
+    # 參數分兩類，解決「control-panel 跟呼叫端時序完全不同」的問題——
+    # 不是額外發明一套同步機制，是 Argo Workflows 自己原生的
+    # arguments.parameters 預設值機制：
+    #   - control-panel 已知的靜態值（這支 playbook apply 當下就渲染好，
+    #     當成參數預設值）：harborRegistry（跟下面 dockerconfigjson 的
+    #     auths host 一致，否則 docker config 的認證比對會找不到對應的
+    #     host）、localProject（見下面怎麼讀）、buildkitHost（跟上面
+    #     ci-daemon-endpoint ConfigMap 同一個字面值）、forgejoHost（固定
+    #     別名，見 var/global/service-aliases.yaml，不是操作者可能改掉的
+    #     forgejo_hostname 表單值）。
+    #   - 呼叫端（lg-laravel 的 Sensor，或任何手動送出的 Workflow）才知道
+    #     的動態值：gitRepo/gitRevision/dockerfilePath/buildContext/
+    #     imageName/imageTag——預設值留空，呼叫端用
+    #     workflowTemplateRef + arguments.parameters 覆寫，沒覆寫到的
+    #     （上面那幾個靜態值）就原樣沿用這支 playbook 烤進去的預設。
+    #
+    # localProject 為什麼要回頭查 OpenBao，不能直接用 Ansible 變數：
+    # harbor_local_project_name 只存在於 apply.sh 呼叫
+    # harbor-secret-encode.yml 那次執行的 --extra-vars 裡，這支 playbook
+    # (day1.yml) 是完全獨立、晚很多的操作者手動流程，拿不到那次執行的
+    # 任何記憶體狀態——這正是這次改動在 secret/harbor/local-ci-pusher
+    # 多補一個 project 欄位的理由，不是順手加的。
+    - name: '讀 secret/harbor/local-ci-pusher，解析出 local project 名稱餵給下面的 WorkflowTemplate 當預設參數（day1.yml 跟當初建這把鑰匙的 apply.sh 不是同一次執行，只能回頭查 OpenBao）'
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh harbor/local-ci-pusher
+      delegate_to: ansible_runner_host
+      register: day1_harbor_local_ci_pusher_secret
+      changed_when: false
+      no_log: true
+
+    - name: '解析 project 欄位'
+      ansible.builtin.set_fact:
+        day1_harbor_local_project: "{{ (day1_harbor_local_ci_pusher_secret.stdout | from_json).project }}"
+
+    # buildctl 的 git context 語法是 <git-url>#<ref>[:<subdir>]（BuildKit
+    # dockerfile frontend 原生支援 git URL 當 context，不需要額外的
+    # git-clone 步驟/image，context 本身的拉取由 buildkitd 自己處理）——
+    # 這裡用 https://x-access-token:<token>@<host>/<repo> 這種把認證嵌進
+    # URL 的形式帶 Forgejo token，比走 buildkit session 的 git 認證
+    # provider 簡單、純 buildctl CLI 就做得到，不需要額外工具。token 來自
+    # argo-ci-secret（已存在，見上面的說明），用 container 的
+    # env.valueFrom.secretKeyRef 注入，不出現在 Workflow 物件本身的任何
+    # 欄位裡（kubectl get workflow -o yaml 看不到明文）。
+    #
+    # push 認證走 DOCKER_CONFIG 環境變數指向掛進去的 harbor-local-ci-pusher
+    # dockerconfigjson（見上面改成 dockerconfigjson 那兩個 ExternalSecret
+    # task 的說明）——buildctl 的 registry 認證解析沿用 docker/cli 那套
+    # config.json 查找邏輯，含 DOCKER_CONFIG 環境變數。
+    #
+    # **已知限制，故意不解決**：這個模板只掛 push 方向的憑證
+    # （harbor-local-ci-pusher），不掛 pull 方向的
+    # （harbor-mirror-puller）——兩者認證的是同一個 host
+    # （harbor.svc.internal:8443），docker config 格式一個 host 只能放
+    # 一組帳密，沒辦法同時掛兩把。如果 Dockerfile 的 FROM 要拉同一個
+    # local project 裡先前 push 過的 image（同一次 buildctl session 裡
+    # 既要 pull 又要 push 這個 host），現在的 push/pull 分流設計滿足不了
+    # ——那種情境需要另開一個只掛 pull 憑證的模板、分兩次 buildctl 呼叫
+    # 處理，或是重新考慮這把 push/pull 分流的決定。
+    #
+    # **Unverified（整支都還沒跑過，比這個 repo 其他 Unverified 項目更
+    # 生、疊的假設更多）**：buildkit 這個版本的 git context 語法細節、
+    # buildctl 是否真的吃 DOCKER_CONFIG 這個環境變數、BUILDKIT_HOST 的
+    # scheme 寫 tcp:// 而不是 tls://（照抄上面既有的 ci-daemon-endpoint
+    # ConfigMap 字面值，那個字面值本身有沒有考慮到 caddy 在前面做 TLS
+    # 終止也沒驗證過，見 ci-daemon 那段「Unverified: ...Caddy h2c→gRPC
+    # 端到端」的既有說明）、argo-ci-secret 的 token 範圍（write:repository）
+    # 夠不夠權限 clone 私有 repo。
+    - name: '建立 ci-build-push WorkflowTemplate（通用 build+push 機制，不含任何 app-specific 的觸發/部署邏輯）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: argoproj.io/v1alpha1
+          kind: WorkflowTemplate
+          metadata:
+            name: ci-build-push
+            namespace: argo-workflow
+          spec:
+            entrypoint: build-push
+            arguments:
+              parameters:
+                - name: harborRegistry
+                  value: "harbor.svc.internal:8443"
+                - name: localProject
+                  value: "{{ day1_harbor_local_project }}"
+                - name: buildkitHost
+                  value: "tcp://ci-daemon.svc.internal:8444"
+                - name: forgejoHost
+                  value: "{{ forgejo_service_alias }}"
+                - name: gitRepo
+                  value: ""
+                - name: gitRevision
+                  value: ""
+                - name: dockerfilePath
+                  value: "Dockerfile"
+                - name: buildContext
+                  value: "."
+                - name: imageName
+                  value: ""
+                - name: imageTag
+                  value: ""
+            templates:
+              - name: build-push
+                container:
+                  image: "{{ ci_daemon_image }}"
+                  command: ["sh", "-c"]
+                  args:
+                    - |
+                      set -eu
+                      IMAGE_REF="${HARBOR_REGISTRY}/${LOCAL_PROJECT}/${IMAGE_NAME}:${IMAGE_TAG}"
+                      GIT_URL="https://x-access-token:${FORGEJO_TOKEN}@${FORGEJO_HOST}/${GIT_REPO}"
+                      if [ "${BUILD_CONTEXT}" = "." ]; then
+                        CONTEXT_REF="${GIT_URL}#${GIT_REVISION}"
+                      else
+                        CONTEXT_REF="${GIT_URL}#${GIT_REVISION}:${BUILD_CONTEXT}"
+                      fi
+                      buildctl --addr "${BUILDKIT_HOST}" build \
+                        --frontend dockerfile.v0 \
+                        --opt filename="${DOCKERFILE_PATH}" \
+                        --opt context="${CONTEXT_REF}" \
+                        --output type=image,name="${IMAGE_REF}",push=true
+                  env:
+                    - name: HARBOR_REGISTRY
+                      value: "{% raw %}{{workflow.parameters.harborRegistry}}{% endraw %}"
+                    - name: LOCAL_PROJECT
+                      value: "{% raw %}{{workflow.parameters.localProject}}{% endraw %}"
+                    - name: BUILDKIT_HOST
+                      value: "{% raw %}{{workflow.parameters.buildkitHost}}{% endraw %}"
+                    - name: FORGEJO_HOST
+                      value: "{% raw %}{{workflow.parameters.forgejoHost}}{% endraw %}"
+                    - name: GIT_REPO
+                      value: "{% raw %}{{workflow.parameters.gitRepo}}{% endraw %}"
+                    - name: GIT_REVISION
+                      value: "{% raw %}{{workflow.parameters.gitRevision}}{% endraw %}"
+                    - name: DOCKERFILE_PATH
+                      value: "{% raw %}{{workflow.parameters.dockerfilePath}}{% endraw %}"
+                    - name: BUILD_CONTEXT
+                      value: "{% raw %}{{workflow.parameters.buildContext}}{% endraw %}"
+                    - name: IMAGE_NAME
+                      value: "{% raw %}{{workflow.parameters.imageName}}{% endraw %}"
+                    - name: IMAGE_TAG
+                      value: "{% raw %}{{workflow.parameters.imageTag}}{% endraw %}"
+                    - name: DOCKER_CONFIG
+                      value: /docker-config
+                    - name: FORGEJO_TOKEN
+                      valueFrom:
+                        secretKeyRef:
+                          name: argo-ci-secret
+                          key: token
+                  volumeMounts:
+                    - name: push-auth
+                      mountPath: /docker-config
+                      readOnly: true
+                volumes:
+                  - name: push-auth
+                    secret:
+                      secretName: harbor-local-ci-pusher
+                      items:
+                        - key: .dockerconfigjson
+                          path: config.json
+      delegate_to: ansible_runner_host
+      become: true
+
     # ────────────────────── argo-events 的 hook 內容：自動建立 ──────────────────────
     #
     # 同一批搬遷、同一個理由。Sensor（真正拿 webhook 事件去觸發哪個
-    # WorkflowTemplate）故意不在這裡建——WorkflowTemplate 還不存在，見
-    # day1.yaml.gotmpl argo-events release 自己的說明。
+    # WorkflowTemplate）故意不在這裡建——**2026-12-24 更新**：
+    # WorkflowTemplate 本身現在有了（上面的 ci-build-push），但 Sensor
+    # 依然不在這裡——它要決定「哪個 repo 的哪個事件對應送出什麼參數」，
+    # 這是 app-specific 的觸發邏輯，不是這個 repo 該管的（跟上面
+    # ci-build-push 開頭那段「機制 vs 決策」的切法一致），留給
+    # lg-laravel 自己的 Sensor 用 workflowTemplateRef 指過來。
     - name: '建立 EventBus（default，argo-events namespace）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"

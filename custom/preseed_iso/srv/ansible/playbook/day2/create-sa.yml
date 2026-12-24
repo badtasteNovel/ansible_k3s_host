@@ -35,6 +35,13 @@
 #         node——消費者是參考專案 uninstall-agent.yaml 那種「agent node
 #         重建後清掉舊 node 物件重新加入」的流程，resourceNames 鎖死
 #         只能碰自己的）。
+#   2026-12-24 補（參考專案沒有，這個專案自己的決定）：
+#         argo-workflow-ci-user（共用 ClusterRole + per-SA RoleBinding，
+#         只綁 argo-workflow 這一個 namespace）——讓 agent 自己也能
+#         create/get/list/watch argoproj.io 的 workflows，不再只能靠
+#         Forgejo webhook→Sensor 觸發 CI；workflowtemplates 只給唯讀。
+#         已知限制見該 ClusterRole 自己的說明（RBAC 的 CREATE 擋不住
+#         「送任意 workflow 定義」，不是只能用 workflowTemplateRef）。
 #   沒搬：gateway namespace 的 agent-domain-ca Role（這裡沒有 gateway
 #         ——CA 是 trust-manager Bundle 投射到每個 namespace 的
 #         caddy-local-ca-bundle Secret，server-agent-deploy 的 secrets
@@ -260,6 +267,47 @@
       delegate_to: ansible_runner_host
       become: true
 
+    # 2026-12-24 使用者定案：agent 自己能建 Workflow（CI 不再只能靠
+    # Forgejo webhook→Sensor 觸發，agent 也能自己送）。刻意獨立一顆
+    # ClusterRole、不塞進 server-agent-deploy——跟 server-agent-create-namespace
+    # 當初拆開的理由一樣：這個 RoleBinding 綁的 namespace（argo-workflow，
+    # CI workflow 實際執行的地方，見 CLAUDE.md 的 CI 層說明）跟 agent 自己
+    # 的三個 namespace 是不同的 namespace，混進 server-agent-deploy 會連帶
+    # 讓那份「只在自己 namespace 生效」的設計外洩成跨 namespace。
+    #
+    # 只給 workflows 的 create/get/list/watch，不給 update/patch/delete
+    # ——送出去就送出去，不讓 agent 自己竄改/刪除正在跑的 workflow（這個
+    # 權限原本就只留給 argo-workflow-ui-retry，SSO 登入者用，見 day1.yml）。
+    # workflowtemplates 只給 get/list（唯讀）——agent 建 Workflow 時用
+    # workflowTemplateRef 引用既有樣板，不給它自己 create/update
+    # workflowtemplates，範本本身的內容只由這個 repo（day1.yml 的消費端，
+    # 或未來 lg-laravel 那邊的 app repo）維護。
+    #
+    # **已知、接受的風險**：k8s RBAC 的 CREATE 動詞沒辦法用 resourceNames
+    # 限制範圍（跟上面 namespace CREATE 同一個限制）——所以這個權限的真實
+    # 範圍是「能送出任意 Workflow 物件定義」，不是「只能跑 workflowTemplateRef
+    # 指到的範本」；要真的鎖死後者，需要額外的 Kyverno 驗證規則（目前沒有
+    # 這一條，agent repo 端的 workflow 若直接內嵌 pod spec 而不是透過
+    # workflowTemplateRef，理論上能繞過樣板的既定內容）。
+    - name: '建立/更新 argo-workflow-ci-user ClusterRole（agent 自己建立/觸發 workflow 用——只給 workflows 的 create/get/list/watch，不給 update/patch/delete；workflowtemplates 只唯讀）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: argo-workflow-ci-user
+          rules:
+            - apiGroups: ["argoproj.io"]
+              resources: ["workflows"]
+              verbs: ["get", "list", "watch", "create"]
+            - apiGroups: ["argoproj.io"]
+              resources: ["workflowtemplates"]
+              verbs: ["get", "list"]
+      delegate_to: ansible_runner_host
+      become: true
+
     # ──────────────────── per-(dev, project) 的 namespace ────────────────────
     #
     # label 的消費者：dev-name 是 day0/1.yml 的 deny-agent-external-secrets
@@ -361,6 +409,33 @@
               name: "agent-{{ dev_name }}"
               namespace: default
       loop: "{{ day2_agent_namespaces }}"
+      delegate_to: ansible_runner_host
+      become: true
+
+    # 這裡是 RoleBinding，不是 ClusterRoleBinding——argo-workflow-ci-user
+    # 綁的對象（workflows/workflowtemplates）是 namespace-scoped 資源，
+    # 效力鎖在 argo-workflow 這一個 namespace，不會外溢到別人的 namespace
+    # 或別的 dev 的 workflow。跟上面「三個 namespace 各綁」的迴圈分開寫
+    # ——這個只綁 argo-workflow 這一個 namespace，不在 day2_agent_namespaces
+    # 的迴圈裡。
+    - name: '綁 argo-workflow-ci-user 給 agent-{{ dev_name }}（RoleBinding，只在 argo-workflow namespace 生效）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: "agent-{{ dev_name }}-ci-user"
+            namespace: argo-workflow
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: argo-workflow-ci-user
+          subjects:
+            - kind: ServiceAccount
+              name: "agent-{{ dev_name }}"
+              namespace: default
       delegate_to: ansible_runner_host
       become: true
 
@@ -610,7 +685,7 @@
     - name: '印出結果'
       ansible.builtin.debug:
         msg:
-          - "agent-{{ dev_name }} 已就緒（SA 這次{{ '沿用既有的，跳過建立' if day2_agent_sa_check.resources | length > 0 else '新建' }}）：SA（default/agent-{{ dev_name }}）、namespace {{ day2_agent_namespaces | join(' / ') }}（label project={{ project_name }}、dev-name={{ dev_name }}）、各自的 deploy/view RoleBinding、create-namespace ClusterRoleBinding、node get/delete（只能碰名字叫 {{ dev_name }} 的 node——它的 k3s agent node 必須用這個名字加入）、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套。權限清單跟參考專案 token:create-agent-token 發的一致（唯一沒搬的是 gateway domain-ca，見檔案開頭）。"
+          - "agent-{{ dev_name }} 已就緒（SA 這次{{ '沿用既有的，跳過建立' if day2_agent_sa_check.resources | length > 0 else '新建' }}）：SA（default/agent-{{ dev_name }}）、namespace {{ day2_agent_namespaces | join(' / ') }}（label project={{ project_name }}、dev-name={{ dev_name }}）、各自的 deploy/view RoleBinding、create-namespace ClusterRoleBinding、node get/delete（只能碰名字叫 {{ dev_name }} 的 node——它的 k3s agent node 必須用這個名字加入）、argo-workflow namespace 的 ci-user RoleBinding（workflows 的 create/get/list/watch，workflowtemplates 唯讀）、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套。權限清單跟參考專案 token:create-agent-token 發的一致+ci-user（參考專案沒有，這個專案自己加的，見檔案開頭；唯一沒搬的是 gateway domain-ca）。"
           - "同一個 dev 之後接新 project：直接再跑一次 apply-sa.sh 填新的 project 名稱——SA/token 沿用、只補建新 project 的三個 namespace 跟它們的 RBAC/憑證配套。"
           - "OpenBao 側不用做任何事——day1.yml 建的 agent-writer role 開放 default namespace 的所有 SA 登入，這個 SA 現在就能拿自己的 token 換 OpenBao token、寫 secret/agent-{{ dev_name }}/*（身份模板強制，寫不進別人的）。"
           - "⬇️⬇️ agent 的 kubeconfig（CA/token/apiserver 都已經組好）⬇️⬇️"

@@ -113,6 +113,22 @@
 # 根因（rootless 標籤靠巢狀 userns 天生全 cap、一般版得跟 podman 逐個
 # 要），同樣整組被 userns 圈死——這三個本來就是 Docker 跑任何容器的
 # 預設集合成員，不是額外放寬。
+# 常見的異議「MKNOD 在 userns 裡建不出真裝置、AUDIT_WRITE 在非 init-ns
+# 是 no-op，所以不該給」描述的效果是對的，但結論反了：runc 套 OCI spec
+# 的 cap 清單時不評估 cap 有沒有實質作用，位元不在 bounding set 就直接
+# EPERM（真機撞過，就是上面那個錯誤），而 buildkitd 沒有任何設定項能
+# 縮減它給 RUN 容器的預設清單——「裡面沒用」反而正是「給了也幾乎零增量」
+# 的理由。NET_RAW 是三個裡唯一有實質的：raw socket 作用域是容器自己的
+# pasta netns，封包出門還要過 pasta 的 userspace 轉譯，偽造源位址出不去。
+#
+# **MemoryMax/TasksMax（[Service] 層，2026-12-24 安全審視補上）**：build
+# 步驟是任意程式碼，沒有上限的話失控編譯/fork bomb 能吃光整台 VM 的
+# 記憶體或 PID，拖垮同主機的其他服務。值和完整理由（為什麼掛 systemd
+# 層不掛 podman 層、為什麼用百分比、為什麼不限 CPU）見
+# var/ci-daemon.yaml。Unverified：rootless + cgroupfs manager 下容器
+# process 是否真的落在這個 user unit 的 cgroup 子樹內（落在外面的話
+# 上限罩不到 build 本體，只罩得到 conmon/pasta）——下次真機 build 進行
+# 中用 systemd-cgls 看 ci-daemon.service 的子樹有沒有列出編譯 process。
 #
 # **改用 Quadlet（.container 檔案），不再手寫 systemd unit + podman run**
 # ——完整理由、跟手寫寫法的對照、還沒確認的細節都寫在 openbao-install.yml
@@ -293,6 +309,8 @@
           [Service]
           Restart=on-failure
           RestartSec=5s
+          MemoryMax={{ ci_daemon_memory_max }}
+          TasksMax={{ ci_daemon_tasks_max }}
 
           [Install]
           WantedBy=default.target

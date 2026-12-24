@@ -34,3 +34,16 @@ ci_daemon_user: ci-daemon # rootless 專屬系統使用者，容器逃逸拿不�
 # 字面值各自維護、忘記同步的風險。
 ci_daemon_buildkit_port: 1234 # 任意挑選的高位埠，不是 buildkit 的任何標準值
 ci_daemon_home: /srv/ci-daemon # bundle 目錄，跟 harbor_home/caddy_proxy_home/openbao_home 同一個命名慣例；目前唯一用途是 {{ ci_daemon_home }}/buildkit-cache，持久化 buildkitd 的 build cache（原本刻意不持久化，見 ci-daemon-install.yml 開頭的說明——改用 Type=notify 的 systemd unit 之後順便補上）
+
+# DoS 防護的資源上限（2026-12-24，安全審視補上）：build 步驟是任意程式
+# 碼，失控編譯或 fork bomb 不該能拖垮整台 VM 上的其他服務。掛在 Quadlet
+# [Service] 層（systemd user unit 的 cgroup），不走 podman 自己的
+# --memory/--pids-limit——rootless + cgroup_manager=cgroupfs 下 podman
+# 層的限制支援不可靠，systemd 層的 memory/pids controller 是 user slice
+# 預設就委派的。百分比是「實體記憶體的比例」，同一份值在 range（4G）跟
+# stage/production（32G）上自動等比縮放，不用分環境各寫一個數字。
+# 刻意不設 CPU 上限：CPU 餓不死人（scheduler 公平分時，其他服務只是慢
+# 不是死），cpu controller 的委派在不同 systemd 版本間也不一致，為一個
+# 非致命資源多扛一個相容性風險不值得。
+ci_daemon_memory_max: "50%" # 編譯類工作吃記憶體是常態，給一半；超過 → OOM kill 的是 build，不是整台機
+ci_daemon_tasks_max: 4096 # fork bomb 的硬牆；正常 build（含平行編譯）離這個數字很遠

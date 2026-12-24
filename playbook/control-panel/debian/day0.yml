@@ -144,6 +144,41 @@
         - firewall-day1.sh.j2
       tags: [prepare]
 
+    # 2026-12-24 使用者定案：鏡像站的 fallback 挪到這裡用 control node
+    # 現場探測，不是 d-i 的 preseed/early_command（那個做法真機跑過，
+    # 失敗了，原因一直沒確認——跟 netcfg 完成的時間點有沒有關係沒辦法
+    # 從程式碼驗證，but 不管是不是這個原因，結果都是沒生效）。這份
+    # preseed.cfg 本來就是 Jinja2 模板，control node 探測、結果當變數
+    # 灌進去渲染，比在 d-i 那個環境猜網路時序簡單、也可靠得多——control
+    # node 執行 Ansible 的這個當下，網路保證是通的，不需要猜測任何東西。
+    # 順序/候選清單跟理由跟 day0-preseed.cfg.j2 自己的註解一致：
+    # ftp.tw.debian.org（已驗證過的效能決定）優先、ftp.jp.debian.org
+    # 次之、deb.debian.org（已知會動但慢）當最後防線。uri 模組探測跟
+    # 探測用的路徑（dists/stable/Release）跟原本 early_command 那版
+    # 同一個邏輯，只是換了執行的地方。
+    - name: '探測 Debian 鏡像站哪個連得通（control node 執行，不是 VM/d-i）'
+      ansible.builtin.uri:
+        url: "http://{{ item }}/debian/dists/stable/Release"
+        method: HEAD
+        timeout: 5
+        status_code: [200]
+      loop:
+        - ftp.tw.debian.org
+        - ftp.jp.debian.org
+        - deb.debian.org
+      register: day0_mirror_probe
+      failed_when: false
+      changed_when: false
+      tags: [prepare]
+
+    # 三個都連不上的最壞情況：退回 ftp.tw.debian.org（跟改動前的靜態值
+    # 一樣），不是整個 playbook 失敗——反正這個情況下不管填哪個，後面的
+    # 安裝一樣會卡在同一個地方，沒有任何一個選擇比較差。
+    - name: '選出第一個連得通的鏡像站'
+      ansible.builtin.set_fact:
+        debian_mirror_hostname: "{{ (day0_mirror_probe.results | selectattr('status', 'defined') | selectattr('status', 'eq', 200) | map(attribute='item') | list | first) | default('ftp.tw.debian.org', true) }}"
+      tags: [prepare]
+
     - name: '渲染 day0 專用的 preseed.cfg'
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../../../custom/preseed_iso/template/day0-preseed.cfg.j2"

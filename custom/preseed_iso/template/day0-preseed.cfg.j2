@@ -54,8 +54,8 @@ d-i netcfg/get_domain string
 ### manifest.json 又被改成哪種媒介，都不再依賴 d-i 這個因媒介類型
 ### 而不同的隱性預設值。
 ###
-### hostname 用 ftp.tw.debian.org（台灣鏡像站），不是 deb.debian.org——
-### 實機撞過：這個環境連 deb.debian.org（Fastly CDN）速度非常差（實測
+### hostname 預設用 ftp.tw.debian.org（台灣鏡像站），不是 deb.debian.org
+### ——實機撞過：這個環境連 deb.debian.org（Fastly CDN）速度非常差（實測
 ### 個位數到十幾 KB/s，apt-get update 抓一個幾 MB 的 Packages 索引要
 ### 卡好幾分鐘），換成台灣鏡像站實測同一個檔案能到 20MB/s 以上，差了
 ### 三個數量級，不是隨便換換。ftp.tw.debian.org 是 Debian 官方自己的
@@ -64,8 +64,23 @@ d-i netcfg/get_domain string
 ### archive 的網址是自己另外處理的（跟這個 mirror/http/hostname 設定
 ### 是分開的兩件事），不受這個改動影響，台灣的這幾個鏡像站本身也沒有
 ### mirror debian-security（實測 404），兩者本來就該分開處理。
+###
+### 2026-12-24 補 fallback——實機撞過 ftp.tw.debian.org 連不上，整個
+### 安裝卡死在「Configure the package manager」（Bad archive mirror）。
+### 第一版做法是 d-i 的 preseed/early_command（跑一段 shell 在 d-i 環境
+### 自己探測、用 debconf-set 現場覆寫）——真機跑過，沒生效，而且沒辦法
+### 確定是不是因為 early_command 跑在 netcfg（網路設定）完成之前，d-i
+### 這個環境的早期開機階段網路時序沒辦法從程式碼驗證。改成讓 control
+### node（渲染這份 preseed.cfg 的 Ansible playbook 自己，day0.yml，執行
+### 當下網路保證是通的，不用猜測任何時序）現場探測，結果當 Jinja2 變數
+### debian_mirror_hostname 灌進來——這份檔案本來就是 Jinja2 模板，不需要
+### 在 d-i 那個不透明的環境裡做這件事。順序/候選清單理由不變：
+### ftp.tw.debian.org（上面那段效能數字的決定）優先、ftp.jp.debian.org
+### 次之、deb.debian.org（已知會動但慢）當最後防線，見 day0.yml 探測
+### task 自己的完整說明。三個都連不上的最壞情況退回 ftp.tw.debian.org，
+### 跟改動前的行為一樣，不會更糟。
 d-i mirror/country string manual
-d-i mirror/http/hostname string ftp.tw.debian.org
+d-i mirror/http/hostname string {{ debian_mirror_hostname }}
 d-i mirror/http/directory string /debian
 d-i mirror/http/proxy string
 d-i apt-setup/use_mirror boolean true

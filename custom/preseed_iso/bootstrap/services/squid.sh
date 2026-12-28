@@ -257,6 +257,14 @@ cdn.dl.k8s.io
 # 指向這個單一主機名（不像 debian 有一堆區域鏡像站輪替），只開這一個
 # 精確主機名就夠，不用開整個 .alpinelinux.org。
 dl-cdn.alpinelinux.org
+# PGDG（postgres 官方 image 內建的 PostgreSQL 套件源，https）——citus
+# build 真機撞到 apt exit 100 補的（2026-12-28）：postgres base image 的
+# apt-get update 第一步就會打它。
+apt.postgresql.org
+# Citus 的安裝腳本（install.citusdata.com 的 deb.sh）跟它設定出來的
+# 套件庫（repos.citusdata.com）——同廠商兩個子網域，照 docker.io/
+# docker.com、.packagist.org 的先例開整個頂層網域。
+.citusdata.com
 # 本機 Harbor 的固定別名（var/global/service-aliases.yaml，apply.sh 開頭
 # 已寫進 host 的 /etc/hosts）——EE/image build 容器的出網只有 squid 這條
 # 路（ee-build-network 刻意不通 WireGuard），build 的 RUN 步驟要拉本機

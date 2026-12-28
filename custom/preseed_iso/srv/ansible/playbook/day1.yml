@@ -821,10 +821,19 @@
     # Verify return code: 0 ok、buildkitd.toml 確認載入（podman inspect
     # 看得到 --config），錯誤卻一字不變——因為失敗的請求根本不在那邊發生。
     # 這支 flag 是 buildkit 專門為這件事加的（v0.12 起，釘的 v0.32.2
-    # 有），CA 直接用下面 volumeMounts 本來就掛好的同一份。**位置在
-    # build 子指令之後，不是 global**——跟 --tlscacert（global，管 gRPC
-    # 連線）層級不同；第一版放在 build 之前，真機直接噴 "flag provided
-    # but not defined"，v0.32.2 印出的 GLOBAL OPTIONS 清單裡確實沒有它。
+    # 有），CA 直接用下面 volumeMounts 本來就掛好的同一份。兩個真機撞過
+    # 的語法坑：(1) **位置在 build 子指令之後，不是 global**——跟
+    # --tlscacert（global，管 gRPC 連線）層級不同；放在 build 之前直接噴
+    # "flag provided but not defined"，v0.32.2 的 GLOBAL OPTIONS 清單裡
+    # 確實沒有它。(2) **host= 不帶 scheme**——官方文件範例寫
+    # host=https://myserver:2376，但對照 v0.32.2 原始碼
+    # （cmd/buildctl/build/registryauthtlscontext.go 的
+    # ParseRegistryAuthTLSContext：map key 就是給的字串原樣，零正規化；
+    # session/auth/authprovider/authprovider.go 的 tlsConfig：lookup key
+    # 是 req.Host，即不帶 scheme 的 host:port，miss 時 return nil, nil
+    # **靜默**退回預設 transport），照文件範例帶 scheme 永遠 match 不到，
+    # 症狀跟沒設一模一樣（x509 錯誤一字不變），真機燒掉一輪 build 才對
+    # 原始碼確認出來。
     #
     # --opt build-arg:http_proxy/https_proxy 指向 127.0.0.1:3128
     # ——2026-12-24 補，讓 RUN 步驟（go mod download 之類）的出網經過
@@ -918,7 +927,7 @@
                       buildctl --addr "${BUILDKIT_HOST}" \
                         --tlscacert /etc/ssl/certs/caddy-local-ca/ca.crt \
                         build \
-                        --registry-auth-tlscontext "host=https://${HARBOR_REGISTRY},ca=/etc/ssl/certs/caddy-local-ca/ca.crt" \
+                        --registry-auth-tlscontext "host=${HARBOR_REGISTRY},ca=/etc/ssl/certs/caddy-local-ca/ca.crt" \
                         --frontend dockerfile.v0 \
                         --opt filename="${DOCKERFILE_PATH}" \
                         --opt context="${CONTEXT_REF}" \

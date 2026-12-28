@@ -265,6 +265,15 @@ apt.postgresql.org
 # 套件庫（repos.citusdata.com）——同廠商兩個子網域，照 docker.io/
 # docker.com、.packagist.org 的先例開整個頂層網域。
 .citusdata.com
+# citus 套件實際下載時 302 轉到的 CloudFront distribution（2026-12-28
+# 真機 access.log 的 TCP_DENIED 抄來的，不是猜的）——**刻意只開這一個
+# 精確主機名，絕不開 .cloudfront.net**：CloudFront 上任何人都能掛任意
+# 內容，開整個頂層網域等於白名單形同虛設（跟當年接受 .amazonaws.com
+# 的取捨不同——那次是 S3 bucket 換 region 的穩定性考量；distribution
+# 主機名是綁定單一租戶的，穩定得多）。已知風險：citus 哪天換
+# distribution 這條就失效，到時 access.log 會再出現新的 TCP_DENIED，
+# 照同樣方式換掉即可。
+d3fo0g5hm7lbuv.cloudfront.net
 # 本機 Harbor 的固定別名（var/global/service-aliases.yaml，apply.sh 開頭
 # 已寫進 host 的 /etc/hosts）——EE/image build 容器的出網只有 squid 這條
 # 路（ee-build-network 刻意不通 WireGuard），build 的 RUN 步驟要拉本機

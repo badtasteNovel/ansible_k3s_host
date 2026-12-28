@@ -301,7 +301,42 @@
     # buildkit 版本預設給 RUN 步驟開獨立的 CNI netns，127.0.0.1:3128 就
     # 摸不到，得改查 CNI gateway 或調 buildkitd 的 network mode）。兩者
     # 都只能跑一次真的 CI build 驗證。
-    - name: '裝 Quadlet .container 檔案（~ci-daemon/.config/containers/systemd/ci-daemon.container）——改用 Quadlet 而不是手寫 systemd unit + podman run，理由跟具體對照見 openbao-install.yml 開頭的完整說明，這裡只記跟其他三個不一樣的地方：Network=pasta:-T,3128（2026-12-24，給 build steps 出網走 squid 用；第一版錯接 rootful 的 ansible-builder-network 導致服務起不來，完整經過見上面的說明）'
+    # 2026-12-28 真機撞到、真機驗證過根因：push 到 harbor.svc.internal 時
+    # buildkitd 回「x509: certificate signed by unknown authority」，即使
+    # 上面那份合併過系統信任庫的 bundle 本身完全正確（容器裡用 openssl
+    # 手動驗證過，Verify return code: 0 ok）——因為 buildkit 的 registry
+    # resolver 根本不走系統信任庫/SSL_CERT_FILE，也不掃 Docker 那套
+    # `/etc/docker/certs.d/<host>/ca.crt` 目錄慣例（查過上游
+    # moby/buildkit#4149、#6068、buildx#2008：即使把 CA 放進 certs.d，
+    # buildkitd 照樣報 unknown authority；containerd 同樣預設不掃，要
+    # 自己在 config 開 config_path 才認）——唯一可靠的路是
+    # buildkitd.toml 的 `[registry."host:port"]` 區塊明確指 `ca = [...]`。
+    # 上游 issue #6406 另外指出 **rootless 模式下連 buildkitd 自己找
+    # 設定檔的預設搜尋路徑都會被忽略**，所以不能賭「檔案擺對位置就會被
+    # 吃到」，下面的 Exec= 一定要自己明確帶 --config 指到這份檔案。
+    # ca= 指到跟上面同一份已經掛好的合併 bundle（不用額外切一份只含
+    # Caddy CA 的檔案）——buildkitd.toml 的 ca 欄位只是「額外信任這幾張
+    # CA」，給它整份系統 bundle 一樣能涵蓋到 Caddy 的本地 CA，不需要為了
+    # 精簡而多引入一個新檔案/新的跨使用者讀取依賴。
+    - name: '建 ~ci-daemon/.config/buildkit/（buildkitd.toml 的目的地，daemon-reload 前要先存在）'
+      ansible.builtin.file:
+        path: "/home/{{ ci_daemon_user }}/.config/buildkit"
+        state: directory
+        owner: "{{ ci_daemon_user }}"
+        group: "{{ ci_daemon_user }}"
+        mode: "0750"
+
+    - name: '寫 buildkitd.toml——明確指定 harbor.svc.internal:8443 這個 registry 要信任哪張 CA（見上面的完整說明；host:port 照實際 push 時 buildkit 自己連的位址，不是表單值，寫死沒問題）'
+      ansible.builtin.copy:
+        dest: "/home/{{ ci_daemon_user }}/.config/buildkit/buildkitd.toml"
+        owner: "{{ ci_daemon_user }}"
+        group: "{{ ci_daemon_user }}"
+        mode: "0644"
+        content: |
+          [registry."harbor.svc.internal:8443"]
+            ca = ["/etc/ssl/certs/ca-certificates.crt"]
+
+    - name: '裝 Quadlet .container 檔案（~ci-daemon/.config/containers/systemd/ci-daemon.container）——改用 Quadlet 而不是手寫 systemd unit + podman run，理由跟具體對照見 openbao-install.yml 開頭的完整說明，這裡只記跟其他三個不一樣的地方：Network=pasta:-T,3128（2026-12-24，給 build steps 出網走 squid 用；第一版錯接 rootful 的 ansible-builder-network 導致服務起不來，完整經過見上面的說明）；Exec= 的 --config 是 2026-12-28 加的，見上面 buildkitd.toml 那段的完整說明'
       ansible.builtin.copy:
         dest: "/home/{{ ci_daemon_user }}/.config/containers/systemd/ci-daemon.container"
         owner: "{{ ci_daemon_user }}"
@@ -322,8 +357,9 @@
           Network=pasta:-T,3128
           Volume={{ ci_daemon_home }}/buildkit-cache:/var/lib/buildkit
           Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+          Volume=/home/{{ ci_daemon_user }}/.config/buildkit/buildkitd.toml:/etc/buildkit/buildkitd.toml:ro
           Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
-          Exec=--addr tcp://0.0.0.0:{{ ci_daemon_buildkit_port }}
+          Exec=--addr tcp://0.0.0.0:{{ ci_daemon_buildkit_port }} --config /etc/buildkit/buildkitd.toml
 
           [Service]
           Restart=on-failure

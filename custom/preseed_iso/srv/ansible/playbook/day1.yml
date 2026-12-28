@@ -46,6 +46,8 @@
     # container 用，跟 ci-daemon 自己的 daemon image 同一個版本 pin（見
     # var/images.yaml 自己的說明：buildkit 的 image 同時內建 buildkitd
     # 跟 buildctl 兩個二進位檔），不是另外挑一個版本。
+    # argo_workflow_ui_nginx_image——argo-workflows Web UI 前面的
+    # dark-mode/SSE 反代（下面 argo-workflow-ui-nginx 那段）用。
     - /srv/ansible/var/images.yaml
 
   tasks:
@@ -82,10 +84,12 @@
     # lan_subnet/10.90.0.0/24（ansible-builder-network），
     # caddy_proxy_ci_daemon_port（8444）更只有
     # wireguard_cluster_peer_subnet——沒有一條認得 cilium 的 pod CIDR：
-    #   - argocd-image-updater 打 harbor.svc.internal:8443（查 registry
-    #     digest，day1.yaml.gotmpl 自己的說明：故意直連 8443、不走
-    #     443→8443 的 NAT 轉址，迴避那條 NAT 規則只認 wg-cluster 介面/
-    #     LAN 來源、不認 pod 封包的問題）；
+    #   - argocd-image-updater 打 harbor.svc.internal（查 registry
+    #     digest；2026-12-28 起不帶埠號，跟下面 dex 同一條裸 443 的路：
+    #     pod CIDR → 443 的 NAT DNAT 2026-12-23 已經補進
+    #     firewall-day1.sh.j2，原本「故意直連 8443 迴避 NAT 規則不認
+    #     pod 封包」的理由不存在了——DNAT 改寫完目的埠還是 8443，這條
+    #     ufw 放行規則仍然是必要的，不是只服務直連 8443 的舊寫法）；
     #   - argo-workflows 的 SSO 打 https://dex.svc.internal（沒寫埠號，
     #     預設 443）——2026-12-23 真機撞到的 real bug：當時以為「沒寫
     #     埠號預設 443 會自動變成同一個 8443」，這個假設是錯的，443→8443
@@ -571,8 +575,10 @@
     # buildctl/一般 docker 工具認得的 ~/.docker/config.json 格式，不是
     # account/secret 兩個平面 key 讓 workflow 自己重組。寫法跟下面
     # local-registry-auth（argocd-image-updater 用那個）同一招，host
-    # 一樣是 harbor.svc.internal:8443（caddy 的真 TLS 埠，pod→這台 VM
-    # 自己位址的放行規則已經存在，見本檔開頭 pod→8443 那條）。
+    # 一樣是裸的 harbor.svc.internal（2026-12-28 起不帶 :8443——裸 443
+    # 由 firewall-day1.sh.j2 的 pod CIDR → 443 DNAT 轉到 8443，跟 dex
+    # 的 issuer 同一條路；pod→8443 的 ufw 放行規則管的是 DNAT 改寫後的
+    # 封包，仍然必要，見本檔開頭那條）。
     # project 欄位原樣多存一個 plain key（不是 dockerconfigjson 的一部分）
     # ——workflow 組 push 目的地 <harbor_registry>/<project>/<repo>:<tag>
     # 時要用，來源是 2026-12-24 harbor-secret-encode.yml 新補的
@@ -598,7 +604,7 @@
                 type: kubernetes.io/dockerconfigjson
                 data:
                   .dockerconfigjson: |-
-                    {% raw %}{"auths":{"harbor.svc.internal:8443":{"username":"{{ .account }}","password":"{{ .secret }}","auth":"{{ printf "%s:%s" .account .secret | b64enc }}"}}}{% endraw %}
+                    {% raw %}{"auths":{"harbor.svc.internal":{"username":"{{ .account }}","password":"{{ .secret }}","auth":"{{ printf "%s:%s" .account .secret | b64enc }}"}}}{% endraw %}
                   project: '{% raw %}{{ .project }}{% endraw %}'
             data:
               - secretKey: account
@@ -643,7 +649,7 @@
                 type: kubernetes.io/dockerconfigjson
                 data:
                   .dockerconfigjson: |-
-                    {% raw %}{"auths":{"harbor.svc.internal:8443":{"username":"{{ .account }}","password":"{{ .secret }}","auth":"{{ printf "%s:%s" .account .secret | b64enc }}"}}}{% endraw %}
+                    {% raw %}{"auths":{"harbor.svc.internal":{"username":"{{ .account }}","password":"{{ .secret }}","auth":"{{ printf "%s:%s" .account .secret | b64enc }}"}}}{% endraw %}
                   project: '{% raw %}{{ .project }}{% endraw %}'
             data:
               - secretKey: account
@@ -781,7 +787,7 @@
     # **已知限制，故意不解決**：這個模板只掛 push 方向的憑證
     # （harbor-local-ci-pusher），不掛 pull 方向的
     # （harbor-mirror-puller）——兩者認證的是同一個 host
-    # （harbor.svc.internal:8443），docker config 格式一個 host 只能放
+    # （harbor.svc.internal），docker config 格式一個 host 只能放
     # 一組帳密，沒辦法同時掛兩把。如果 Dockerfile 的 FROM 要拉同一個
     # local project 裡先前 push 過的 image（同一次 buildctl session 裡
     # 既要 pull 又要 push 這個 host），現在的 push/pull 分流設計滿足不了
@@ -808,7 +814,13 @@
     #
     # --registry-auth-tlscontext（2026-12-28 真機撞到才補）：push 時
     # registry 回 401 + WWW-Authenticate 指向 token realm
-    # （https://harbor.svc.internal:8443/service/token），而 BuildKit 的
+    # （https://harbor.svc.internal/service/token——realm 的 scheme 跟
+    # harbor.yml 的 external_url 釘死 https，host 跟著請求的 Host 走，
+    # 見 harbor.sh 裡 harbor_pull_caddy_image 那段實機驗證過的說明；
+    # 同日稍晚 registry 位址去掉 :8443 改走裸 443 之後，Host 不帶埠號、
+    # realm 跟著不帶，跟下面 host=${HARBOR_REGISTRY} 的 lookup key
+    # （req.Host，一樣不帶預設埠）自動對齊，不需要兩邊各自維護），
+    # 而 BuildKit 的
     # 架構裡**這個 OAuth token 的抓取是經 session 委回給 client 端
     # （buildctl，就是這個 pod）自己做 HTTP 請求的，不是 buildkitd 做的**
     # ——所以 daemon 側的 CA 信任（ci-daemon-install.yml 的
@@ -877,7 +889,12 @@
             arguments:
               parameters:
                 - name: harborRegistry
-                  value: "harbor.svc.internal:8443"
+                  # 2026-12-28 起不帶 :8443——image ref/push 目的地、
+                  # dockerconfigjson 的 auth key、buildkitd.toml 的
+                  # registry key、token realm 四個地方都以這個 host 字
+                  # 串對齊，一起改成裸 443（NAT 轉埠機制見本檔開頭
+                  # pod→8443 那條的說明）
+                  value: "harbor.svc.internal"
                 - name: localProject
                   value: "{{ day1_harbor_local_project }}"
                 - name: buildkitHost
@@ -1258,7 +1275,7 @@
                 type: kubernetes.io/dockerconfigjson
                 data:
                   .dockerconfigjson: |-
-                    {% raw %}{"auths":{"harbor.svc.internal:8443":{"username":"{{ .account }}","password":"{{ .secret }}","auth":"{{ printf "%s:%s" .account .secret | b64enc }}"}}}{% endraw %}
+                    {% raw %}{"auths":{"harbor.svc.internal":{"username":"{{ .account }}","password":"{{ .secret }}","auth":"{{ printf "%s:%s" .account .secret | b64enc }}"}}}{% endraw %}
             data:
               - secretKey: account
                 remoteRef:
@@ -1399,13 +1416,16 @@
     #     自訂，查過參考專案 instance.yaml 的註解，改了會導致 operator
     #     自己連不到——見上面建 Perses CR 那個 task），8080 是 Perses UI
     #     的標準埠。
-    #   - argo-workflows-server:2746——直接查官方 argo-helm chart 原始碼
-    #     （templates/server/server-service.yaml + _helpers.tpl）算出來
-    #     的：release name 是 "argo-workflows"，跟 chart name 相同，
-    #     fullname helper 不會重複疊字，server.name 預設是 "server"，
-    #     組出來就是這個名字；servicePort 預設 2746。不是猜的、也不是
-    #     抄參考專案（它自己疊了一層 argo-workflow-ui-nginx，backend 是
-    #     自己的 proxy，不是官方 chart 原生拓樸，兩者不能直接比照）。
+    #   - argo-workflow-ui-nginx:2746——2026-12-28 起 argo-workflows 的
+    #     Ingress 不再直指官方 chart 的 argo-workflows-server，改指下面
+    #     那層 dark-mode/SSE 反代（從參考專案移植，見該段自己的完整說
+    #     明）。argo-workflows-server 這個名稱的推導仍然成立、仍然被用
+    #     到——只是消費者從這裡的 Ingress 變成 nginx 設定裡的 proxy_pass：
+    #     直接查官方 argo-helm chart 原始碼（templates/server/
+    #     server-service.yaml + _helpers.tpl）算出來的：release name 是
+    #     "argo-workflows"，跟 chart name 相同，fullname helper 不會重複
+    #     疊字，server.name 預設是 "server"，組出來就是這個名字；
+    #     servicePort 預設 2746。
     #
     # ingressClassName 寫死 traefik——k3s 內建 Traefik 預設會建一個同名
     # 的 IngressClass 並設成 cluster 預設，這裡明確寫出來比依賴隱性
@@ -1440,7 +1460,190 @@
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '建立 argo-workflows Web UI 的 Ingress（{{ argo_workflow_hostname }} → argo-workflows-server:2746）'
+    # ── argo-workflow-ui-nginx：argo-workflows Web UI 的 dark-mode/SSE 反代 ──
+    #
+    # 2026-12-28 從 /var/projects/lg-laravel 的 deploy/helm/infra/argo-ci/
+    # templates/argo-workflow-ui-nginx-*.yaml 移植過來（CLAUDE.md 一直掛著
+    # 的「還沒移植」缺口，使用者要求補上）：一層 nginx 夾在 Traefik 的
+    # Ingress 跟 argo-workflows-server 之間，做官方 chart 自己做不到的兩件事——
+    #   1. sub_filter 在 </head> 前注入一段 <style>（invert()+hue-rotate
+    #      的強制 dark mode，參考專案比照它自己 pgweb 的既有做法）。要調
+    #      整外觀就改下面 k3s_day1_ui_nginx_conf 這個 fact 裡的 <style>
+    #      區塊、重跑 day1/apply.sh——Deployment 的 checksum/config
+    #      annotation 跟著變，k8s 會自動 rollout 新 pod，不用手動重啟。
+    #   2. argo-workflows 的即時 log/watch 是 SSE + chunked streaming（不
+    #      是 WebSocket），proxy_buffering off + 7d 的 read/send timeout
+    #      讓 log 逐行即時送到前端，不會卡在緩衝區滿了才一次噴出來。
+    #
+    # 跟參考專案的差異（每一條都是有理由的改動，不是漏抄）：
+    #   - 不移植它的 dnsPolicy: None + dnsConfig 區塊——那是為了繞開
+    #     kubelet cluster-dns 指向 CoreDNS ClusterIP 時的 conntrack race；
+    #     這個叢集的 kubelet cluster-dns 本來就直指 node-local-dns（見
+    #     var/k3s.yaml 的 k3s_node_local_dns_ip、99-node.yaml.j2 的
+    #     kubelet-arg+ 那段），預設 ClusterFirst 的 resolv.conf 已經是同
+    #     一個結果，hack 的前提在這裡不存在。
+    #   - 不移植它的 CiliumNetworkPolicy——那份寫死了 Traefik 住在
+    #     internal-gateway namespace（這裡是 k3s 內建、住 kube-system），
+    #     而且這個叢集目前沒有任何 NetworkPolicy/CiliumNetworkPolicy，pod
+    #     本來就能直連 argo-workflows-server:2746，單獨幫這層 proxy 上
+    #     policy 擋不到任何其他地方沒在擋的東西；要上就是整個叢集一起
+    #     設計，不在這次範圍。
+    #   - 不移植 reloader.stakater.com/auto annotation——這個叢集沒裝
+    #     stakater reloader；等效機制改用 pod template 的 checksum/config
+    #     annotation（helm 生態的慣用做法）。
+    #   - label 用 app: argo-workflow-ui-nginx，不沿用參考專案的
+    #     io.kompose.service（那是它 kompose 轉換時代留下的命名，這裡沒
+    #     有那段歷史）。
+    #   - image 宣告集中在 var/images.yaml（見該檔案的規則），版本沿用參
+    #     考專案 deploy/dependencies/images.json pin 的同一個；由
+    #     containerd 經 registries.yaml 的 dockerhub mirror 拉（rewrite
+    #     進 Harbor proxy-cache project），不用 imagePullSecrets。
+    #
+    # Unverified：整條 hostname→Ingress→Traefik→nginx→argo-workflows-server
+    # 的鏈、sub_filter 對這版 argo-workflows UI 的 dark mode 實際效果，都
+    # 沒有在真實叢集上跑過（跟本檔其他 Ingress 同一個 standing caveat）。
+    - name: '組 argo-workflow-ui-nginx 的 nginx 設定（存成 fact——ConfigMap 內容跟 Deployment 的 checksum annotation 要用同一份，不能兩處各寫一遍）'
+      ansible.builtin.set_fact:
+        k3s_day1_ui_nginx_conf: |
+          # 只信任叢集網段（Traefik pod 的來源在 10.0.0.0/8 內）送來的
+          # X-Forwarded-For，避免被偽造來源 IP
+          set_real_ip_from  10.0.0.0/8;
+          real_ip_header    X-Forwarded-For;
+          real_ip_recursive on;
+          resolver {{ k3s_node_local_dns_ip }} valid=30s;
+          resolver_timeout 5s;
+
+          server {
+              listen 8888;
+              location / {
+                  # 結尾那個點很重要：這個 host 已經是完整名稱（段數少於
+                  # options ndots:5 那個門檻），沒有結尾點的話 resolver 會
+                  # 先照 ndots 規則把 search domain 一個一個接上去試（3 次
+                  # 注定失敗的查詢），試完才會拿原字串當絕對名稱查一次——
+                  # 參考專案實測過 resolver_timeout 5s 撐不到那次才成功的
+                  # 查詢，nginx 啟動直接失敗（host not found in upstream）。
+                  # 加上結尾點明確告訴 resolver「這已經是絕對名稱」，跳過
+                  # 那 3 次白費查詢。
+                  proxy_pass http://argo-workflows-server.argo-workflow.svc.cluster.local.:2746;
+                  proxy_http_version 1.1;
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                  proxy_set_header X-Forwarded-Proto $scheme;
+                  # sub_filter 只能處理未壓縮內容，強制關掉 gzip 讓
+                  # upstream 回傳明文
+                  proxy_set_header Accept-Encoding "";
+
+                  # log/watch 走 SSE + chunked streaming（非 WebSocket），
+                  # 關掉 buffering 才能讓即時 log 逐行送到前端，不會卡在
+                  # 緩衝區滿了才一次噴出來
+                  proxy_buffering off;
+                  proxy_read_timeout 7d;
+                  proxy_send_timeout 7d;
+
+                  # 強制 dark mode（參考專案比照 pgweb 的做法），img/svg
+                  # 一併反轉回來避免狀態圖示色偏
+                  sub_filter '</head>' '<style>
+                      html { filter: invert() hue-rotate(180deg) contrast(0.85); }
+                      img, svg { filter: invert() hue-rotate(180deg) contrast(1.177); }
+                  </style></head>';
+                  sub_filter_once on;
+              }
+          }
+
+    - name: '建立 argo-workflow-ui-nginx 的 ConfigMap（nginx 設定）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: argo-workflow-ui-nginx-config
+            namespace: argo-workflow
+          data:
+            default.conf: "{{ k3s_day1_ui_nginx_conf }}"
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '建立 argo-workflow-ui-nginx 的 Deployment'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: argo-workflow-ui-nginx
+            namespace: argo-workflow
+            labels:
+              app: argo-workflow-ui-nginx
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: argo-workflow-ui-nginx
+            template:
+              metadata:
+                labels:
+                  app: argo-workflow-ui-nginx
+                annotations:
+                  # config 變動 → 這個值跟著變 → pod template 有差異 →
+                  # k8s 自動 rollout；取代參考專案的 stakater reloader
+                  # （這裡沒裝，見上面的差異清單）
+                  checksum/config: "{{ k3s_day1_ui_nginx_conf | hash('sha256') }}"
+              spec:
+                # 跟參考專案同一個理由：這種叢集自身的基礎設施要釘在
+                # control plane（這台 VM），不要被排去之後加入、隨時會
+                # 消失的 agent 節點
+                nodeSelector:
+                  kubernetes.io/os: linux
+                  node-role.kubernetes.io/control-plane: "true"
+                tolerations:
+                  - effect: NoSchedule
+                    operator: Exists
+                containers:
+                  - name: nginx
+                    image: "{{ argo_workflow_ui_nginx_image }}"
+                    imagePullPolicy: IfNotPresent
+                    ports:
+                      - containerPort: 8888
+                        name: http
+                    volumeMounts:
+                      - name: config
+                        mountPath: /etc/nginx/conf.d/default.conf
+                        subPath: default.conf
+                        readOnly: true
+                volumes:
+                  - name: config
+                    configMap:
+                      name: argo-workflow-ui-nginx-config
+      delegate_to: ansible_runner_host
+      become: true
+
+    # Service 對外的 port 沿用 2746（跟 argo-workflows-server 自己的埠一
+    # 致，參考專案的既有對齊慣例），targetPort 才是 nginx 真正聽的 8888——
+    # 這樣下面 Ingress 的 backend 只要改 Service 名稱，port 不用跟著動。
+    - name: '建立 argo-workflow-ui-nginx 的 Service（2746 → 8888）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: argo-workflow-ui-nginx
+            namespace: argo-workflow
+          spec:
+            selector:
+              app: argo-workflow-ui-nginx
+            ports:
+              - port: 2746
+                targetPort: 8888
+                protocol: TCP
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '建立 argo-workflows Web UI 的 Ingress（{{ argo_workflow_hostname }} → argo-workflow-ui-nginx:2746，dark-mode/SSE 反代，見上面那段的說明）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -1448,6 +1651,11 @@
           apiVersion: networking.k8s.io/v1
           kind: Ingress
           metadata:
+            # Ingress 資源自己的名字維持 argo-workflows-server 不動——
+            # metadata.name 改名不是更新、是「舊的留著、再建一個新的」
+            # （kubernetes.core.k8s 的 state: present 按名字找對象），已
+            # 經跑過舊版 day1 的叢集會留下一個還直連 backend 的孤兒
+            # Ingress 跟新的搶同一個 host 規則。
             name: argo-workflows-server
             namespace: argo-workflow
           spec:
@@ -1460,7 +1668,7 @@
                       pathType: Prefix
                       backend:
                         service:
-                          name: argo-workflows-server
+                          name: argo-workflow-ui-nginx
                           port:
                             number: 2746
       delegate_to: ansible_runner_host
@@ -2004,7 +2212,7 @@
         msg:
           - "day1 層已部署完成（CI：argo-workflows 的 SSO 已接上既有的 Dex、argo-events 的 EventBus/EventSource 骨架已就緒；CD：argo-cd + argocd-image-updater，目前兩個環境都裝，production-only 的 installed: 條件等環境旗標設計定案後再接回，見 day1.yaml.gotmpl；monitor：kube-prometheus-stack + perses-operator，2026-12-16 起從獨立的 monitor 層併進這裡；dapr control plane）。"
           - "ExternalSecret/ConfigMap/EventBus/EventSource/Ingress 這些原本掛在 Helmfile hook 裡或完全沒有的資源，2026-12-16 起改由這支 playbook 自己的 task 建立（kubernetes.core.k8s，不再是 kubectl+shell），helmfile apply 回傳時應該已經全部 Ready/Established。"
-          - "Perses（{{ perses_hostname }}）、argo-workflows 的 Web UI（{{ argo_workflow_hostname }}）、ArgoCD 的 Web UI（{{ argocd_hostname }}）已經各自建好 Ingress，走 caddy-proxy 的 catch-all→k3s 內建 Traefik 這條路對外曝露——操作者這台 VM 的 /etc/hosts 已經由 k3s-form 寫好這三筆，其他用戶端要自己加 hosts 項目才能連到。argo-workflows/ArgoCD 的 SSO 這次之後應該已經打通：兩者共用同一組 Dex client，這支 playbook 已經把 staticClients 這個區塊第一次併進 Dex 的 config.yaml（真正的 callback 網址，不是覆蓋整份檔案）、重啟了 dex.service，不需要操作者再手動編輯（見上面「幫 Dex 的 config.yaml 加上 staticClients 區塊」那幾個 task）——端到端未在真實叢集驗證過。"
+          - "Perses（{{ perses_hostname }}）、argo-workflows 的 Web UI（{{ argo_workflow_hostname }}）、ArgoCD 的 Web UI（{{ argocd_hostname }}）已經各自建好 Ingress，走 caddy-proxy 的 catch-all→k3s 內建 Traefik 這條路對外曝露。argo-workflows 的 Ingress 2026-12-28 起不再直指 argo-workflows-server，改指同 namespace 的 argo-workflow-ui-nginx（從參考專案移植的 dark-mode/SSE 反代——sub_filter 注入 invert 式 dark mode CSS、proxy_buffering off 讓即時 log 的 SSE streaming 不卡緩衝，見該段 task 的說明；要調外觀改 k3s_day1_ui_nginx_conf 的 <style> 區塊重跑即可，checksum annotation 會自動 rollout）——操作者這台 VM 的 /etc/hosts 已經由 k3s-form 寫好這三筆，其他用戶端要自己加 hosts 項目才能連到。argo-workflows/ArgoCD 的 SSO 這次之後應該已經打通：兩者共用同一組 Dex client，這支 playbook 已經把 staticClients 這個區塊第一次併進 Dex 的 config.yaml（真正的 callback 網址，不是覆蓋整份檔案）、重啟了 dex.service，不需要操作者再手動編輯（見上面「幫 Dex 的 config.yaml 加上 staticClients 區塊」那幾個 task）——端到端未在真實叢集驗證過。"
           - "Sensor/WorkflowTemplate（真正的 CI pipeline）、ArgoCD Application CR 不在這支 playbook 的範圍——那些是專案專屬設定，由 /var/projects/lg-laravel 自己的 chart 提供，接上這裡已經建好的 EventBus(default)/EventSource(forgejo-webhook) 固定名稱即可。Forgejo 的 webhook 註冊不在這支 playbook（2026-12-18 搬去 forgejo-install.yml，apply.sh 鏈裡就做完了——instance-wide：POST /admin/hooks 建一個系統層級的 webhook，整台 Forgejo 上任何 repo 的 push 都會打進同一個 EventSource，不用每個 repo 各自註冊；只訂 push，跟參考專案既有行為一致，不含 pull_request），不是過渡期逃生口。EventSource 同一天也從 generic webhook 型別改成 github 型別、補上 HMAC 簽章驗證（organizations 欄位填的是不影響篩選的佔位字串，不是真的限制範圍，見該 task 自己的說明）。"
           - "Webhook 的投遞路徑 2026-12-17 修正（原本註冊的是叢集內部 DNS 名稱，叢集外的 Forgejo 根本解析/路由不到，投遞注定失敗）：現在是 Forgejo 容器 → {{ k3s_argo_webhook_hostname }}:{{ k3s_traefik_web_node_port }}（compose 的 extra_hosts 指到這台 VM 的 wg 位址）→ k3s 內建 Traefik 既有的 NodePort → 這支 playbook 建的 forgejo-webhook Ingress → forgejo-webhook-eventsource-svc:12000。沒有開任何新埠、沒有新 NodePort、沒有多一層 caddy 反代。端到端未驗證——特別是 rootless 容器打這台 VM 自己的 wg 位址會以什麼來源抵達、會不會被 ufw 的 default deny 擋（30080 刻意沒有放行規則），見 var/global/k3s-ingress.yaml 的說明。"
           - "agent 的 OpenBao 身份已經打通（2026-12-17，同日從單一共用 SA 的設計改成 per-agent SA）：OpenBao 啟用了 kubernetes auth method（這個專案第一個啟用的 auth method），role {{ k3s_day1_agent_auth_role }} 開放 default namespace 的任何 SA 登入、掛 {{ k3s_day1_agent_policy }} policy——路徑是身份模板，**每個 agent 只寫得進 secret/<自己的 SA 名稱>/*、只給 create+update、沒有任何 read**（讀統一走 ESO 的 ExternalSecret，刻意只留一條讀取管道）。TokenReview 的審核身份是 kube-system 的 openbao-token-reviewer（system:auth-delegator，碰不到任何 secret）。沒有任何長效憑證躺在 Secret 裡。端到端完全未驗證——最可能卡住的地方是 OpenBao 容器經 pasta -T 到 127.0.0.1:6443 的 TokenReview 呼叫（見 openbao-install.yml 的 Network= 那段），以及 token_policies/token_ttl 這組欄位名稱、身份模板語法在這個版本 OpenBao 上的接受度。"

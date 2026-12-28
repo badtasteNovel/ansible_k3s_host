@@ -134,15 +134,18 @@
 # Bundle 就會把 caddy-local-ca-bundle 這份 Secret 投射進去，不需要這裡
 # 再另外處理 CA 的分發。
 #
-# Harbor 的位置寫死 harbor.svc.internal:8443（var/global/
+# Harbor 的位置寫死 harbor.svc.internal（var/global/
 # service-aliases.yaml 的固定別名，不是操作者填的 harbor_hostname）——
 # 跟下面 argo-workflows 的 Dex issuer/ci-daemon endpoint 同一個理由：
 # 不能假設操作者沒把表單填的 hostname 改成預設值以外的東西，固定別名
 # 對每台 VM 永遠一樣，caddy-proxy 的 catch-all 本來就同時監聽這個別名。
-# 8443 是 caddy-proxy 的 TLS 埠本身，不是 443（client 端實際連的埠，
-# PREROUTING REDIRECT 443→8443 那條規則只認 wg-cluster 介面/LAN 來源，
-# 不認 pod CIDR，跟 day0/install.yml 已經踩過的「pod 連 host 自己位址被
-# ufw 默默 DROP」同一類問題），直接打 8443 可以完全迴避這條 NAT 規則
+# 2026-12-28 起不帶 :8443、走裸 443——原本直連 8443 是為了迴避
+# 「443→8443 的 PREROUTING REDIRECT 只認 wg-cluster 介面/LAN 來源、
+# 不認 pod CIDR」的問題，但 2026-12-23 firewall-day1.sh.j2 已經補上
+# pod CIDR → 443/80 的 DNAT（dex 的 issuer 同一天就是靠它改回裸 443
+# 的），迴避的理由不存在了；跟 dex 一致全部走裸 443，埠號不再散落在
+# k3s 側的設定裡。prefix 同時是 image 名稱的開頭，這個值一改，CI push
+# 出去的 image ref 也跟著變（見 day1.yml 的 harborRegistry 參數）。
 # 要不要認 pod 封包這個問題；真正讓 pod 連得到 8443/8444 的 ufw 規則，
 # 放在 day1.yml 自己身上（跟 day0/install.yml 的
 # apiserver:6443 那條規則同一個放置理由，見該檔案開頭的說明）。
@@ -833,8 +836,8 @@ releases:
         config:
           registries:
             - name: harbor
-              api_url: https://harbor.svc.internal:8443
-              prefix: harbor.svc.internal:8443
+              api_url: https://harbor.svc.internal
+              prefix: harbor.svc.internal
               credentials: pullsecret:argocd/local-registry-auth
         extraEnv:
           - name: SSL_CERT_FILE
@@ -878,9 +881,11 @@ releases:
 #   - argo-cd 9.7.1 / argocd-image-updater 1.4.0 這兩個版本號是照抄
 #     /var/projects/lg-laravel 的 deploy/dependencies/Chart.yaml 當下
 #     釕住的版本，沒有在這個全新叢集上實際裝過一次。
-#   - pod 直連 harbor.svc.internal:8443（繞過 443→8443 的 NAT 轉址）
-#     這條路徑，跟它需要的 ufw 規則（見 day1.yml），都沒有
-#     真機測過。
+#   - pod 打裸 443 的 harbor.svc.internal（經 firewall-day1.sh.j2 的
+#     pod CIDR → 443 DNAT 轉到 8443，2026-12-28 從直連 8443 改過來）
+#     這條路徑，跟它需要的 ufw 規則（見 day1.yml），對 Harbor 這個
+#     目的地都沒有真機測過（dex 的裸 443 同一條機制 2026-12-23 真機
+#     驗證過，風險主要剩 image-updater 自己的行為）。
 #   - trust-manager 的 Bundle（2026-12-17 起取代 kyverno generate
 #     policy，見 day0/1.yml 自己的任務）真的把 caddy-local-ca-bundle
 #     投射進 argocd namespace 的時機，有沒有搶在 image-updater pod 嘗試掛載

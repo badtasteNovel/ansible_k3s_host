@@ -326,14 +326,14 @@
         group: "{{ ci_daemon_user }}"
         mode: "0750"
 
-    - name: '寫 buildkitd.toml——明確指定 harbor.svc.internal:8443 這個 registry 要信任哪張 CA（見上面的完整說明；host:port 照實際 push 時 buildkit 自己連的位址，不是表單值，寫死沒問題）'
+    - name: '寫 buildkitd.toml——明確指定 harbor.svc.internal 這個 registry 要信任哪張 CA（見上面的完整說明；key 照實際 push 時 image ref 裡的 registry host 寫，2026-12-28 起不帶 :8443、走裸 443——跟 day1.yml 的 harborRegistry 參數同一批改的，兩邊必須一致：buildkit 的 registry 設定以 image ref 的 host[:port] 為 key，ref 不帶埠這裡就不能帶）'
       ansible.builtin.copy:
         dest: "/home/{{ ci_daemon_user }}/.config/buildkit/buildkitd.toml"
         owner: "{{ ci_daemon_user }}"
         group: "{{ ci_daemon_user }}"
         mode: "0644"
         content: |
-          [registry."harbor.svc.internal:8443"]
+          [registry."harbor.svc.internal"]
             ca = ["/etc/ssl/certs/ca-certificates.crt"]
 
     - name: '裝 Quadlet .container 檔案（~ci-daemon/.config/containers/systemd/ci-daemon.container）——改用 Quadlet 而不是手寫 systemd unit + podman run，理由跟具體對照見 openbao-install.yml 開頭的完整說明，這裡只記跟其他三個不一樣的地方：Network=pasta:-T,3128（2026-12-24，給 build steps 出網走 squid 用；第一版錯接 rootful 的 ansible-builder-network 導致服務起不來，完整經過見上面的說明）；Exec= 的 --config 是 2026-12-28 加的，見上面 buildkitd.toml 那段的完整說明'

@@ -806,6 +806,23 @@
     # 的 caddy-local-ca-bundle Secret（跟 Harbor 同一張本地 CA，見下面
     # volumeMounts 的說明）。
     #
+    # --registry-auth-tlscontext（2026-12-28 真機撞到才補）：push 時
+    # registry 回 401 + WWW-Authenticate 指向 token realm
+    # （https://harbor.svc.internal:8443/service/token），而 BuildKit 的
+    # 架構裡**這個 OAuth token 的抓取是經 session 委回給 client 端
+    # （buildctl，就是這個 pod）自己做 HTTP 請求的，不是 buildkitd 做的**
+    # ——所以 daemon 側的 CA 信任（ci-daemon-install.yml 的
+    # buildkitd.toml + 掛載的系統 bundle，管的是拿到 token 之後 daemon
+    # 自己發的 blob/manifest push 請求，那半仍然需要、沒有白做）跟
+    # --tlscacert（只管 buildctl↔buildkitd 的 gRPC 那條 8444 連線）都
+    # 碰不到這個請求，錯誤「x509: certificate signed by unknown
+    # authority」正是 pod 裡 authprovider 的 HTTP client 不信任 caddy
+    # 本地 CA。真機症狀對齊：ci-daemon 容器裡 openssl 對同一個位址驗證
+    # Verify return code: 0 ok、buildkitd.toml 確認載入（podman inspect
+    # 看得到 --config），錯誤卻一字不變——因為失敗的請求根本不在那邊發生。
+    # 這支 global flag 是 buildkit 專門為這件事加的（v0.12 起，釘的
+    # v0.32.2 有），CA 直接用下面 volumeMounts 本來就掛好的同一份。
+    #
     # --opt build-arg:http_proxy/https_proxy 指向 127.0.0.1:3128
     # ——2026-12-24 補，讓 RUN 步驟（go mod download 之類）的出網經過
     # squid 的白名單稽核，不是直接連公網。這兩個是 buildkit dockerfile
@@ -897,6 +914,7 @@
                       done
                       buildctl --addr "${BUILDKIT_HOST}" \
                         --tlscacert /etc/ssl/certs/caddy-local-ca/ca.crt \
+                        --registry-auth-tlscontext "host=https://${HARBOR_REGISTRY},ca=/etc/ssl/certs/caddy-local-ca/ca.crt" \
                         build \
                         --frontend dockerfile.v0 \
                         --opt filename="${DOCKERFILE_PATH}" \

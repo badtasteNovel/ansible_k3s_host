@@ -96,14 +96,23 @@ DEX_HOSTNAME=$(jq -r '.dex_hostname' <<<"$answers")
 # forgejo_hostname 補 dns-apply.sh 是同一類問題，只是這次是固定別名而
 # 不是表單值）。值直接從 YAML 動態列出來，不在這裡重抄一份清單——以後
 # 檔案裡新增別名，這裡自動跟上。不傳 prefer-basic：這組別名指的都是這個
-# cluster 自己的 caddy-proxy，一律 wg-cluster 的 .1。兩個例外：
-# ca_download_service_alias 排除——它的消費者是操作者自己的機器（連
-# 「別台 VM」用它時也是 --resolve 帶裸 IP，見下面外部 Harbor 區塊），
-# 這台 VM 本機沒有任何東西要解析它；harbor_service_alias 在接外部既有
-# Harbor 的情境要指到 wg-basic 的 .1 而不是這裡寫的值——下面外部 Harbor
-# 區塊的 prefer-basic 呼叫排在這個迴圈之後，dns-apply.sh 自己會把這裡
-# 寫的那筆換掉（它寫之前先 sed 掉同名舊紀錄），順序對了就不衝突。
-yq 'to_entries[] | select(.key != "ca_download_service_alias") | .value' \
+# cluster 自己的 caddy-proxy，一律 wg-cluster 的 .1。只剩一個例外：
+# harbor_service_alias 在接外部既有 Harbor 的情境要指到 wg-basic 的 .1
+# 而不是這裡寫的值——下面外部 Harbor 區塊的 prefer-basic 呼叫排在這個
+# 迴圈之後，dns-apply.sh 自己會把這裡寫的那筆換掉（它寫之前先 sed 掉
+# 同名舊紀錄），順序對了就不衝突。
+#
+# ca_download_service_alias 2026-12-28 起不再排除——原本排除的理由是
+# 「消費者只有操作者自己的機器」，這個前提已經不成立：ci-daemon 的
+# buildkitd（CI build 的 RUN 步驟要用 squid 的 CA，見
+# caddy-proxy-install.yml 新加的那份 squidCA.crt 複製 task）現在也要
+# 連這個別名拿憑證，而它是這台 VM 本機自己的 rootless podman 容器，不
+# 是操作者的個人電腦也不是別台 VM——跟 harbor_service_alias 那個真正的
+# 例外（目標根本是別台機器）性質不同，沒有理由繼續排除。真機驗證過：
+# 排除時 ci-daemon 容器裡 wget https://ca-download.svc.internal 直接
+# bad address；harbor/forgejo 等其他別名因為本來就在這個清單裡，容器
+# 解析得開。
+yq 'to_entries[] | .value' \
   /srv/ansible/var/global/service-aliases.yaml |
   while read -r service_alias; do
     "$SCRIPT_DIR/../dns-apply.sh" "$service_alias"

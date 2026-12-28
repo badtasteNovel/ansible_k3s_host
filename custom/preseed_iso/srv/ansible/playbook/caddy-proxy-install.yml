@@ -449,6 +449,32 @@
         group: "{{ caddy_proxy_user }}"
         mode: "0644"
 
+    # 2026-12-28 加的第二份靜態檔案，squidCA.crt（squid 的 TLS-bump CA，
+    # 跟上面 ca.crt 是完全不同的信任域、不同用途，只是剛好借用同一個
+    # static 目錄+同一個下載頁）——消費者是 ci-daemon 的 buildkitd：
+    # Dockerfile 的 RUN 步驟是從 base image 另起的全新容器，繼承不到
+    # buildkitd 自己（經 ci-daemon-install.yml 掛載的系統 CA bundle）的
+    # 信任，RUN 步驟裡的 curl/composer/npm 等工具連外網時，經過 squid
+    # full ssl-bump 重簽過的憑證一樣會被拒絕。讓 Dockerfile 自己
+    # `ADD https://ca-download.svc.internal/squidCA.crt` 抓下來、
+    # `update-ca-certificates` 裝進那個 RUN 容器自己的信任庫解決。源頭是
+    # squid.sh 自己產生、刻意維持世界可讀（644）的那份，不含私鑰，複製
+    # 到這裡沒有額外的權限疑慮。走這個既有頁面而不是另開一個新站台/新
+    # 埠：已經實測驗證過 buildkitd 的 ADD 這個抓取動作是它自己的行程直接
+    # pasta 連出去，不經過 squid、也不受 squid 白名單限制；TLS 信任鏈走
+    # ci-daemon-install.yml 那份合併過系統信任庫的 bundle（裡面本來就同
+    # 時含 squid CA 跟這張 Caddy 本地 CA），一樣沒問題；唯一真正卡住的是
+    # DNS——ca_download_service_alias 以前沒寫進這台 VM 自己的
+    # /etc/hosts（見 apply.sh 那段迴圈的說明），已經一併修掉。
+    - name: '把 squid 的 TLS-bump CA 也複製一份到 CA 下載頁的靜態目錄（給 ci-daemon 的 buildkitd 的 RUN 步驟用，見上面完整說明）'
+      ansible.builtin.copy:
+        src: /etc/squid/ssl_cert/squidCA.crt
+        dest: "{{ caddy_proxy_static_dir }}/squidCA.crt"
+        remote_src: true
+        owner: "{{ caddy_proxy_user }}"
+        group: "{{ caddy_proxy_user }}"
+        mode: "0644"
+
     # ────────────────────────── 收尾 ──────────────────────────
 
     - name: '數一下目前有幾個 site 設定（純粹給下面印結果用）'

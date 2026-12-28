@@ -833,6 +833,18 @@
             namespace: argo-workflow
           spec:
             entrypoint: build-push
+            # 2026-12-28 真機撞到的 RBAC bug：原本沒寫這個欄位，pod 落在
+            # argo-workflow namespace 的 default SA 上，Argo 的 executor
+            # （wait container）收尾時要回寫 workflowtaskresults 這個 CR，
+            # 直接被拒：User "system:serviceaccount:argo-workflow:default"
+            # cannot create resource "workflowtaskresults"——這個錯單獨就
+            # 足以把節點判成 Failed，就算 build 本身成功也一樣。
+            # argo-workflow 這個 SA 跟它綁的 Role（workflowtaskresults
+            # create/patch）都由 argo-workflows chart 建——但 SA 要
+            # day1.yaml.gotmpl 的 workflow.serviceAccount.create: true
+            # 才會生出來（同一天補的另一半，見該檔案的說明），Role/
+            # RoleBinding 則是 chart 預設就有。
+            serviceAccountName: argo-workflow
             arguments:
               parameters:
                 - name: harborRegistry

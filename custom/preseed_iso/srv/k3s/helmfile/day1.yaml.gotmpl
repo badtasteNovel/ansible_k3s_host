@@ -227,6 +227,30 @@ releases:
       # 成這一個 namespace,跟 RoleBinding 的範圍對齊。原封不動抄 lg-laravel
       # 的做法與註解理由,不是這個專案自己推敲出來的。
       - singleNamespace: true
+      # 2026-12-28 真機撞到的 RBAC bug 的其中一半（另一半在 day1.yml 的
+      # ci-build-push WorkflowTemplate，見該 task 的說明）：chart 預設
+      # workflow.serviceAccount.create 是 false——workflow.rbac.create
+      # 預設 true，所以 argo-workflows-workflow 這組 Role/RoleBinding
+      # （帶 executor 收尾回寫 workflowtaskresults CR 需要的
+      # create/patch 權限）一直都有建、也一直綁給名叫 argo-workflow 的
+      # SA，但那個 SA 本身從來不存在。後果：WorkflowTemplate 不寫
+      # serviceAccountName 時 pod 落在 default SA 上，executor 被
+      # 「cannot create workflowtaskresults」拒掉，build 成功節點也判
+      # Failed；補了 serviceAccountName 但不開這裡的 create，則換成
+      # pod 直接起不來（serviceaccount not found）。兩半都要。
+      # 用 `helm template`（本 chart 版本 2.0.1 + singleNamespace）驗證
+      # 過：開了之後 SA 會建在 release namespace、RoleBinding 的
+      # subject 正確指到它。
+      # 故意不抄 lg-laravel 同一個區塊的 pullSecrets——它需要是因為
+      # workflow pod 跑的是 Harbor local project 裡自己 build 的
+      # my-ci-runner image；這裡 workflow pod 的 image 是
+      # var/images.yaml 的 ci_daemon_image（docker.io/moby/buildkit），
+      # 由 host containerd 經 registries.yaml 的 Harbor mirror +
+      # host-level 的 mirror-puller 認證拉，pod 層不需要憑證。
+      - workflow:
+          serviceAccount:
+            create: true
+            name: "argo-workflow"
       - server:
           # authModes 要明寫包含 sso——2026-12-23 真機撞到的 real bug：
           # server.sso.* 這整個區塊只是「SSO 有啟用的話，它的設定值」,

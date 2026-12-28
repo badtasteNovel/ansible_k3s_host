@@ -252,6 +252,11 @@ pecl.php.net
 # 實機跑過驗證**，跟上面 .packagist.org 那條有真的 access.log 證據不一樣。
 dl.k8s.io
 cdn.dl.k8s.io
+# Alpine 的官方套件庫 CDN——alpine base image 的 build（apk add）要用，
+# 2026-12-28 跟上面兩條 k8s 的同一批補進來。apk 的預設 repositories 就
+# 指向這個單一主機名（不像 debian 有一堆區域鏡像站輪替），只開這一個
+# 精確主機名就夠，不用開整個 .alpinelinux.org。
+dl-cdn.alpinelinux.org
 # 本機 Harbor 的固定別名（var/global/service-aliases.yaml，apply.sh 開頭
 # 已寫進 host 的 /etc/hosts）——EE/image build 容器的出網只有 squid 這條
 # 路（ee-build-network 刻意不通 WireGuard），build 的 RUN 步驟要拉本機

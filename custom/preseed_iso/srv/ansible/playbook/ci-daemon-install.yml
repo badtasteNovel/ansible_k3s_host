@@ -125,10 +125,29 @@
 # 步驟是任意程式碼，沒有上限的話失控編譯/fork bomb 能吃光整台 VM 的
 # 記憶體或 PID，拖垮同主機的其他服務。值和完整理由（為什麼掛 systemd
 # 層不掛 podman 層、為什麼用百分比、為什麼不限 CPU）見
-# var/ci-daemon.yaml。Unverified：rootless + cgroupfs manager 下容器
-# process 是否真的落在這個 user unit 的 cgroup 子樹內（落在外面的話
-# 上限罩不到 build 本體，只罩得到 conmon/pasta）——下次真機 build 進行
-# 中用 systemd-cgls 看 ci-daemon.service 的子樹有沒有列出編譯 process。
+# var/ci-daemon.yaml。Unverified 兩項，都要真機驗，缺一不可：
+# (1) **cgroup controller 委派**——rootless 服務跑在 systemd --user 下，
+#     宿主的 user@.service 若沒被委派 memory/pids controller，systemd
+#     對設不下去的限制是**默默忽略**（服務照常啟動、show 還看得到值，
+#     實際完全沒生效）。驗法不能只看 systemctl show，要看 cgroup 檔案
+#     本身：cat /sys/fs/cgroup/user.slice/user-<uid>.slice/
+#     user@<uid>.service/cgroup.controllers 要列出 memory pids，且
+#     .../app.slice/ci-daemon.service/ 下的 memory.max / pids.max 要是
+#     真實數值不是 max。
+# (2) **容器 process 的歸屬**——rootless + cgroupfs manager 下容器
+#     process 是否真的落在這個 user unit 的 cgroup 子樹內（落在外面的
+#     話上限罩不到 build 本體，只罩得到 conmon/pasta）——build 進行中
+#     用 systemd-cgls 看 ci-daemon.service 子樹有沒有列出編譯 process。
+#
+# **0-day 風險的正確歸因（2026-12-24 安全審視的補充，記下以免誤導未來
+# 的判斷）**：「入口鎖 wg-cluster」防的是未授權的人來觸發建置；但 CI
+# 的 kernel 0-day 風險更常見的來源是**合法建置流程裡的供應鏈**——第三方
+# 相依套件的安裝腳本（npm/composer/pip postinstall）或外部 base image
+# 夾帶的惡意程式，是以完全合法的身份進來跑的，入口鎖對它無效。這層
+# 風險真正的承擔方式是：只建置內部可控的專案 + kernel 跟著 Debian 安全
+# 更新走；squid 白名單是部分緩解（惡意腳本的 C2 回連/外傳到非白名單
+# 域名會被擋、留下 TCP_DENIED 稽核痕跡），但擋不住不需要網路的 kernel
+# 提權嘗試本身。
 #
 # **改用 Quadlet（.container 檔案），不再手寫 systemd unit + podman run**
 # ——完整理由、跟手寫寫法的對照、還沒確認的細節都寫在 openbao-install.yml

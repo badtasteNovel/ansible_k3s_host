@@ -5,7 +5,7 @@ set -euo pipefail
 # 理由：問表單（互動輸入）跟真正做事（跑 playbook）是兩個職責，入口只
 # 負責前者。新 dev/新 project 加入叢集時操作者跑這支；表單問兩個值
 # （project-name、dev-name，三段式 namespace {dev}-{project}-web/
-# -service/-pulse 的兩個成分），問完由 sa-form 自己把答案 JSON 餵進
+# -service/-pulse/-ci/-cd 的兩個成分），問完由 sa-form 自己把答案 JSON 餵進
 # 隔壁 create-sa.sh 的 stdin 並 exec 過去（為什麼不是 command
 # substitution 接 stdout，見 sa-form 自己開頭的說明——跟 k3s-form
 # 同一個 huh TUI 與 JSON 搶 stdout 的問題）。

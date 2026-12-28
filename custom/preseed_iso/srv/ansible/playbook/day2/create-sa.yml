@@ -45,6 +45,35 @@
 #         submit 成功但立刻死在 "cannot watch resource pods"）。
 #         已知限制見該 ClusterRole 自己的說明（RBAC 的 CREATE 擋不住
 #         「送任意 workflow 定義」，不是只能用 workflowTemplateRef）。
+#   2026-12-28 補（lg-laravel 側用 agent 身份跑 sudo ./deploy.sh 的
+#         helmfile 撞出來的一輪，雙方定案；參考專案沒有）：
+#         ① namespace 公式多了 -ci/-cd 兩層（見「命名公式」段）——裝
+#         agent 的 ci-pipeline / argocd-apps 兩個 helm release 的
+#         release record（sh.helm.release.v1.* Secret）。helm 的
+#         list/diff 要讀 release namespace 的 secrets，而第一版提案
+#         （在共用的 argo-workflow 開 secrets CRUD）被打回：那個
+#         namespace 躺著 dex-argo-workflow-client / harbor robot /
+#         argo-ci-secret 這批共用機密，secrets 的 list 不吃
+#         resourceNames，一開就是全部讀走＋能刪 base 自己的 release
+#         記錄。改成 release record 存 agent 自己的 namespace 之後，
+#         server-agent-deploy 既有的 secrets CRUD 就夠，共用 namespace
+#         一條 secrets 都不用開。
+#         ② ci-workflowtemplate-deployer / ci-sensor-deployer（共用
+#         ClusterRole + per-SA RoleBinding，各鎖 argo-workflow /
+#         argo-events 一個 namespace）——agent 的 ci-pipeline chart 要
+#         部署的兩個 CR 落點是物理約束搬不走（WorkflowTemplate 必須跟
+#         跑 Workflow 的 argo-workflow 同 namespace、Sensor 必須跟
+#         EventBus 同住 argo-events）。所有權隔離（只能動自己
+#         dev-name label 的、禁碰共用的 ci-build-push）RBAC 做不到，
+#         由 day0/1.yml 的 enforce-agent-ci-cr-ownership
+#         ValidatingPolicy 在 admission 層擋。
+#         ③ ci-crd-probe（共用 ClusterRole + per-SA ClusterRoleBinding）
+#         ——deploy.sh 冷啟動時 get 三個具名 CRD 判斷
+#         ciPipelineInstalled/argocdAppsInstalled 該不該是 true。
+#         尚欠（lg-laravel 清單第 4 點，他們自己說晚點）：argocd-apps
+#         真的要裝的那天，agent 還需要 argocd namespace 的
+#         applications（＋imageupdaters）CRUD——注意**不含 secrets**，
+#         release record 已經住 -cd namespace 了。
 #   沒搬：gateway namespace 的 agent-domain-ca Role（這裡沒有 gateway
 #         ——CA 是 trust-manager Bundle 投射到每個 namespace 的
 #         caddy-local-ca-bundle Secret，server-agent-deploy 的 secrets
@@ -57,8 +86,10 @@
 #
 # ────────────── namespace 命名公式（2026-12-18 修正為三段式） ──────────────
 #
-# {DEV_NAME}-{PROJECT}-{層}，層 = web/service/pulse，跟參考專案的 stage
-# （多節點 agent）慣例一字不差（例：ryan-sureway-web）。參考專案那邊
+# {DEV_NAME}-{PROJECT}-{層}，層 = web/service/pulse/ci/cd——前三層跟
+# 參考專案的 stage（多節點 agent）慣例一字不差（例：ryan-sureway-web）；
+# ci/cd 是 2026-12-28 本專案自己加的（參考專案沒有，理由見上面
+# 2026-12-28 那條跟 day2_agent_namespaces 那個 task）。參考專案那邊
 # DEV_NAME 來自各開發者自己的 .env.task、PROJECT 來自 meta.json，而且
 # 同一條公式存在三個地方且互相一致（playbook 的計算 task、
 # agent-stage.yaml、eso-agent chart 的 values）——這裡 control-panel 不
@@ -66,7 +97,8 @@
 #
 # 建的東西（dev=ryan、project=sureway 為例）：
 #   - namespace ryan-sureway-web / ryan-sureway-service /
-#     ryan-sureway-pulse（帶 project/dev-name label——
+#     ryan-sureway-pulse / ryan-sureway-ci / ryan-sureway-cd
+#     （帶 project/dev-name label——
 #     deny-agent-external-secrets 的 matchCondition 跟
 #     prevent-namespace-collision 都認 label，不是認名字）
 #   - SA agent-ryan（住 default——SA 的「住所」跟「權限在哪」是兩件事，
@@ -76,7 +108,7 @@
 #     SA 放哪裡不能自己發明）。**SA 名稱只含 dev、不含 project**——跟
 #     參考專案一致，一個 dev 跨幾個 project 都是同一個身份、同一把
 #     token、同一棵 OpenBao 可寫子樹（secret/agent-{dev}/*）
-#   - 三個 namespace 各一條 agent-ryan-deploy / agent-ryan-view
+#   - 五個 namespace 各一條 agent-ryan-deploy / agent-ryan-view
 #     RoleBinding（綁共用的 server-agent-deploy / server-agent-view
 #     ClusterRole——ClusterRole 本身也是這支 playbook 無條件維護的，
 #     self-heal，跟 policy 無條件 PUT 同一個理由）
@@ -84,13 +116,13 @@
 #     server-agent-create-namespace）、agent-ryan-node
 #     ClusterRole/ClusterRoleBinding（get/delete 名字叫 ryan 的 node）
 #     ——理由見上面的權限清單對照
-#   - 三個 namespace 各一份 rustfs-secret（ExternalSecret）、
+#   - 每個 namespace 各一份 rustfs-secret（ExternalSecret）、
 #     rustfs-endpoint（ConfigMap）、openbao-endpoint（ConfigMap）——
 #     agent workload 連 RustFS S3 / 登入 OpenBao 要用的配套，原本
 #     （2026-12-17 同日稍早的單一共用 SA 設計）放在單一 namespace，
 #     跟著模型一起改成 per-namespace 各一份（pulse 也拿一份——統一
 #     迴圈不特判；對同一個 dev 這不增加任何新的暴露面，deploy
-#     RoleBinding 本來就給它三個 namespace 的 secrets 讀取）
+#     RoleBinding 本來就給它自己每個 namespace 的 secrets 讀取）
 #
 # **token 直接在這支發、印在最後的輸出裡**（2026-12-18 使用者定案：
 # 操作者自己把它存起來、拿去 agent 側的設定輸入）。形式不是參考專案的
@@ -134,13 +166,27 @@
         fail_msg: 'dev_name/project_name 未定義、格式不合法或合計超長——這支 playbook 要透過 ~/k3s/day2/apply-sa.sh 跑，不要直接呼叫'
 
     # 三段式命名公式的唯一出處——下面所有 per-namespace 的迴圈都吃這個
-    # list，不在六個 task 各自拼一次字面值。
-    - name: '算出這個 (dev, project) 的三個 namespace 名稱'
+    # list，不在各 task 各自拼一次字面值。
+    #
+    # -ci/-cd（2026-12-28，使用者定案，完整脈絡見檔案開頭）：agent 的
+    # ci-pipeline / argocd-apps 兩個 helm release 的 release record 的家
+    # ——跟 app 的三層做組織性區分，同時讓 helm list/diff 需要的 secrets
+    # CRUD 留在 agent 自己的 namespace（server-agent-deploy 的既有權限），
+    # 共用 namespace 一條 secrets 都不開。CR 本體不住這裡：
+    # WorkflowTemplate 在 argo-workflow、Sensor 在 argo-events（落點是
+    # 物理約束，見下面 ci-*-deployer ClusterRole 的說明），ArgoCD
+    # Application 目前仍寫死 argocd namespace。兩層拿到的 deploy/view
+    # RoleBinding／憑證配套跟其他層完全一致——統一迴圈不特判（pulse
+    # 當年同一個理由），對同一個 dev 不增加任何新暴露面。後綴最長的仍是
+    # -service，上面 ≤54 的長度檢查不用動。
+    - name: '算出這個 (dev, project) 的五個 namespace 名稱'
       ansible.builtin.set_fact:
         day2_agent_namespaces:
           - "{{ dev_name }}-{{ project_name }}-web"
           - "{{ dev_name }}-{{ project_name }}-service"
           - "{{ dev_name }}-{{ project_name }}-pulse"
+          - "{{ dev_name }}-{{ project_name }}-ci"
+          - "{{ dev_name }}-{{ project_name }}-cd"
 
     # ────────────────────────── 前提：k3s 已經活著 ──────────────────────────
     - name: '確認 k3s 在運行（跟 day1.yml 同一個 ground truth——直接問 API）'
@@ -281,10 +327,13 @@
     # 只給 workflows 的 create/get/list/watch，不給 update/patch/delete
     # ——送出去就送出去，不讓 agent 自己竄改/刪除正在跑的 workflow（這個
     # 權限原本就只留給 argo-workflow-ui-retry，SSO 登入者用，見 day1.yml）。
-    # workflowtemplates 只給 get/list（唯讀）——agent 建 Workflow 時用
-    # workflowTemplateRef 引用既有樣板，不給它自己 create/update
-    # workflowtemplates，範本本身的內容只由這個 repo（day1.yml 的消費端，
-    # 或未來 lg-laravel 那邊的 app repo）維護。
+    # workflowtemplates 這顆只給 get/list（唯讀）——這顆的設計承諾是
+    # 「只能送 workflow、不能改」，2026-12-28 之後也維持不變。agent 對
+    # workflowtemplates 的寫入能力走獨立的 ci-workflowtemplate-deployer
+    # （見下面），刻意不擴這顆；共用的 ci-build-push 樣板由 day0/1.yml
+    # 的 enforce-agent-ci-cr-ownership ValidatingPolicy 保護（RBAC 的
+    # resourceNames 對 create/list 無效，名字/所有權級的保護只有
+    # admission 層擋得住）。
     #
     # **已知、接受的風險**：k8s RBAC 的 CREATE 動詞沒辦法用 resourceNames
     # 限制範圍（跟上面 namespace CREATE 同一個限制）——所以這個權限的真實
@@ -313,6 +362,88 @@
               verbs: ["get", "list", "watch"]
             - apiGroups: [""]
               resources: ["pods/log"]
+              verbs: ["get"]
+      delegate_to: ansible_runner_host
+      become: true
+
+    # 2026-12-28（lg-laravel 側以 agent 身份跑 helmfile 撞出的需求，雙方
+    # 定案——完整脈絡見檔案開頭 2026-12-28 那條）：agent 自己的
+    # ci-pipeline chart 要部署兩個 CR，落點是物理約束、搬不進 agent 自己
+    # 的 namespace：WorkflowTemplate 必須住 argo-workflow
+    # （workflowTemplateRef 是 namespace-local，Workflow 在哪跑樣板就得
+    # 在哪）、Sensor 必須住 argo-events（Sensor 只接得上自己 namespace
+    # 的 EventBus，EventBus default 在 argo-events）。
+    #
+    # 拆成兩顆、不合併成一顆雙規則的 ClusterRole：合併版綁進
+    # argo-workflow 會連帶給用不到的 sensors CRUD（反之亦然）——跟
+    # server-agent-create-namespace「刻意獨立一顆」同一個「不給多餘
+    # 面積」的理由。也刻意不含 secrets：helm 的 release record 存 agent
+    # 自己的 {dev}-{project}-ci/-cd namespace（helm 記錄跟著 -n 走，CR
+    # 靠 manifest 自己的 metadata.namespace 跨 namespace 落地），
+    # server-agent-deploy 在那裡的 secrets CRUD 本來就夠用。
+    #
+    # **已知、接受的限制（跟 argo-workflow-ci-user 的 workflows CREATE
+    # 同款）**：RBAC 層面這是「能寫 argo-workflow 的任何
+    # workflowtemplate / argo-events 的任何 sensor」——所有權隔離（只能
+    # 動自己 dev-name label 的、禁碰共用的 ci-build-push）由 day0/1.yml
+    # 的 enforce-agent-ci-cr-ownership ValidatingPolicy 在 admission 層
+    # 擋。**跨 repo 契約**：lg-laravel 的 chart 給這兩種 CR 都要帶
+    # dev-name: {devName} label，沒帶會被該 policy 拒絕。
+    - name: '建立/更新 ci-workflowtemplate-deployer ClusterRole（agent 部署自己的 WorkflowTemplate 用——只有 workflowtemplates CRUD，效力由下方 RoleBinding 鎖在 argo-workflow）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: ci-workflowtemplate-deployer
+          rules:
+            - apiGroups: ["argoproj.io"]
+              resources: ["workflowtemplates"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '建立/更新 ci-sensor-deployer ClusterRole（agent 部署自己的 Sensor 用——只有 sensors CRUD，效力由下方 RoleBinding 鎖在 argo-events）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: ci-sensor-deployer
+          rules:
+            - apiGroups: ["argoproj.io"]
+              resources: ["sensors"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+      delegate_to: ansible_runner_host
+      become: true
+
+    # lg-laravel 的 deploy.sh 冷啟動 probe：get 具名 CRD 判斷
+    # ciPipelineInstalled / argocdAppsInstalled 該不該是 true（CRD 不在
+    # 就不選那個 release，免得 helmfile 的 diff 預覽在 CRD 缺席時 render
+    # 期直接炸——跟這個 repo basic 層 wave 拆分對付的是同一類問題）。
+    # CRD 是 cluster-scoped，只能 ClusterRoleBinding；get 對具名物件
+    # resourceNames 有效（跟 agent-{dev}-node 同款），鎖死三個名字、
+    # 不給 list（不讓 agent 枚舉整個叢集裝了什麼）。
+    - name: '建立/更新 ci-crd-probe ClusterRole（agent 的 deploy.sh 冷啟動時 get 三個具名 CRD 判斷要不要裝 ci-pipeline/argocd-apps——resourceNames 鎖死，無 list）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: ci-crd-probe
+          rules:
+            - apiGroups: ["apiextensions.k8s.io"]
+              resources: ["customresourcedefinitions"]
+              resourceNames:
+                - workflowtemplates.argoproj.io
+                - sensors.argoproj.io
+                - applications.argoproj.io
               verbs: ["get"]
       delegate_to: ansible_runner_host
       become: true
@@ -377,7 +508,7 @@
     # alice-service，碰 bob-web 時 apiserver 直接 403。使用者要的兩個隔離
     # 需求（agent 不互相干擾、各自的東西分得清楚）就是這一層原生給的，
     # 不需要任何 admission policy 幫忙。
-    - name: '在三個 namespace 各綁 server-agent-deploy 給 agent-{{ dev_name }}'
+    - name: '在五個 namespace 各綁 server-agent-deploy 給 agent-{{ dev_name }}'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -399,7 +530,7 @@
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '在三個 namespace 各綁 server-agent-view 給 agent-{{ dev_name }}'
+    - name: '在五個 namespace 各綁 server-agent-view 給 agent-{{ dev_name }}'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -424,7 +555,7 @@
     # 這裡是 RoleBinding，不是 ClusterRoleBinding——argo-workflow-ci-user
     # 綁的對象（workflows/workflowtemplates）是 namespace-scoped 資源，
     # 效力鎖在 argo-workflow 這一個 namespace，不會外溢到別人的 namespace
-    # 或別的 dev 的 workflow。跟上面「三個 namespace 各綁」的迴圈分開寫
+    # 或別的 dev 的 workflow。跟上面「五個 namespace 各綁」的迴圈分開寫
     # ——這個只綁 argo-workflow 這一個 namespace，不在 day2_agent_namespaces
     # 的迴圈裡。
     - name: '綁 argo-workflow-ci-user 給 agent-{{ dev_name }}（RoleBinding，只在 argo-workflow namespace 生效）'
@@ -445,6 +576,60 @@
             - kind: ServiceAccount
               name: "agent-{{ dev_name }}"
               namespace: default
+      delegate_to: ansible_runner_host
+      become: true
+
+    # 2026-12-28 的三個新綁定（角色定義跟完整理由見上面三顆 ClusterRole
+    # 的說明）。前兩個是 RoleBinding——效力各鎖死在 argo-workflow /
+    # argo-events 一個 namespace（兩個 namespace 都由 day0/install.yml
+    # 預建，這裡綁的時候保證存在）；CRD probe 是 ClusterRoleBinding
+    # （CRD 是 cluster-scoped），但角色本身只有三個具名 CRD 的 get。
+    - name: '綁 ci-workflowtemplate-deployer / ci-sensor-deployer / ci-crd-probe 給 agent-{{ dev_name }}'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition: "{{ item }}"
+      loop:
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: "agent-{{ dev_name }}-ci-template-deployer"
+            namespace: argo-workflow
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: ci-workflowtemplate-deployer
+          subjects:
+            - kind: ServiceAccount
+              name: "agent-{{ dev_name }}"
+              namespace: default
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: "agent-{{ dev_name }}-ci-sensor-deployer"
+            namespace: argo-events
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: ci-sensor-deployer
+          subjects:
+            - kind: ServiceAccount
+              name: "agent-{{ dev_name }}"
+              namespace: default
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRoleBinding
+          metadata:
+            name: "agent-{{ dev_name }}-crd-probe"
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: ci-crd-probe
+          subjects:
+            - kind: ServiceAccount
+              name: "agent-{{ dev_name }}"
+              namespace: default
+      loop_control:
+        label: "{{ item.kind }}/{{ item.metadata.name }}"
       delegate_to: ansible_runner_host
       become: true
 
@@ -513,7 +698,7 @@
     #
     # 這三份原本（2026-12-17 同日稍早的單一共用 SA 設計）是 day1.yml 在
     # 單一 namespace 建一份，跟著身份模型一起搬過來、改成每個
-    # (dev, project) 的三個 namespace 各一份——agent 的 workload 落在哪個
+    # (dev, project) 的每個 namespace 各一份——agent 的 workload 落在哪個
     # namespace 都湊得齊「envFrom 兩份 + 掛 caddy-local-ca-bundle」這組
     # 連線三要素（pulse 也拿一份：統一迴圈不特判，理由見檔案開頭）。內容的
     # 設計理由不重複寫，見各自原本的出處：
@@ -529,7 +714,7 @@
     # 設計的固定 "app" 不同，現在是 per-dev 的 agent-{devName}。
     # OPENBAO_AUTH_ROLE 的字面值要跟 day1.yml 的 k3s_day1_agent_auth_role
     # 一致（agent-writer）——改那邊要連這裡一起改。
-    - name: '在三個 namespace 各建 rustfs-secret ExternalSecret（RustFS 的 app-user S3 secret_key，從 OpenBao 的 secret/rustfs/app-user 同步）'
+    - name: '在五個 namespace 各建 rustfs-secret ExternalSecret（RustFS 的 app-user S3 secret_key，從 OpenBao 的 secret/rustfs/app-user 同步）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -555,7 +740,7 @@
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '在三個 namespace 各建 rustfs-endpoint ConfigMap（S3 endpoint + access key，都不是機密）'
+    - name: '在五個 namespace 各建 rustfs-endpoint ConfigMap（S3 endpoint + access key，都不是機密）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -572,7 +757,7 @@
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '在三個 namespace 各建 openbao-endpoint ConfigMap（登入位址 + role 名稱 + 這個 dev 自己的可寫路徑前綴，都不是機密）'
+    - name: '在五個 namespace 各建 openbao-endpoint ConfigMap（登入位址 + role 名稱 + 這個 dev 自己的可寫路徑前綴，都不是機密）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -694,11 +879,12 @@
     - name: '印出結果'
       ansible.builtin.debug:
         msg:
-          - "agent-{{ dev_name }} 已就緒（SA 這次{{ '沿用既有的，跳過建立' if day2_agent_sa_check.resources | length > 0 else '新建' }}）：SA（default/agent-{{ dev_name }}）、namespace {{ day2_agent_namespaces | join(' / ') }}（label project={{ project_name }}、dev-name={{ dev_name }}）、各自的 deploy/view RoleBinding、create-namespace ClusterRoleBinding、node get/delete（只能碰名字叫 {{ dev_name }} 的 node——它的 k3s agent node 必須用這個名字加入）、argo-workflow namespace 的 ci-user RoleBinding（workflows 的 create/get/list/watch，workflowtemplates 唯讀）、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套。權限清單跟參考專案 token:create-agent-token 發的一致+ci-user（參考專案沒有，這個專案自己加的，見檔案開頭；唯一沒搬的是 gateway domain-ca）。"
-          - "同一個 dev 之後接新 project：直接再跑一次 apply-sa.sh 填新的 project 名稱——SA/token 沿用、只補建新 project 的三個 namespace 跟它們的 RBAC/憑證配套。"
+          - "agent-{{ dev_name }} 已就緒（SA 這次{{ '沿用既有的，跳過建立' if day2_agent_sa_check.resources | length > 0 else '新建' }}）：SA（default/agent-{{ dev_name }}）、namespace {{ day2_agent_namespaces | join(' / ') }}（label project={{ project_name }}、dev-name={{ dev_name }}）、各自的 deploy/view RoleBinding、create-namespace ClusterRoleBinding、node get/delete（只能碰名字叫 {{ dev_name }} 的 node——它的 k3s agent node 必須用這個名字加入）、argo-workflow namespace 的 ci-user RoleBinding（workflows 的 create/get/list/watch，workflowtemplates 這顆唯讀）、ci-pipeline 部署權（workflowtemplates CRUD 鎖 argo-workflow、sensors CRUD 鎖 argo-events——所有權由 Kyverno 的 enforce-agent-ci-cr-ownership 管：CR 要帶自己的 dev-name label、禁碰 ci-build-push）、三個具名 CRD 的 get（deploy.sh 冷啟動 probe）、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套。權限清單跟參考專案 token:create-agent-token 發的一致+ci-user/ci-*-deployer/ci-crd-probe（參考專案沒有，這個專案自己加的，見檔案開頭；唯一沒搬的是 gateway domain-ca）。"
+          - "-ci/-cd 兩個 namespace 是 agent 的 ci-pipeline / argocd-apps 兩個 helm release record 的家（lg-laravel 側 helmfile 的 release namespace 要指到這裡）——CR 本體仍落 argo-workflow/argo-events/argocd，不住這兩個 namespace。argocd namespace 的 applications 權限還沒發（argocd-apps 真的要裝的那天再補，見檔案開頭 2026-12-28 那條的「尚欠」）。"
+          - "同一個 dev 之後接新 project：直接再跑一次 apply-sa.sh 填新的 project 名稱——SA/token 沿用、只補建新 project 的五個 namespace 跟它們的 RBAC/憑證配套。"
           - "OpenBao 側不用做任何事——day1.yml 建的 agent-writer role 開放 default namespace 的所有 SA 登入，這個 SA 現在就能拿自己的 token 換 OpenBao token、寫 secret/agent-{{ dev_name }}/*（身份模板強制，寫不進別人的）。"
           - "⬇️⬇️ agent 的 kubeconfig（CA/token/apiserver 都已經組好）⬇️⬇️"
           - "{{ day2_agent_kubeconfig }}"
           - "⬆️⬆️ 把上面這一整段存起來，拿到 agent 那台機器，到 agent 專案目錄跑 sudo ./join.sh，整段貼上後按 Ctrl-D——它會存成那台機器自己的 /etc/rancher/k3s/agent-kubeconfig-{{ dev_name }}.yaml，不用自己拆欄位抄、也不用另外找 CA。"
           - "這把 token 不會過期；遺失就重跑這支（會印出**同一把**，kubeconfig 內容也會是同一份，不會生新的）；要撤銷就 kubectl -n default delete secret agent-{{ dev_name }}-token（立刻失效）再重跑發新的。"
-          - "端到端未驗證（跟 day1 層同一個 standing caveat——這份 kubeconfig 還沒真的拿去 kubectl 打過 apiserver 驗證過，跟 agent 側 join.sh 的接收流程也還沒實測對接過）。"
+          - "端到端未驗證（跟 day1 層同一個 standing caveat——這份 kubeconfig 還沒真的拿去 kubectl 打過 apiserver 驗證過，跟 agent 側 join.sh 的接收流程也還沒實測對接過；2026-12-28 的 ci-*-deployer/ci-crd-probe 權限跟 enforce-agent-ci-cr-ownership policy 也還沒被真的 agent-side helmfile 跑過）。"

@@ -589,6 +589,68 @@
       become: true
       tags: [rest]
 
+    # 2026-12-28（第五條，這個專案自己的，參考專案沒有）：agent 拿到了
+    # argo-workflow 的 workflowtemplates CRUD、argo-events 的 sensors
+    # CRUD（day2 create-sa.yml 的 ci-workflowtemplate-deployer /
+    # ci-sensor-deployer，部署自己的 ci-pipeline chart 用——為什麼需要、
+    # 為什麼不開 secrets，見該檔開頭 2026-12-28 那條）。RBAC 給得出
+    # 「能寫這種資源」，給不出「只能寫自己的」（resourceNames 對
+    # create/list 無效，同 restrict-external-secret-source-path 的理由）
+    # ——所有權隔離由這條在 admission 層補：agent 寫入的
+    # WorkflowTemplate/Sensor 必須帶自己的 dev-name label（CREATE 看
+    # object、DELETE 看 oldObject、UPDATE 兩個都看——改走/刪掉別人的、
+    # 或把自己的 label 改成別人的，都擋）。**跨 repo 契約**：lg-laravel
+    # 的 ci-pipeline chart 給這兩種 CR 都要帶 dev-name: {devName} label。
+    #
+    # ci-build-push（day1.yml 建的共用建置模板，沒有 dev-name label）用
+    # 名字再擋一次——label 規則其實已經涵蓋它（沒 label 就動不了），
+    # 名字這條是把設計意圖明確寫下來的保險：就算哪天有人給它貼了某個
+    # dev 的 label，agent 也動不了它。matchConditions 只看
+    # request.userInfo，不碰 namespaceObject——不會踩
+    # restrict-external-secret-source-path 那條註解記的
+    # kyverno/kyverno#19274 地雷。
+    - name: '建立 Kyverno ValidatingPolicy：enforce-agent-ci-cr-ownership（agent 對 WorkflowTemplate/Sensor 的寫入必須帶自己的 dev-name label、禁碰共用的 ci-build-push——跟 create-sa.yml 的 ci-*-deployer ClusterRole 成對，RBAC 擋不住的那一半）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: policies.kyverno.io/v1
+          kind: ValidatingPolicy
+          metadata:
+            name: enforce-agent-ci-cr-ownership
+          spec:
+            validationActions: [Deny]
+            evaluation:
+              background:
+                enabled: false
+            matchConstraints:
+              resourceRules:
+                - apiGroups: ["argoproj.io"]
+                  apiVersions: ["v1alpha1"]
+                  operations: ["CREATE", "UPDATE", "DELETE"]
+                  resources: ["workflowtemplates", "sensors"]
+            matchConditions:
+              - name: is-agent-service-account
+                expression: >-
+                  request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
+            variables:
+              - name: sa
+                expression: parseServiceAccount(request.userInfo.username)
+            validations:
+              # DELETE 時 object 是 null、CREATE 時 oldObject 是 null——
+              # 兩邊各自「存在才檢查」，合起來三種操作都涵蓋。
+              - expression: >-
+                  (object == null || object.metadata.name != 'ci-build-push') &&
+                  (oldObject == null || oldObject.metadata.name != 'ci-build-push')
+                message: "ci-build-push 是共用的建置模板（day1.yml 維護），agent 不能動"
+              - expression: >-
+                  (object == null || 'agent-' + object.metadata.?labels['dev-name'].orValue('') == variables.sa.Name) &&
+                  (oldObject == null || 'agent-' + oldObject.metadata.?labels['dev-name'].orValue('') == variables.sa.Name)
+                message: "agent 寫入的 WorkflowTemplate/Sensor 必須帶自己的 dev-name label——沒帶、或動到別人的，都會被拒"
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
     - name: '建立 ESO 的 ClusterSecretStore（指到 control-panel VM 上既有的 OpenBao——走 caddy-proxy 專用的 8445 port，只收 wg-cluster 子網，見 CLAUDE.md OpenBao 段的「caddy_proxy_openbao_port」說明，不是裝一份新的 OpenBao；server 用 openbao_service_alias 這個固定別名而不是裸 IP，理由見 service-aliases.yaml 開頭的說明：IP literal 依 RFC 6066 不能放進 SNI 欄位。auth 用的 token/caddy-local-ca 這兩個 Secret 已經在上面建好，這個 CR 一 apply 就能直接變成 Ready）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
@@ -628,5 +690,5 @@
         msg:
           - "basic 層已部署完成（kyverno、cnpg、plugin-barman-cloud、cert-manager、trust-manager、reloader、external-secrets）。"
           - "ESO 的 ClusterSecretStore 應該已經是 Ready——openbao-k3s-token/caddy-local-ca 這兩個 Secret 由這支 playbook 自動建立，不需要任何手動步驟。"
-          - "prevent-namespace-collision/enforce-agent-node-pinning/restrict-external-secret-source-path-in-agent-namespace/block-cluster-external-secret-from-agent 這四個 Kyverno ValidatingPolicy 已經建好——照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount）。2026-12-17 起不再是提前備好的 inert 基礎設施：day2 的 create-sa.yml（~/k3s/day2/create-sa.sh）建的 SA/namespace 就是這個形狀，policy 會真的生效。"
+          - "prevent-namespace-collision/enforce-agent-node-pinning/restrict-external-secret-source-path-in-agent-namespace/block-cluster-external-secret-from-agent/enforce-agent-ci-cr-ownership 這五個 Kyverno ValidatingPolicy 已經建好——前四個照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount），第五個是 2026-12-28 本專案自己的（agent 的 ci-pipeline 部署權的所有權隔離，見該 task 說明）。2026-12-17 起不再是提前備好的 inert 基礎設施：day2 的 create-sa.yml（~/k3s/day2/create-sa.sh）建的 SA/namespace 就是這個形狀，policy 會真的生效。"
           - "下一步：day1 層（含 2026-12-16 併入的 monitor：kube-prometheus-stack + perses-operator）用 ~/bootstrap/k3s/day1/apply.sh（root 執行，會先問 Perses/argo-workflows 要用的 hostname，再自己做前提檢查、讀 -e 環境名稱）。"

@@ -58,3 +58,55 @@ tasks:
           echo "$f"
           ssh-keygen -lf "$f"
         done
+
+  # 2026-12-28：對本機 Forgejo（https）做 clone/push 每次都要手打帳密——
+  # 跑一次這個 task 之後，這台 VM 上 charlie 的**所有** git 進程（不限這個
+  # shell）在快取效期內都不用再輸入帳密。機制是 git 內建的 credential-cache
+  # daemon：帳密只存在 daemon 的記憶體裡，透過 ~/.cache/git/credential/
+  # socket（0700，僅本使用者）存取，效期到自動消失——不落地任何檔案
+  # （~/.gitconfig 只會多一行 helper 名稱，沒有秘密）、不經過環境變數
+  # （openbao-cli.sh 的輸出從頭到尾只在 pipe 裡流動，連 shell 變數都不碰）、
+  # 不進 argv，跟全專案「秘密不落地」的慣例一致。
+  #
+  # 帳密來源：sudo -u openbao 跑 /srv/scripts/openbao/decode/openbao-cli.sh
+  # （純讀取語意，見該檔開頭說明）讀 secret/forgejo/admin——
+  # forgejo-install.yml 建 administrator 帳號時 encode 進去的那份，欄位
+  # username/password。
+  #
+  # Forgejo 的 hostname 是 bootstrap-services 表單答案，每台 VM 不同、
+  # 這裡不能寫死——從 rendered 的 /srv/caddy/sites.d/*.caddy 撈：Forgejo 的
+  # site address 行同時掛著表單 hostname 跟固定別名 forgejo.svc.internal
+  # （見 hostname-routed.caddy.j2 / var/global/service-aliases.yaml），用
+  # 後者這個不變的常數當錨點，把同一行上的所有 host 都抓出來。每個 host
+  # 同時餵「不帶 port」（瀏覽器式 https://host，443 經 NAT 轉 8443）跟
+  # 「帶原 port」（有人 clone 時明寫 :8443）兩種形式——git 快取是按
+  # protocol+host(+port) 精確比對的，兩種都先放進去才不會漏接。
+  #
+  # 快取效期 8 小時（28800 秒，一個工作天）；到期之後重跑一次這個 task
+  # 即可。要立刻清掉：git credential-cache exit。
+  git:
+    desc: "🔐 把 OpenBao 裡的 Forgejo admin 帳密放進 git 的記憶體快取（8 小時內 git clone/push 不用再打帳密）"
+    silent: true
+    interactive: true
+    deps: [require-sudo]
+    vars:
+      CACHE_TIMEOUT: 28800
+    cmds:
+      - |
+        set -euo pipefail
+        git config --global credential.helper 'cache --timeout={{.CACHE_TIMEOUT}}'
+        # glob 一定要在 root 的 shell 裡展開：/srv/caddy/sites.d/ 是
+        # caddy-proxy 的 0700 目錄，charlie 自己的 shell 讀不到目錄、
+        # *.caddy 展不開，會把字面字串傳給 grep（真機踩過：No such file
+        # or directory）——所以包一層 sudo sh -c，不能直接 sudo grep。
+        site_line=$(sudo sh -c 'grep -h "^[^#]*forgejo\.svc\.internal:" /srv/caddy/sites.d/*.caddy')
+        tokens=$(tr ', {' '\n' <<<"$site_line" | grep -E '^[^:]+:[0-9]+$' | sort -u)
+        for token in $tokens; do
+          for host in "${token%:*}" "$token"; do
+            sudo -u openbao /srv/scripts/openbao/decode/openbao-cli.sh forgejo/admin \
+              | jq -r --arg host "$host" \
+                  '"protocol=https","host=\($host)","username=\(.username)","password=\(.password)",""' \
+              | git credential approve
+          done
+        done
+        echo "✅ 已快取 Forgejo 帳密 {{.CACHE_TIMEOUT}} 秒，涵蓋：$(tr '\n' ' ' <<<"$tokens")（各含帶/不帶 port 兩種形式）"

@@ -10,7 +10,8 @@ set -euo pipefail
 #
 # 2026-12-18 從「自己用 read 問一個 dev_name」改成現在這樣：三段式
 # namespace 命名（{dev}-{project}-web/-service/-pulse，跟參考專案的
-# stage 慣例一致）需要兩個輸入，而且 pulse 這層也要建——單一 read 的
+# stage 慣例一致；2026-12-28 再加 -ci/-cd 兩層，見 create-sa.yml 開頭）
+# 需要兩個輸入，而且 pulse 這層也要建——單一 read 的
 # 版本是命名公式還只有 {dev}-web/-service 兩段式時的產物。
 
 # shellcheck source=/srv/ansible/config.sh
@@ -54,7 +55,7 @@ if [ ! -f "$K3S_DAY2_CREATE_SA_PLAYBOOK" ]; then
   exit 1
 fi
 
-echo "==> 建立/補齊 agent-${DEV_NAME} 的 SA/namespace（${DEV_NAME}-${PROJECT_NAME}-web/-service/-pulse）/RBAC/憑證配套（ansible-navigator run create-sa.yml）..." >&2
+echo "==> 建立/補齊 agent-${DEV_NAME} 的 SA/namespace（${DEV_NAME}-${PROJECT_NAME}-web/-service/-pulse/-ci/-cd）/RBAC/憑證配套（ansible-navigator run create-sa.yml）..." >&2
 # --senv ANSIBLE_CALLBACK_RESULT_FORMAT=yaml：create-sa.yml 最後用 debug
 # 印整份多行 kubeconfig 給操作者抄走，而 ansible-core 內建的 default
 # stdout callback 預設把多行字串當 JSON dump、換行印成字面上的 "\n"——

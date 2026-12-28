@@ -21,7 +21,7 @@ import (
 // 服務名稱塞給它，只會讓兩支的語意都變髒。
 //
 // 這兩個值的用途（語意在 create-sa.yml，這支只負責問）：三段式
-// namespace 命名 {dev}-{project}-web/-service/-pulse——跟
+// namespace 命名 {dev}-{project}-web/-service/-pulse/-ci/-cd——前三層跟
 // /var/projects/lg-laravel 的 stage 慣例一字不差（它的 DEV_NAME 來自
 // 各開發者自己的 .env.task、project 來自 meta.json 的 "project" 欄位；
 // 這裡兩個都是操作者現場輸入，因為 control-panel 不持有任何 agent 專案

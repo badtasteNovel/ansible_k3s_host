@@ -239,6 +239,19 @@ sum.golang.org
 .googlesource.com
 pear.php.net
 pecl.php.net
+# 2026-12-28 實機驗證補上——ci-build-push 的 CI build（install-php-extensions
+# 查版本、抓原始碼）真的撞到 TCP_DENIED：access.log 裡 repo.packagist.org:443
+# 被擋，.github.com/.githubusercontent.com 這兩個當時就已經在清單裡，
+# 唯獨漏了 packagist 本身。開整個 .packagist.org（含子網域），不是只開
+# repo. 這一個主機名——packagist 的套件/校驗和檔案也可能從別的子網域送，
+# 跟 docker.io/docker.com 那組一樣的「廠商底下子網域不只一個」考量。
+.packagist.org
+# 同一天順便補上——下一個 build（my-ci-runner）可預期會用到 k8s 版本/
+# 安裝腳本（dl.k8s.io 是官方發布站，cdn.dl.k8s.io 是它的 CDN 鏡像）這兩個
+# 網域，先補進去避免又撞一次 TCP_DENIED 才發現；**這兩個是預判，還沒有
+# 實機跑過驗證**，跟上面 .packagist.org 那條有真的 access.log 證據不一樣。
+dl.k8s.io
+cdn.dl.k8s.io
 # 本機 Harbor 的固定別名（var/global/service-aliases.yaml，apply.sh 開頭
 # 已寫進 host 的 /etc/hosts）——EE/image build 容器的出網只有 squid 這條
 # 路（ee-build-network 刻意不通 WireGuard），build 的 RUN 步驟要拉本機

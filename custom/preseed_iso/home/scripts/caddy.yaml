@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: '3'
+
+# task caddy:host——跟 wireguard.yaml/rustfs.yaml/openbao.yaml 同一個慣例，
+# 裝在 VM 上給 charlie 互動操作用。
+#
+# caddy-proxy 的 admin API 是關掉的（見 caddy-proxy-install.yml 的
+# Caddyfile 設定：sites.d 只在啟動時讀一次，不開 :2019 這個 admin 端點）
+# ——打 8443/8080 這兩個真正服務流量的埠去查 /config/... 只會打到某個
+# site 本身（通常是 catch-all，回應就是 Go 內建的 "404 page not found"，
+# 不是設定 JSON），沒有即時 introspection 這條路可以走。唯一能看到目前
+# 到底設定了哪些 Host/site address 的方法，就是直接讀 Caddy 真正讀進去
+# 的那些檔案本身。
+#
+# 用 sudo sh -c '...'，不是裸的 sudo cat/grep .../*.caddy：sites.d
+# 這個目錄本身不給 charlie 讀（要 sudo ls 才看得到），但萬用字元
+# *.caddy 是在呼叫 sudo 之前、charlie 自己的 shell 就先展開的——沒有
+# 讀取權限會展開失敗、原封不動把字面上的 *.caddy 丟給指令，變成
+# "No such file or directory"（實機撞過）。把整段（含萬用字元展開）都
+# 包進 sudo sh -c 的字串裡，才會是 root 的 shell 在展開，不會有這個坑。
+
+tasks:
+  host:
+    desc: "📄 印出 /srv/caddy/sites.d/ 底下所有 Caddy site 設定檔的內容"
+    silent: true
+    deps: [":require-sudo"]
+    cmds:
+      - sudo sh -c 'for f in /srv/caddy/sites.d/*.caddy; do echo "== $f =="; cat "$f"; done'

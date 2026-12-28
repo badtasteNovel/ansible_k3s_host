@@ -600,7 +600,15 @@
     # WorkflowTemplate/Sensor 必須帶自己的 dev-name label（CREATE 看
     # object、DELETE 看 oldObject、UPDATE 兩個都看——改走/刪掉別人的、
     # 或把自己的 label 改成別人的，都擋）。**跨 repo 契約**：lg-laravel
-    # 的 ci-pipeline chart 給這兩種 CR 都要帶 dev-name: {devName} label。
+    # 的 ci-pipeline chart 給這兩種 CR 都要帶 dev-name: {devName} label，
+    # 而且 **CR 實例是 per-(dev, project)、不是 per-project 單例**——
+    # 這不是本 policy 單方面的要求：他們的 helm release 本來就是
+    # per-(dev, project)（各自存在自己的 {dev}-{project}-ci namespace），
+    # 兩個 dev 的 release 搶同一顆 per-project CR 會先死在 helm 自己的
+    # release-ownership annotation 衝突，policy 只是把同一個事實在
+    # admission 層講了一遍。同 project 多 dev 的 Sensor 重複觸發問題
+    # （兩顆 Sensor 都收同一個 repo 的 push）是他們 chart 的 Sensor
+    # filter 設計課題，不在這層。
     #
     # ci-build-push（day1.yml 建的共用建置模板，沒有 dev-name label）用
     # 名字再擋一次——label 規則其實已經涵蓋它（沒 label 就動不了），
@@ -636,17 +644,107 @@
             variables:
               - name: sa
                 expression: parseServiceAccount(request.userInfo.username)
+              # 2026-12-28 真機 bug（lg-laravel 的 agent apply 當場炸
+              # "failed to load context: no such key: metadata"）：原版用
+              # object == null / oldObject == null 當守門（VAP 文件說
+              # CREATE 的 oldObject、DELETE 的 object 是 null），但
+              # Kyverno 的 CEL context 把缺席的那邊載成**空 map 而不是
+              # null**——null 守門永遠不觸發，接著 .metadata 就炸。跟
+              # 上面 restrict-external-secret 那條記的 namespaceObject
+              # （kyverno#19274）同一類「context 形狀跟 VAP 文件不一致」
+              # 的雷，這是第二顆。修法：用 request.operation 分流，完全
+              # 不 dereference 缺席的那一邊（CEL 三元是惰性求值，只碰
+              # 選中的分支）。
+              - name: target
+                expression: "request.operation == 'DELETE' ? oldObject : object"
             validations:
-              # DELETE 時 object 是 null、CREATE 時 oldObject 是 null——
-              # 兩邊各自「存在才檢查」，合起來三種操作都涵蓋。
+              # k8s 的 name 不可變，UPDATE 不用兩邊都查，查 target 一份
+              # 就涵蓋三種操作。
               - expression: >-
-                  (object == null || object.metadata.name != 'ci-build-push') &&
-                  (oldObject == null || oldObject.metadata.name != 'ci-build-push')
+                  variables.target.metadata.name != 'ci-build-push'
                 message: "ci-build-push 是共用的建置模板（day1.yml 維護），agent 不能動"
+              # label 可變，UPDATE 要兩邊都查：object 查「寫進去的是不是
+              # 自己的」，oldObject 查「動到的是不是自己的」（防把別人的
+              # CR relabel 成自己的搶走）。
               - expression: >-
-                  (object == null || 'agent-' + object.metadata.?labels['dev-name'].orValue('') == variables.sa.Name) &&
-                  (oldObject == null || 'agent-' + oldObject.metadata.?labels['dev-name'].orValue('') == variables.sa.Name)
+                  'agent-' + variables.target.metadata.?labels['dev-name'].orValue('') == variables.sa.Name &&
+                  (request.operation != 'UPDATE' || 'agent-' + oldObject.metadata.?labels['dev-name'].orValue('') == variables.sa.Name)
                 message: "agent 寫入的 WorkflowTemplate/Sensor 必須帶自己的 dev-name label——沒帶、或動到別人的，都會被拒"
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
+    # 2026-12-28 同日稍晚（第六條）：CD 側的同款——agent 拿到了 argocd
+    # namespace 的 applications + imageupdaters CRUD（create-sa.yml 的
+    # cd-application-deployer），所有權隔離跟上面 ci 那條完全同一個形狀。
+    # 差異兩點：(1) 沒有 ci-build-push 式的名字黑名單——base-infra 自己
+    # 不建任何 Application/ImageUpdater CR（day1 只裝 ArgoCD control
+    # plane，argocd-apps 從來不在這個 repo 的範圍），argocd namespace 裡
+    # 這兩種 CR 全是 agent 的，沒有共用物件要點名保護；(2) apiVersions
+    # 用 "*"——applications 長年停在 v1alpha1，但 imageupdaters 是
+    # argocd-image-updater 的新 CRD、版本未驗證，label 所有權規則本來就
+    # 跟版本無關，寬鬆比對不會放大範圍（resources 名單還是鎖死的）。
+    # 跨 repo 契約同上：lg-laravel 的 argocd-apps chart 給這兩種 CR 都要
+    # 帶 dev-name: {devName} label。
+    - name: '建立 Kyverno ValidatingPolicy：enforce-agent-cd-cr-ownership（agent 對 Application/ImageUpdater 的寫入必須帶自己的 dev-name label——跟 create-sa.yml 的 cd-application-deployer ClusterRole 成對）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: policies.kyverno.io/v1
+          kind: ValidatingPolicy
+          metadata:
+            name: enforce-agent-cd-cr-ownership
+          spec:
+            validationActions: [Deny]
+            evaluation:
+              background:
+                enabled: false
+            matchConstraints:
+              resourceRules:
+                - apiGroups: ["argoproj.io"]
+                  apiVersions: ["*"]
+                  operations: ["CREATE", "UPDATE", "DELETE"]
+                  resources: ["applications"]
+                - apiGroups: ["argocd-image-updater.argoproj.io"]
+                  apiVersions: ["*"]
+                  operations: ["CREATE", "UPDATE", "DELETE"]
+                  resources: ["imageupdaters"]
+            matchConditions:
+              - name: is-agent-service-account
+                expression: >-
+                  request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
+            variables:
+              - name: sa
+                expression: parseServiceAccount(request.userInfo.username)
+              # 同 ci 那條 2026-12-28 真機 bug 的修法：Kyverno 的 CEL
+              # context 把缺席的 object/oldObject 載成空 map 而不是
+              # null，null 守門無效——用 request.operation 分流，不
+              # dereference 缺席的那一邊。
+              - name: target
+                expression: "request.operation == 'DELETE' ? oldObject : object"
+            validations:
+              - expression: >-
+                  'agent-' + variables.target.metadata.?labels['dev-name'].orValue('') == variables.sa.Name &&
+                  (request.operation != 'UPDATE' || 'agent-' + oldObject.metadata.?labels['dev-name'].orValue('') == variables.sa.Name)
+                message: "agent 寫入的 Application/ImageUpdater 必須帶自己的 dev-name label——沒帶、或動到別人的，都會被拒"
+              # Application 獨有的第二關：spec.project 必須是自己的
+              # agent-{dev} AppProject（create-sa.yml 建的那個，destination
+              # 鎖 {dev}-*、禁 cluster 資源）。沒這條的話 agent 填
+              # project: default 就繞過整個圍堵——default AppProject 允許
+              # 部署任何東西到任何 namespace，而 ArgoCD 的
+              # application-controller 是 cluster-admin 等級；label 規則
+              # 管不到這一層（它只管誰能動 CR，不管 CR 叫 ArgoCD 做什麼）。
+              # ImageUpdater 沒有 spec.project，用 request.resource 分流
+              # 跳過（比 object.kind 可靠——admission 的 GVR 一定在，
+              # 不依賴物件本身帶不帶 kind 欄位）；DELETE 跳過（刪自己的
+              # 東西不用管它當年的 project 欄位，label 規則已經保證只能
+              # 刪自己的）。
+              - expression: >-
+                  request.operation == 'DELETE' ||
+                  request.resource.resource != 'applications' ||
+                  object.spec.?project.orValue('') == variables.sa.Name
+                message: "agent 的 Application 的 spec.project 必須是自己的 agent-{devName} AppProject——不能用 default 或別人的 project"
       delegate_to: ansible_runner_host
       become: true
       tags: [rest]
@@ -690,5 +788,5 @@
         msg:
           - "basic 層已部署完成（kyverno、cnpg、plugin-barman-cloud、cert-manager、trust-manager、reloader、external-secrets）。"
           - "ESO 的 ClusterSecretStore 應該已經是 Ready——openbao-k3s-token/caddy-local-ca 這兩個 Secret 由這支 playbook 自動建立，不需要任何手動步驟。"
-          - "prevent-namespace-collision/enforce-agent-node-pinning/restrict-external-secret-source-path-in-agent-namespace/block-cluster-external-secret-from-agent/enforce-agent-ci-cr-ownership 這五個 Kyverno ValidatingPolicy 已經建好——前四個照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount），第五個是 2026-12-28 本專案自己的（agent 的 ci-pipeline 部署權的所有權隔離，見該 task 說明）。2026-12-17 起不再是提前備好的 inert 基礎設施：day2 的 create-sa.yml（~/k3s/day2/create-sa.sh）建的 SA/namespace 就是這個形狀，policy 會真的生效。"
+          - "prevent-namespace-collision/enforce-agent-node-pinning/restrict-external-secret-source-path-in-agent-namespace/block-cluster-external-secret-from-agent/enforce-agent-ci-cr-ownership/enforce-agent-cd-cr-ownership 這六個 Kyverno ValidatingPolicy 已經建好——前四個照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount），後兩個是 2026-12-28 本專案自己的（agent 的 ci-pipeline / argocd-apps 部署權的所有權隔離＋Application 的 AppProject 圍堵，見各 task 說明）。2026-12-17 起不再是提前備好的 inert 基礎設施：day2 的 create-sa.yml（~/k3s/day2/create-sa.sh）建的 SA/namespace 就是這個形狀，policy 會真的生效。"
           - "下一步：day1 層（含 2026-12-16 併入的 monitor：kube-prometheus-stack + perses-operator）用 ~/bootstrap/k3s/day1/apply.sh（root 執行，會先問 Perses/argo-workflows 要用的 hostname，再自己做前提檢查、讀 -e 環境名稱）。"

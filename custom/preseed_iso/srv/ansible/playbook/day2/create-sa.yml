@@ -70,10 +70,22 @@
 #         ③ ci-crd-probe（共用 ClusterRole + per-SA ClusterRoleBinding）
 #         ——deploy.sh 冷啟動時 get 三個具名 CRD 判斷
 #         ciPipelineInstalled/argocdAppsInstalled 該不該是 true。
-#         尚欠（lg-laravel 清單第 4 點，他們自己說晚點）：argocd-apps
-#         真的要裝的那天，agent 還需要 argocd namespace 的
-#         applications（＋imageupdaters）CRUD——注意**不含 secrets**，
-#         release record 已經住 -cd namespace 了。
+#         ④（同日稍晚補，原本標「尚欠」——lg-laravel 真機跑通
+#         ①②③後 argocdAppsInstalled=true，這組立刻就被用到了）：
+#         cd-application-deployer（共用 ClusterRole + per-SA
+#         RoleBinding，鎖 argocd namespace）——applications +
+#         imageupdaters 的 CRUD，**不含 secrets**（release record 住
+#         -cd namespace）。所有權隔離同 ②：day0/1.yml 的
+#         enforce-agent-cd-cr-ownership，CR 要帶自己的 dev-name
+#         label。**外加 Application 獨有的圍堵**（applications CRUD 裸發
+#         等於借 ArgoCD controller 的 cluster-admin，見 AppProject task
+#         的說明）：per-dev AppProject（destination 鎖 {dev}-*、禁
+#         cluster 資源）＋ policy 強制 spec.project: agent-{dev}。
+#         argocd namespace 不在 day0/install.yml 的預建清單
+#         （它由 argocd release 自己建，而 stage 環境刻意不裝
+#         ArgoCD），所以 RoleBinding 有存在性 guard：namespace 不在
+#         就跳過——stage 上 agent 的 CRD probe 本來就會回報
+#         argocdAppsInstalled=false，權限缺席是語意一致的，不是漏發。
 #   沒搬：gateway namespace 的 agent-domain-ca Role（這裡沒有 gateway
 #         ——CA 是 trust-manager Bundle 投射到每個 namespace 的
 #         caddy-local-ca-bundle Secret，server-agent-deploy 的 secrets
@@ -448,6 +460,32 @@
       delegate_to: ansible_runner_host
       become: true
 
+    # 2026-12-28 ④（見檔案開頭）：agent 的 argocd-apps chart 要部署的
+    # 兩種 CR——ArgoCD 預設只看自己 namespace 的 Application，所以落點
+    # 寫死 argocd；imageupdaters 是 argocd-image-updater 的 CRD。跟
+    # ci-*-deployer 同一套設計：只有這兩種 CR 的 CRUD、不含 secrets
+    # （helm release record 住 agent 自己的 -cd namespace），所有權隔離
+    # 由 day0/1.yml 的 enforce-agent-cd-cr-ownership 在 admission 層擋
+    # （跨 repo 契約：CR 要帶 dev-name label）。
+    - name: '建立/更新 cd-application-deployer ClusterRole（agent 部署自己的 ArgoCD Application/ImageUpdater 用——效力由下方 RoleBinding 鎖在 argocd）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: cd-application-deployer
+          rules:
+            - apiGroups: ["argoproj.io"]
+              resources: ["applications"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            - apiGroups: ["argocd-image-updater.argoproj.io"]
+              resources: ["imageupdaters"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+      delegate_to: ansible_runner_host
+      become: true
+
     # ──────────────────── per-(dev, project) 的 namespace ────────────────────
     #
     # label 的消費者：dev-name 是 day0/1.yml 的 deny-agent-external-secrets
@@ -632,6 +670,83 @@
         label: "{{ item.kind }}/{{ item.metadata.name }}"
       delegate_to: ansible_runner_host
       become: true
+
+    # argocd namespace 不在 day0/install.yml 的預建清單——由 argocd
+    # release 自己建，而 stage 環境刻意不裝 ArgoCD（見 CLAUDE.md 三環境
+    # 那段），往不存在的 namespace 綁 RoleBinding 會直接炸。存在就綁、
+    # 不在就跳過——stage 上 agent 的 CRD probe 本來就回報
+    # argocdAppsInstalled=false，跳過是語意一致的結果，不是漏發；之後
+    # 這個叢集真的裝了 ArgoCD，重跑一次 apply-sa.sh 就補上（冪等，
+    # 跟「同 dev 接新 project」同一條重跑路徑）。
+    - name: '查 argocd namespace 存不存在（stage 不裝 ArgoCD，不存在就跳過下面的綁定）'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: v1
+        kind: Namespace
+        name: argocd
+      register: day2_argocd_ns_check
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '綁 cd-application-deployer 給 agent-{{ dev_name }}（RoleBinding，只在 argocd namespace 生效）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: "agent-{{ dev_name }}-cd-application-deployer"
+            namespace: argocd
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: cd-application-deployer
+          subjects:
+            - kind: ServiceAccount
+              name: "agent-{{ dev_name }}"
+              namespace: default
+      delegate_to: ansible_runner_host
+      become: true
+      when: day2_argocd_ns_check.resources | length > 0
+
+    # **applications CRUD 的真正危險不在動詞、在 CR 的語意**：Application
+    # 是「指揮 ArgoCD controller 去部署任意 repo 到任意 namespace」，而
+    # argo-cd chart 的 application-controller 拿的是 cluster-admin 等級
+    # 權限——裸發 CRUD 等於讓 agent 借 ArgoCD 的手當 cluster-admin
+    # （destination 填 kube-system 就完事了）。dev-name label 只管
+    # 「誰能動這個 CR」，管不了「CR 叫 ArgoCD 做什麼」。圍堵拆兩半：
+    # (1) 這裡的 per-dev AppProject——destinations 鎖 {dev}-* glob
+    #     （涵蓋這個 dev 所有 project 的 namespace，同 dev 新 project 不用
+    #     改它），clusterResourceWhitelist 留空＝cluster-scoped 資源全禁
+    #     （agent 借不到 ClusterRoleBinding 這類東西）。AppProject 本身
+    #     不在 cd-application-deployer 的 resources 清單——agent 改不了
+    #     自己的牢籠。
+    # (2) day0/1.yml 的 enforce-agent-cd-cr-ownership 多一條：agent 的
+    #     Application spec.project 必須是 agent-{dev}（自己的這個）——
+    #     不擋的話填 project: default 就繞過了，default AppProject 允許
+    #     一切。**跨 repo 契約（第二條）**：lg-laravel 的 argocd-apps
+    #     chart 的 Application 要帶 project: agent-{devName}。
+    - name: '建立 agent-{{ dev_name }} AppProject（Application 的圍堵：destination 鎖 {{ dev_name }}-* namespace、禁 cluster-scoped 資源——沒這個，applications CRUD 等於間接 cluster-admin）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: present
+        definition:
+          apiVersion: argoproj.io/v1alpha1
+          kind: AppProject
+          metadata:
+            name: "agent-{{ dev_name }}"
+            namespace: argocd
+          spec:
+            description: "agent-{{ dev_name }} 的 Application 只能部署到 {{ dev_name }}-* namespace，禁 cluster-scoped 資源（day2 create-sa.yml 維護）"
+            sourceRepos: ["*"]
+            destinations:
+              - server: https://kubernetes.default.svc
+                namespace: "{{ dev_name }}-*"
+            clusterResourceWhitelist: []
+      delegate_to: ansible_runner_host
+      become: true
+      when: day2_argocd_ns_check.resources | length > 0
 
     - name: '綁 server-agent-create-namespace 給 agent-{{ dev_name }}（ClusterRoleBinding——namespace 是 cluster-scoped 資源，RoleBinding 綁不到，照抄參考專案）'
       kubernetes.core.k8s:
@@ -880,11 +995,11 @@
       ansible.builtin.debug:
         msg:
           - "agent-{{ dev_name }} 已就緒（SA 這次{{ '沿用既有的，跳過建立' if day2_agent_sa_check.resources | length > 0 else '新建' }}）：SA（default/agent-{{ dev_name }}）、namespace {{ day2_agent_namespaces | join(' / ') }}（label project={{ project_name }}、dev-name={{ dev_name }}）、各自的 deploy/view RoleBinding、create-namespace ClusterRoleBinding、node get/delete（只能碰名字叫 {{ dev_name }} 的 node——它的 k3s agent node 必須用這個名字加入）、argo-workflow namespace 的 ci-user RoleBinding（workflows 的 create/get/list/watch，workflowtemplates 這顆唯讀）、ci-pipeline 部署權（workflowtemplates CRUD 鎖 argo-workflow、sensors CRUD 鎖 argo-events——所有權由 Kyverno 的 enforce-agent-ci-cr-ownership 管：CR 要帶自己的 dev-name label、禁碰 ci-build-push）、三個具名 CRD 的 get（deploy.sh 冷啟動 probe）、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套。權限清單跟參考專案 token:create-agent-token 發的一致+ci-user/ci-*-deployer/ci-crd-probe（參考專案沒有，這個專案自己加的，見檔案開頭；唯一沒搬的是 gateway domain-ca）。"
-          - "-ci/-cd 兩個 namespace 是 agent 的 ci-pipeline / argocd-apps 兩個 helm release record 的家（lg-laravel 側 helmfile 的 release namespace 要指到這裡）——CR 本體仍落 argo-workflow/argo-events/argocd，不住這兩個 namespace。argocd namespace 的 applications 權限還沒發（argocd-apps 真的要裝的那天再補，見檔案開頭 2026-12-28 那條的「尚欠」）。"
+          - "-ci/-cd 兩個 namespace 是 agent 的 ci-pipeline / argocd-apps 兩個 helm release record 的家（lg-laravel 側 helmfile 的 release namespace 要指到這裡）——CR 本體仍落 argo-workflow/argo-events/argocd，不住這兩個 namespace。argocd 的部署權（applications + imageupdaters CRUD + agent-{{ dev_name }} AppProject）這次{{ '已綁' if day2_argocd_ns_check.resources | length > 0 else '跳過——argocd namespace 不存在（stage 不裝 ArgoCD），之後裝了重跑 apply-sa.sh 補上' }}；所有權由 Kyverno（enforce-agent-cd-cr-ownership）管：CR 要帶自己的 dev-name label，且 Application 的 spec.project 必須是 agent-{{ dev_name }}（AppProject 把 destination 鎖在 {{ dev_name }}-*、禁 cluster-scoped 資源——不鎖的話 applications CRUD 等於借 ArgoCD 的手當 cluster-admin）。"
           - "同一個 dev 之後接新 project：直接再跑一次 apply-sa.sh 填新的 project 名稱——SA/token 沿用、只補建新 project 的五個 namespace 跟它們的 RBAC/憑證配套。"
           - "OpenBao 側不用做任何事——day1.yml 建的 agent-writer role 開放 default namespace 的所有 SA 登入，這個 SA 現在就能拿自己的 token 換 OpenBao token、寫 secret/agent-{{ dev_name }}/*（身份模板強制，寫不進別人的）。"
           - "⬇️⬇️ agent 的 kubeconfig（CA/token/apiserver 都已經組好）⬇️⬇️"
           - "{{ day2_agent_kubeconfig }}"
           - "⬆️⬆️ 把上面這一整段存起來，拿到 agent 那台機器，到 agent 專案目錄跑 sudo ./join.sh，整段貼上後按 Ctrl-D——它會存成那台機器自己的 /etc/rancher/k3s/agent-kubeconfig-{{ dev_name }}.yaml，不用自己拆欄位抄、也不用另外找 CA。"
           - "這把 token 不會過期；遺失就重跑這支（會印出**同一把**，kubeconfig 內容也會是同一份，不會生新的）；要撤銷就 kubectl -n default delete secret agent-{{ dev_name }}-token（立刻失效）再重跑發新的。"
-          - "端到端未驗證（跟 day1 層同一個 standing caveat——這份 kubeconfig 還沒真的拿去 kubectl 打過 apiserver 驗證過，跟 agent 側 join.sh 的接收流程也還沒實測對接過；2026-12-28 的 ci-*-deployer/ci-crd-probe 權限跟 enforce-agent-ci-cr-ownership policy 也還沒被真的 agent-side helmfile 跑過）。"
+          - "驗證狀態：-ci/-cd helm 帳本機制、ci-crd-probe、ci-pipeline 的跨 namespace diff 已由 lg-laravel 側真機跑通（2026-12-28）；cd-application-deployer（同日稍晚補）跟 enforce-agent-ci/cd-cr-ownership 的 label/DELETE 路徑還沒被真的 agent-side apply 跑過。"

@@ -252,6 +252,39 @@ func main() {
 		nasPath = envNasPath
 	}
 
+	// 2026-12-29：表單送出後，先把剛剛輸入的登入密碼原文印回終端機、等
+	// 使用者確認已經複製保存，才輸出 answers 讓 build 繼續——這個密碼
+	// 輸入時是 EchoModePassword 不回顯，而進 VM 的只有 $6$ hash（openssl
+	// passwd -6，見 build-vm.yaml/debian.yml 的說明），事後在 VM 上永遠
+	// 查不回明文：打錯字的話第一次 ssh/console 登入就被鎖在外面，只能
+	// 整台重建。印到 stderr 不是 stdout——stdout 整條被呼叫端 $(...) 捕走
+	// 當 answers JSON 用（build-vm.yaml/range.yaml），混進任何多餘輸出都
+	// 會弄壞 jq 解析；huh 的 TUI 在 stdout 不是 TTY 時自己會改畫到
+	// /dev/tty，不受這條限制影響。確認那題用 Select 不用 Confirm，理由
+	// 同上面 is_basic_host 那題的說明。選「取消」直接 exit 1，呼叫端的
+	// set -euo pipefail 會讓整個 build 停在這裡，不會往下走。
+	fmt.Fprintf(os.Stderr, "\n登入密碼（進 VM 的只有 hash，之後查不回明文，請現在複製保存）：%s\n\n", userPassword)
+	var passwordCopied bool
+	passwordConfirm := huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[bool]().
+				Title("已經把上面印出的登入密碼複製保存好了嗎？").
+				Options(
+					huh.NewOption("已複製，繼續 build", true),
+					huh.NewOption("取消這次 build", false),
+				).
+				Value(&passwordCopied),
+		),
+	)
+	if err := passwordConfirm.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "表單已取消或發生錯誤：%v\n", err)
+		os.Exit(1)
+	}
+	if !passwordCopied {
+		fmt.Fprintln(os.Stderr, "使用者選擇取消，這次 build 不會繼續")
+		os.Exit(1)
+	}
+
 	// 真正輸出的 vm_name 是帶尾碼的版本——見上面 vmNameSuffix 宣告處的
 	// 完整說明，下游一路都用這個值，不是使用者原始輸入的那個友善標籤。
 	realVMName := vmName + "-" + vmNameSuffix

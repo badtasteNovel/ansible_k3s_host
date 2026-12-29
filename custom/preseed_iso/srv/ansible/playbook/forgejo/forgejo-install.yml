@@ -341,6 +341,20 @@
                 INSTALL_LOCK: "true"
                 ROOT_URL: "https://{{ forgejo_hostname }}/"
                 DISABLE_SSH: "true"
+                # ALLOWED_HOST_LIST（2026-12-29，真機 debian-6753ccec 實錘）
+                # ——Forgejo 內建 SSRF 防護：webhook 投遞目標不在這份白名單
+                # 就在 app.ini 層直接拒絕發出 HTTP request（hook_task 表留下
+                # 「webhook can only call allowed HTTP servers」的失敗紀錄，
+                # EventSource 那端完全無痕，連 TCP 連線都不會發起）。預設值
+                # external 只允許公網位址，而投遞目標
+                # {{ k3s_argo_webhook_hostname }} 經下面 extra_hosts 解析到
+                # wg-cluster 的 10.x 私網位址，所以每一次 push 的投遞都被擋
+                # ——hook 有觸發、紀錄有留，就是出不了門。參考專案
+                # lg-laravel 的 forgejo values 有設同一個值（它自己的註解就
+                # 記了這個坑），移植 webhook 註冊時漏了這一項。窄白名單：
+                # 只放行這一個投遞目標主機名，不用 private 這種整段放行的
+                # 內建關鍵字。
+                FORGEJO__webhook__ALLOWED_HOST_LIST: "{{ k3s_argo_webhook_hostname }}"
               secrets:
                 - forgejo_secret_key
                 - forgejo_db_password
@@ -560,21 +574,39 @@
     #
     # 設計本身（instance-wide、只訂 push）照搬 day1.yml 原本的定案，細節
     # 不重複贅述，重點：
-    #   - POST /admin/hooks 建的是**一個**系統層級 webhook，整台 Forgejo
-    #     上任何 repo（不分 organization、不分使用者）的 push 都會打進
-    #     同一個 argo-events EventSource；篩選是下游 Sensor 的事，這層
-    #     只轉發。org-level（POST /orgs/{org}/hooks）討論過被否決——
-    #     instance-wide 連 org 都不用先建。
+    #   - POST /admin/hooks 建的是**一個** system webhook，整台 Forgejo
+    #     上任何 repo（不分 organization、不分使用者，**含註冊之前就已
+    #     存在的 repo**）的 push 都會打進同一個 argo-events EventSource；
+    #     篩選是下游 Sensor 的事，這層只轉發。org-level（POST
+    #     /orgs/{org}/hooks）討論過被否決——instance-wide 連 org 都不用
+    #     先建。
+    #   - config.is_system_webhook: "true" 是上一條成立的前提（2026-12-29
+    #     真機 debian-6753ccec 實錘 + 讀 v17.0.2 原始碼
+    #     routers/api/v1/utils/hook.go 的 addHook 確認）：這個欄位
+    #     swagger 完全沒文件化，不帶的話 POST /admin/hooks 建出來的其實
+    #     是 **default webhook**（is_system_webhook=f——「新 repo 建立時
+    #     複製一份進去」的範本，本身不對 push 觸發）。後果三連：註冊前
+    #     已存在的 repo 沒有 hook、repo 擁有者（agent）可以自行刪改自己
+    #     那份複本、之後輪替 secret/forgejo/webhook 也不會流進已複製的
+    #     副本（跟 EventSource 端的 HMAC 驗證直接脫鉤）。更糟的是
+    #     GET /admin/hooks 的實作是 GetSystemWebhooks（**只列 system
+    #     hooks**），看不到 default hook → 下面的冪等比對對 default hook
+    #     永遠失效，bootstrap 中途失敗重跑會疊加 hook、新 repo 被複製進
+    #     多份、一次 push 觸發多次 CI。值是字串 "true" 不是 YAML 布林——
+    #     config 在 API 這層是 map[string]string，Forgejo 端用
+    #     strconv.ParseBool 解析，而且這個 key 不會存進 hook 的 config、
+    #     是獨立的 struct 欄位。
     #   - events 只訂 [push]，不加 pull_request——跟參考專案
     #     /var/projects/lg-laravel 的真實行為一致（它的 EventSource/
     #     webhook 註冊/Sensor 過濾三處都只處理 push，PR 事件從來沒有進過
     #     那條 CI），不是漏掉。
     #   - 冪等靠先 GET 既有清單、比對 config.url 存在就跳過 POST——服務
-    #     本身的狀態才是 ground truth，不靠檔案標記。已知的小缺口照舊：
-    #     只比對 url 不比對 secret，真要處理遷移得改成每次 PATCH，目前
-    #     沒有任何真機裝過舊版 hook，不是會發生的情境。
-    #   - Unverified：GET/POST /admin/hooks 的確切回應格式沒有在真正的
-    #     Forgejo 上測過，是比對官方 API 文件推出來的。
+    #     本身的狀態才是 ground truth，不靠檔案標記。這套比對只對
+    #     system webhook 真的成立（GET 看得到，見上條）。已知的小缺口照
+    #     舊：只比對 url 不比對 secret，真要處理遷移得改成每次 PATCH。
+    #   - GET/POST /admin/hooks 的回應格式 2026-12-29 已在真機走過一輪
+    #     （當時還是 default hook 版本）；is_system_webhook 分支本身尚未
+    #     在完整 bootstrap 重跑中驗證過（真機遷移是手動 API 呼叫做的）。
     #
     # API 走 loopback 直連（127.0.0.1:{{ forgejo_internal_http_port }}），
     # 跟上面健康檢查同一條路、同一個理由：這個時間點 caddy-proxy 還沒吃到
@@ -619,7 +651,7 @@
     # 到這個值之後，每次送出 webhook payload 都會用它算 HMAC 簽章（見
     # X-Hub-Signature-256 header），EventSource 那邊才驗得過；兩邊不是
     # 同一把的話，所有 webhook 都會被當成簽章驗證失敗擋下。
-    - name: '建立 instance-wide webhook（type: gitea，接 argo-events 的 forgejo-webhook EventSource；config.url 已存在就跳過，不重複建立）'
+    - name: '建立 instance-wide system webhook（type: gitea，接 argo-events 的 forgejo-webhook EventSource；config.url 已存在就跳過，不重複建立）'
       ansible.builtin.uri:
         url: "http://127.0.0.1:{{ forgejo_internal_http_port }}/api/v1/admin/hooks"
         method: POST
@@ -633,6 +665,9 @@
             url: "{{ forgejo_webhook_url }}"
             content_type: json
             secret: "{{ forgejo_webhook_secret }}"
+            # 沒有這行建出來的是 default webhook（范本，不觸發），而且
+            # GET 冪等比對會看不到它——完整說明見上面的註解區塊。
+            is_system_webhook: "true"
           events: [push]
           active: true
         status_code: [201]

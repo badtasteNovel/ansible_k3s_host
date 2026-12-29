@@ -25,6 +25,9 @@
     # 真的去接而已。掛這份檔案，真正在這支 playbook 執行期讀這 5 個值，
     # 不要讓 node-local-dns.yaml.gotmpl 自己再維護一份重複的字面值。
     - /srv/ansible/var/global/service-aliases.yaml
+    # 只為了 harbor_user 這一個值——下面讀 proxy_map.json 的 slurp 要用
+    # become_user 切成 harbor 身份才讀得到（見該 task 自己的說明）。
+    - /srv/ansible/var/harbor.yaml
   tasks:
     # ────────────────────────── firewall：裝 k3s 前先放行 pod → apiserver ──────────────────────────
     #
@@ -196,11 +199,26 @@
     # （EE 容器）內執行，會依賴 /srv/harbor 有沒有被 mount 進 EE 的
     # volume-mounts 清單；slurp 走 delegate_to 的 SSH 讀 VM 真實檔案系統，
     # 沒有這個依賴。
+    #
+    # become_user 切成 harbor 身份讀（2026-12-29 真機撞到的 bug）：這個
+    # 檔案隨 day1.deb 落地時是 root:root 0700，之後 harbor-install.yml 的
+    # rootless_podman_user_setup.yml 對整個 /srv/harbor chown -R + 0750
+    # （recurse），它就變成 harbor:harbor 0750——ansible-runner 不是
+    # harbor、也不在 harbor group，直接 slurp 會 Permission denied（上面
+    # registry-location 之所以不用 become，是因為那份是 harbor.sh 在
+    # harbor-install 之後才寫的、明確 chmod 644，躲過了遞迴 chown）。
+    # 走的是既有的 ansible-runner ALL=(%podman-svc) sudoers（harbor 是
+    # podman-svc 成員），跟 forgejo-install.yml 用 become_user slurp
+    # init.json 同一個慣例，零新授權；刻意不改檔案權限成 0644——
+    # harbor-install.yml 成功後自刪、救不了已建好的 VM，且 apply.sh
+    # 重跑時遞迴 chown 會再把權限收回去。
     - name: '讀 Harbor proxy-cache 的上游對應表（harbor.sh 建 proxy project 用的同一份 proxy_map.json）'
       ansible.builtin.slurp:
         src: /srv/harbor/proxy_map.json
       register: harbor_proxy_map_file
       delegate_to: ansible_runner_host
+      become: true
+      become_user: "{{ harbor_user }}"
 
     - name: '解析 proxy_map.json'
       ansible.builtin.set_fact:

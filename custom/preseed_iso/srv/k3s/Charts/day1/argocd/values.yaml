@@ -37,3 +37,41 @@ argo-cd:
         clientID: argo-workflows
         clientSecret: $argo-server-sso:client-secret
         requestedScopes: ["openid", "profile", "email", "groups"]
+
+  # ── repo-server 信任 caddy local CA（2026-12-29，隨 argocd-forgejo-repo
+  # repo-creds 一起加）──
+  # repo-server git clone https://forgejo.svc.internal 時，TLS 在
+  # caddy-proxy 終止、憑證由它的本地 CA 簽——跟 argocd-image-updater
+  # wrapper 查 Harbor digest 完全同一個問題，照抄同一招：掛 trust-manager
+  # 投射進 argocd namespace 的 caddy-local-ca-bundle Secret，SSL_CERT_FILE
+  # 指過去（git 的 libcurl 跟 repo-server 本體的 Go x509 都認這個環境
+  # 變數）。ArgoCD 原生的 per-host 憑證機制（configs.tls.certificates →
+  # argocd-tls-certs-cm）被排除：它要把 PEM 寫進 values，而 CA 內容是
+  # 執行期才存在的值（跟 day0/1.yml 得用 slurp 建 bootstrap caddy-local-ca
+  # 同一個理由），靜態 values 檔塞不進去。
+  # 取捨：SSL_CERT_FILE 是「取代」不是「附加」系統信任庫——repo-server
+  # 從此只信 caddy CA。本設計裡它唯一的 TLS 對象就是 forgejo.svc.internal
+  # （Application 的 manifests/chart 都在 repo 裡，不拉公網 helm repo）；
+  # 哪天真有 Application 要拉公網 TLS 端點，改成把 CA 併進完整 bundle
+  # 再掛，不要回頭開 insecure。
+  # 2026-12-29 真機驗證（debian-6753ccec，當時 release 還是 refactor 前
+  # 直接裝的 upstream chart，用 helm upgrade --reuse-values 把同一組
+  # repoServer 值從頂層補進去——wrapper 化後巢狀在 argo-cd: 底下深層合併，
+  # 結果相同）：chart 9.7.1 的 repoServer.env/volumes/volumeMounts 欄位
+  # 有效、rollout 正常，且 repo-server 的 git 確實吃 SSL_CERT_FILE——
+  # pod 內對 https://forgejo.svc.internal 的 git ls-remote TLS 驗證通過。
+  repoServer:
+    env:
+      - name: SSL_CERT_FILE
+        value: /etc/ssl/certs/forgejo-ca.crt
+    volumes:
+      - name: forgejo-ca
+        secret:
+          # 名字是 caddy-local-ca-bundle 不是 caddy-local-ca，理由見
+          # day0-basic/trust-manager/templates/bundle.yaml 的 real-bug 說明。
+          secretName: caddy-local-ca-bundle
+    volumeMounts:
+      - name: forgejo-ca
+        mountPath: /etc/ssl/certs/forgejo-ca.crt
+        subPath: ca.crt
+        readOnly: true

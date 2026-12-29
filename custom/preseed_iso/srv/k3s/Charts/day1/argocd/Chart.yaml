@@ -6,8 +6,10 @@
 #
 # templates/：argo-server-sso ExternalSecret（SSO client secret，跟
 # argo-workflows 共用同一組 Dex client）、argocd-server 的 Web UI
-# Ingress——原本由 day1.yml 的 task 建立，完整理由見各檔案自己的註解。
-# 這兩個都不是 argoproj CR（ExternalSecret 的 CRD 是 basic 層裝的、
+# Ingress——原本由 day1.yml 的 task 建立，完整理由見各檔案自己的註解——
+# 以及 argocd-forgejo-repo ExternalSecret（repo-creds：ArgoCD 拉 Forgejo
+# repo 的 git 憑證，2026-12-29 新增，見該檔案的歸屬說明與跨 repo 契約）。
+# 這幾個都不是 argoproj CR（ExternalSecret 的 CRD 是 basic 層裝的、
 # Ingress 是核心 kind），沒有「CR 跟自己的 CRD 同 release」的先後問題，
 # 不需要 bootstrap。
 apiVersion: v2

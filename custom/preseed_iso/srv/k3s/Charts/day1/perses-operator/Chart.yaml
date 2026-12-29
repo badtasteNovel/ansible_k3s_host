@@ -1,0 +1,28 @@
+# perses-operator 的 wrapper chart（Charts 化規則見
+# ../argo-workflows/Chart.yaml 開頭）。day1.yaml.gotmpl 的
+# perses-operator release 指到這裡（release 的 needs:
+# kube-prometheus-stack 維持在 helmfile 層——datasource 要連 kps 裝出來
+# 的 Prometheus service）。
+#
+# templates/：Perses 本體＋PersesDatasource（perses.yaml）、storage-pvc
+# PersesDashboard（perses-dashboard.yaml，Files.Get 原樣讀 files/ 的
+# 靜態檔，繞開模板引擎——dashboard 的 seriesNameFormat 是 Perses 自己
+# 的字面雙大括號語法）、Perses Web UI 的 Ingress——原本由 day1.yml 的
+# task 建立，完整理由（含 2026-12-16 修正的 spec: {} 不會生出 server
+# pod、v1alpha1→v1alpha2、directUrl→proxy 三個 bug）見各檔案自己的
+# 註解。
+#
+# 全新叢集的第一次安裝：Perses 這些 CR 的 CRD 由同一個 release 的
+# perses-operator 子 chart 裝——同 argo-workflows wrapper 的 CRD 先後
+# 問題，由 day1.yml 的 bootstrap task 先讓 CRD 落地（原本的「等 Perses
+# CRD Established」等待跟著移到 helmfile 之前）。
+apiVersion: v2
+name: perses-operator
+description: >-
+  perses-operator 上游 chart＋Perses 實例/資料來源/dashboard/Ingress
+type: application
+version: 0.1.0
+dependencies:
+  - name: perses-operator
+    version: "0.5.0"
+    repository: https://perses.github.io/helm-charts

@@ -1,0 +1,15 @@
+# external-secrets 子 chart 本身沿用出廠預設（basic.yaml.gotmpl 的這個
+# release 原本就沒有帶任何 values）——這裡只有 wrapper 自己的
+# templates/cluster-secret-store.yaml 要用的值。
+#
+# openbaoServiceAlias：固定別名，每台 VM 永遠一樣（跟 day1.yaml.gotmpl
+# 把 dex 的 issuer 寫死 dex.svc.internal 同一個「值對每台 VM 永遠一樣，
+# 不值得從外面灌」的既有結論）——慣例上的單一事實來源是
+# /srv/ansible/var/global/service-aliases.yaml 的 openbao_service_alias，
+# 兩邊要一致；用別名不用裸 IP 的理由見該檔案開頭（IP literal 依
+# RFC 6066 不能放進 SNI 欄位，Caddy 的 on_demand 簽不出憑證）。
+openbaoServiceAlias: "openbao.svc.internal"
+# caddy-proxy 的 OpenBao 專用 TLS 埠（var/caddy-proxy.yaml 的
+# caddy_proxy_openbao_port，wg-cluster 子網限定）——原本 day0/1.yml 的
+# task 就是直接寫 8445 字面值，維持同一個待遇。
+openbaoPort: 8445

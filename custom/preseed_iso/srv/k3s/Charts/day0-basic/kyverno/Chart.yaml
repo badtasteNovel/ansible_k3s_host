@@ -1,0 +1,26 @@
+# kyverno 的 wrapper chart（2026-12-29 使用者定案的 Charts 化規則：
+# 「有我們自己 CR 的 release 包 wrapper——上游 chart 當 dependency、我們
+# 的 values 收進 wrapper 的 values.yaml、CR 放 templates/——沒有 CR 的
+# release 維持 helmfile 直呼上游」）。basic.yaml.gotmpl 的 kyverno
+# release 的 chart: 指到這個資料夾；templates/ 底下是六個多租戶
+# ValidatingPolicy（原本由 day0/1.yml 的 kubernetes.core.k8s task 逐一
+# 建立，各自的完整設計理由/real-bug 紀錄見各檔案自己的註解）。
+#
+# 全新叢集的第一次安裝順序問題：這些 ValidatingPolicy 的 CRD 由同一個
+# release 的 kyverno 子 chart 自己裝（而且是 templates 形式、不是 crds/
+# 資料夾）——helm 對同一次 install 的 manifest 做 kind 對映時 CRD 還不
+# 存在，直接失敗；helm-diff 的 render 預覽同理。所以 day0/1.yml 在
+# rest 波之前有「CRD 缺席就先用上游 chart 最小 bootstrap 裝一次」的
+# task（跟 day1.yml 既有的 dapr/kube-prometheus-stack bootstrap 完全
+# 同一個模式與理由，見該 task 的說明）——bootstrap 讓 CRD 落地，
+# helmfile 的 rest 波再把這個 release upgrade 成 wrapper 的最終形態。
+apiVersion: v2
+name: kyverno
+description: >-
+  kyverno 上游 chart＋本叢集的六個多租戶 ValidatingPolicy
+type: application
+version: 0.1.0
+dependencies:
+  - name: kyverno
+    version: "3.8.2"
+    repository: oci://ghcr.io/kyverno/charts

@@ -1,0 +1,26 @@
+# argo-events 的 wrapper chart（Charts 化規則見
+# ../argo-workflows/Chart.yaml 開頭）。day1.yaml.gotmpl 的 argo-events
+# release 指到這裡。templates/：EventBus（default）、forgejo-webhook
+# EventSource（github 型別、HMAC 驗證）、argo-webhook-secret
+# ExternalSecret、讓叢集外的 Forgejo 投遞得到 EventSource 的 Ingress
+# ——原本由 day1.yml 的 task 建立，完整設計理由見各檔案自己的註解——
+# 以及 argo-events-sa（Sensor 的執行身份 SA/ClusterRole/RoleBinding，
+# 2026-12-29 補移植，見 sensor-rbac.yaml：漏了它 Sensor 的 pod 會被
+# ServiceAccount admission 擋下、永遠起不來）。
+# Sensor CR 本體故意不在這裡（app-specific 的觸發邏輯，歸 lg-laravel 的
+# ci-pipeline chart）。
+#
+# 全新叢集的第一次安裝：EventBus/EventSource 的 CRD 由同一個 release
+# 的 argo-events 子 chart 裝（templates 形式）——同 argo-workflows
+# wrapper 的 CRD 先後問題，由 day1.yml 的 bootstrap task 先讓 CRD 落地。
+apiVersion: v2
+name: argo-events
+description: >-
+  argo-events 上游 chart＋Forgejo webhook 事件骨架
+  （EventBus/EventSource/HMAC Secret/投遞 Ingress）
+type: application
+version: 0.1.0
+dependencies:
+  - name: argo-events
+    version: "2.4.24"
+    repository: https://argoproj.github.io/argo-helm

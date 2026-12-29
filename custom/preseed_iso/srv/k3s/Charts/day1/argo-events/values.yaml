@@ -1,0 +1,10 @@
+# argo-events 子 chart 本身沿用出廠預設（day1.yaml.gotmpl 的這個
+# release 原本就沒有帶任何 values）——這裡只有 wrapper 自己的模板要用
+# 的值。
+#
+# argoWebhookHostname：Forgejo webhook 投遞用的固定 hostname（單一事實
+# 來源是 /srv/ansible/var/global/k3s-ingress.yaml 的
+# k3s_argo_webhook_hostname——走 Traefik 既有 NodePort 那條路的完整
+# 取捨見該檔案），由 day1.yml 透過 helmfile 的 --state-values-set 傳入，
+# 模板用 required 擋空值。
+argoWebhookHostname: ""

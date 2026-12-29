@@ -1,0 +1,11 @@
+# perses-operator 子 chart 本身沿用出廠預設（day1.yaml.gotmpl 的這個
+# release 原本就沒有帶任何 values）——這裡只有 wrapper 自己的模板要用
+# 的值。
+#
+# persesHostname：k3s-form 表單答案，day1.yml 透過 helmfile 的
+# --state-values-set 傳入；Ingress 模板用 required 擋空值。
+persesHostname: ""
+# PersesDatasource 的 proxy 目標（kube-prometheus-stack 的 Prometheus
+# Service，叢集內部 DNS 名稱——release 名稱固定是
+# kube-prometheus-stack，所以這個值每台 VM 都一樣）。
+prometheusUrl: "http://kube-prometheus-stack-prometheus.monitor.svc.cluster.local:9090"

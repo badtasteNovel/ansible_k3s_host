@@ -1,0 +1,28 @@
+# ArgoCD Web UI 的 Ingress（server.insecure=true 讓 backend 收明文，見
+# day1.yaml.gotmpl argocd release 自己的說明）。backend Service 名稱的
+# 推導：argo-cd 官方 chart 的 release name 是 "argocd"、chart name 是
+# "argo-cd"，兩者不同所以 fullname helper 不會省略，組出來是
+# "argocd-server"——跟 argo-workflows 那組「release name 等於 chart name
+# 時不疊字」的情況不同；這裡沒有實際驗證過，是照 helper 邏輯推的
+# （Unverified）。
+#
+# stage 的「不裝」由 helmfile 層的 installed: 閘門負責（見
+# sso-externalsecret.yaml 同一段說明）。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: argocd-server
+  namespace: argocd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ required "argocdHostname 必填（day1.yml 從 k3s-form 的答案傳入）" .Values.argocdHostname | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: argocd-server
+                port:
+                  number: 80

@@ -1,0 +1,25 @@
+# kyverno 子 chart 的 values——2026-12-29 從 basic.yaml.gotmpl 的 release
+# values 原樣搬進來（Charts 化，見 Chart.yaml 開頭），巢狀在依賴名稱
+# （kyverno）底下。內容與理由原封不動：
+kyverno:
+  # 參考專案跑 2 個 replica——這裡先降成 1，這台 VM 目前只有單一
+  # control-panel 節點，2 個 replica 不會提升可用性，只會多佔資源。
+  # 之後真的有多節點再調回來。
+  admissionController:
+    replicas: 1
+    crdWatcher: true
+  # 2026-12-16 使用者定案（2026-12-17 補充）：reports/cleanup 兩個
+  # controller 整個關掉——kyverno 完整版是 4 個 controller。這顆 cluster
+  # 的 kyverno 消費者只有 templates/ 底下的六個 ValidatingPolicy，全是
+  # admission 時期 Deny、background.enabled: false——沒有任何東西在用
+  # generate/mutate-existing/Audit 報表/CleanupPolicy。真機實測這兩個
+  # Deployment 合計佔 ~200Mi working set——2GB RAM 的 range VM 裝 basic
+  # 層時 apiserver 被 46 個巨型 CRD + 記憶體壓力聯手壓垮（CRD Establish
+  # 拖到 11 分鐘），砍掉這兩個是記憶體端的對症解法（安裝端的對症解法是
+  # day0/1.yml 的 --concurrency 1，完整 postmortem 見 basic.yaml.gotmpl
+  # kyverno release 的說明）。未來要用 Audit 模式報表時把
+  # reportsController 開回來即可。
+  reportsController:
+    enabled: false
+  cleanupController:
+    enabled: false

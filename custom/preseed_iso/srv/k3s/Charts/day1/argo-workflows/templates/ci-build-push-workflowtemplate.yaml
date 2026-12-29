@@ -1,0 +1,247 @@
+# ────────────────────── 通用的 ci-build-push WorkflowTemplate ──────────────────────
+#
+# 2026-12-24 使用者定案：「怎麼 build+push 到 Harbor」是跟任何 app 都無關
+# 的機械性操作，放這個 repo（control-panel/infra）合理；「決定 build
+# 什麼、什麼時候觸發」才是 app-specific 的決策，留給
+# /var/projects/lg-laravel 自己的 Sensor 用 workflowTemplateRef 指過來。
+# 這支 WorkflowTemplate 只負責前者。
+#
+# 參數分兩類，解決「control-panel 跟呼叫端時序完全不同」的問題——不是
+# 額外發明一套同步機制，是 Argo Workflows 自己原生的 arguments.parameters
+# 預設值機制：
+#   - control-panel 已知的靜態值（day1.yml 裝這個 chart 當下就渲染好，
+#     當成參數預設值）：harborRegistry/localProject/buildkitHost/
+#     forgejoHost——來源見 values.yaml 各 key 自己的說明。
+#   - 呼叫端（lg-laravel 的 Sensor，或任何手動送出的 Workflow）才知道的
+#     動態值：gitRepo/gitRevision/dockerfilePath/buildContext/imageName/
+#     imageTag/buildArgs——預設值留空，呼叫端用 workflowTemplateRef +
+#     arguments.parameters 覆寫，沒覆寫到的（上面那幾個靜態值）就原樣
+#     沿用這裡烤進去的預設。
+#
+# container env 的值是 Argo Workflows 自己的參數替換語法（workflow.
+# parameters 路徑包在雙大括號裡，workflow 執行時由 argo 求值）——跟 Helm
+# 模板語法撞同一種雙大括號，所以用 Helm 的反引號 raw string literal 包住
+# 原樣輸出（見 Chart.yaml 開頭的跳脫慣例說明）。
+#
+# buildctl 的 git context 語法是 <git-url>#<ref>[:<subdir>]（BuildKit
+# dockerfile frontend 原生支援 git URL 當 context，不需要額外的 git-clone
+# 步驟/image，context 本身的拉取由 buildkitd 自己處理）——
+# **`.git` 後綴是必要的，不是風格選擇（2026-12-24 真機撞到）**：BuildKit
+# 的 gitutil.ParseGitRef 對 https:// 開頭的 ref 只在路徑以 .git 結尾時才
+# 認定是 git repo，不然 dockerfile frontend 會退回「把 URL 當普通 HTTP
+# 檔案抓」的 tarball context（錯誤現場的 vertex 名稱是分辨關鍵：
+# `[internal] load remote build context` ＝走了 HTTP 下載那條路；真的 git
+# source 會叫 `load git source`）——當時抓到的是 Forgejo 對私有 repo 回的
+# 404，表面像認證問題，根因是 context 類型判定。
+#
+# 這裡用 https://oauth2:<token>@<host>/<repo>.git 這種把認證嵌進 URL 的
+# 形式帶 Forgejo token，比走 buildkit session 的 git 認證 provider 簡單、
+# 純 buildctl CLI 就做得到，不需要額外工具。basic-auth 使用者名用 oauth2
+# （lg-laravel 既有能跑的 CI 驗證過的前綴；第一版寫的 x-access-token 是
+# GitHub 慣例，Forgejo 認不認沒驗過，直接換成參考專案驗證過的）。token
+# 來自 argo-ci-secret（本 chart 的 ExternalSecret），用 container 的
+# env.valueFrom.secretKeyRef 注入，不出現在 Workflow 物件本身的任何欄位
+# 裡（kubectl get workflow -o yaml 看不到明文）。
+#
+# push 認證走 DOCKER_CONFIG 環境變數指向掛進去的 harbor-local-ci-pusher
+# dockerconfigjson——buildctl 的 registry 認證解析沿用 docker/cli 那套
+# config.json 查找邏輯，含 DOCKER_CONFIG 環境變數。
+#
+# **已知限制，故意不解決**：這個模板只掛 push 方向的憑證
+# （harbor-local-ci-pusher），不掛 pull 方向的（harbor-mirror-puller）——
+# 兩者認證的是同一個 host，docker config 格式一個 host 只能放一組帳密，
+# 沒辦法同時掛兩把。如果 Dockerfile 的 FROM 要拉同一個 local project 裡
+# 先前 push 過的 image（同一次 buildctl session 裡既要 pull 又要 push
+# 這個 host），現在的 push/pull 分流設計滿足不了——那種情境需要另開一個
+# 只掛 pull 憑證的模板、分兩次 buildctl 呼叫處理，或是重新考慮這把
+# push/pull 分流的決定。
+#
+# **Unverified（比這個 repo 其他 Unverified 項目更生、疊的假設更多）**：
+# buildctl 是否真的吃 DOCKER_CONFIG 這個環境變數、argo-ci-secret 的
+# token 範圍（write:repository）夠不夠權限 clone 私有 repo、buildkitd 端
+# （ci-daemon VM 的容器）經 pasta 出網拉 forgejo.svc.internal 的 git
+# clone 這整段（名稱解析靠 podman 以 host /etc/hosts 為底生成容器
+# hosts、443→8443 靠 hairpin OUTPUT DNAT、TLS 信任靠掛進去的
+# ca-certificates.crt——三個環節都有既有機制該接住，但都沒真機走過這條
+# 組合）。
+#
+# 已驗證（2026-12-24 真機）：BUILDKIT_HOST 維持 tcp:// 但**裸連必掛**——
+# caddy 在 8444 做 TLS 終止，buildctl 不帶 CA 的明文連線在 TLS handshake
+# 就死（"error reading server preface: EOF"，list workers 都過不了）。
+# 修法照 ci-daemon-install.yml 完工訊息早就寫的：位址 scheme 不是換
+# tls://，而是 global flag --tlscacert 疊在 tcp:// 上（放在 build 子指令
+# 之前），CA 用 trust-manager 投射進本 namespace 的 caddy-local-ca-bundle
+# Secret（跟 Harbor 同一張本地 CA，見下面 volumeMounts 的說明）。
+#
+# --registry-auth-tlscontext（2026-12-28 真機撞到才補）：push 時 registry
+# 回 401 + WWW-Authenticate 指向 token realm（https://<harborRegistry>/
+# service/token——realm 的 scheme 跟 harbor.yml 的 external_url 釘死
+# https，host 跟著請求的 Host 走，見 harbor.sh 裡 harbor_pull_caddy_image
+# 那段實機驗證過的說明；registry 位址去掉埠號改走裸 443 之後，Host 不帶
+# 埠號、realm 跟著不帶，跟 host=${HARBOR_REGISTRY} 的 lookup key
+# （req.Host，一樣不帶預設埠）自動對齊，不需要兩邊各自維護），而
+# BuildKit 的架構裡**這個 OAuth token 的抓取是經 session 委回給 client
+# 端（buildctl，就是這個 pod）自己做 HTTP 請求的，不是 buildkitd 做的**
+# ——所以 daemon 側的 CA 信任（ci-daemon-install.yml 的 buildkitd.toml +
+# 掛載的系統 bundle，管的是拿到 token 之後 daemon 自己發的 blob/manifest
+# push 請求，那半仍然需要、沒有白做）跟 --tlscacert（只管 buildctl↔
+# buildkitd 的 gRPC 那條 8444 連線）都碰不到這個請求，錯誤「x509:
+# certificate signed by unknown authority」正是 pod 裡 authprovider 的
+# HTTP client 不信任 caddy 本地 CA。這支 flag 是 buildkit 專門為這件事
+# 加的（v0.12 起，釘的 v0.32.2 有），CA 直接用 volumeMounts 本來就掛好
+# 的同一份。兩個真機撞過的語法坑：(1) **位置在 build 子指令之後，不是
+# global**——跟 --tlscacert（global，管 gRPC 連線）層級不同；放在 build
+# 之前直接噴 "flag provided but not defined"，v0.32.2 的 GLOBAL OPTIONS
+# 清單裡確實沒有它。(2) **host= 不帶 scheme**——官方文件範例帶 scheme，
+# 但對照 v0.32.2 原始碼（cmd/buildctl/build/registryauthtlscontext.go 的
+# ParseRegistryAuthTLSContext：map key 就是給的字串原樣，零正規化；
+# session/auth/authprovider/authprovider.go 的 tlsConfig：lookup key 是
+# req.Host，即不帶 scheme 的 host:port，miss 時 return nil, nil
+# **靜默**退回預設 transport），照文件範例帶 scheme 永遠 match 不到，
+# 症狀跟沒設一模一樣（x509 錯誤一字不變），真機燒掉一輪 build 才對原始
+# 碼確認出來。
+#
+# build-arg 的 http_proxy/https_proxy 指向 127.0.0.1:3128——2026-12-24
+# 補，讓 RUN 步驟（go mod download 之類）的出網經過 squid 的白名單稽核，
+# 不是直接連公網。這兩個是 buildkit dockerfile frontend 的 predefined
+# build arg（跟 podman build 的同名 build-arg 同一招，RUN 步驟自動吃
+# 到）。這些 RUN 步驟實際執行在 buildkitd（ci-daemon VM）自己的網路命名
+# 空間裡，不是這個 k3s workflow pod，而 ci-daemon 的 Quadlet 是
+# Network=pasta:-T,3128——容器內對 127.0.0.1:3128 的連線由 pasta 精準
+# 轉送到 host loopback 的 squid（第一版寫 10.90.0.1:3128 是錯的：那是
+# root 建的 rootful ansible-builder-network 的 gateway，rootless 的
+# ci-daemon 容器裡根本不存在這個位址，完整經過見 ci-daemon-install.yml
+# 的說明）。CA 信任已經在 ci-daemon-install.yml 解決（掛了 host 系統層
+# 合併過的 ca-certificates.crt，squid 的 CA 也在裡面），這裡只補「流量
+# 真的路由過去」那一半。
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: ci-build-push
+  namespace: argo-workflow
+spec:
+  entrypoint: build-push
+  # 2026-12-28 真機撞到的 RBAC bug：原本沒寫這個欄位，pod 落在
+  # argo-workflow namespace 的 default SA 上，Argo 的 executor（wait
+  # container）收尾時要回寫 workflowtaskresults 這個 CR，直接被拒——這個
+  # 錯單獨就足以把節點判成 Failed，就算 build 本身成功也一樣。
+  # argo-workflow 這個 SA 跟它綁的 Role（workflowtaskresults
+  # create/patch）都由 argo-workflows chart 建——但 SA 要
+  # day1.yaml.gotmpl 的 workflow.serviceAccount.create: true 才會生出來
+  # （同一天補的另一半，見該檔案的說明），Role/RoleBinding 則是 chart
+  # 預設就有。
+  serviceAccountName: argo-workflow
+  arguments:
+    parameters:
+      - name: harborRegistry
+        value: {{ .Values.harborRegistry | quote }}
+      - name: localProject
+        value: {{ required "harborLocalProject 必填（day1.yml 查 OpenBao 的 secret/harbor/local-ci-pusher 後傳入）" .Values.harborLocalProject | quote }}
+      - name: buildkitHost
+        value: {{ .Values.buildkitHost | quote }}
+      - name: forgejoHost
+        # 固定別名，wrapper values.yaml 的預設值（見該檔案的說明）
+        value: {{ .Values.forgejoHost | quote }}
+      - name: gitRepo
+        value: ""
+      - name: gitRevision
+        value: ""
+      - name: dockerfilePath
+        value: "Dockerfile"
+      - name: buildContext
+        value: "."
+      - name: imageName
+        value: ""
+      - name: imageTag
+        value: ""
+      # 2026-12-24 補——lg-laravel 那邊的 ci.sh 建 my-dev-php-base/
+      # my-php-base 時要注入 PHP_IMAGE=<digest 釘死的上游 tag> 當
+      # build-arg，但這個通用模板原本完全沒開放這個管道（只有
+      # http_proxy/https_proxy 兩個寫死的）。格式跟呼叫端一致：空白分隔
+      # 的多個 KEY=VALUE（buildctl 的 git context 語法本身也不含空白，
+      # 不衝突）；VALUE 裡本身若含空白會被錯誤拆開，目前沒做跳脫處理，
+      # 呼叫端自己避免即可。
+      - name: buildArgs
+        value: ""
+  templates:
+    - name: build-push
+      container:
+        image: {{ required "ciDaemonImage 必填（day1.yml 從 var/images.yaml 傳入）" .Values.ciDaemonImage | quote }}
+        command: ["sh", "-c"]
+        args:
+          - |
+            set -eu
+            IMAGE_REF="${HARBOR_REGISTRY}/${LOCAL_PROJECT}/${IMAGE_NAME}:${IMAGE_TAG}"
+            GIT_URL="https://oauth2:${FORGEJO_TOKEN}@${FORGEJO_HOST}/${GIT_REPO}.git"
+            if [ "${BUILD_CONTEXT}" = "." ]; then
+              CONTEXT_REF="${GIT_URL}#${GIT_REVISION}"
+            else
+              CONTEXT_REF="${GIT_URL}#${GIT_REVISION}:${BUILD_CONTEXT}"
+            fi
+            BUILD_ARG_OPTS=""
+            for kv in ${BUILD_ARGS}; do
+              BUILD_ARG_OPTS="${BUILD_ARG_OPTS} --opt build-arg:${kv}"
+            done
+            buildctl --addr "${BUILDKIT_HOST}" \
+              --tlscacert /etc/ssl/certs/caddy-local-ca/ca.crt \
+              build \
+              --registry-auth-tlscontext "host=${HARBOR_REGISTRY},ca=/etc/ssl/certs/caddy-local-ca/ca.crt" \
+              --frontend dockerfile.v0 \
+              --opt filename="${DOCKERFILE_PATH}" \
+              --opt context="${CONTEXT_REF}" \
+              --opt build-arg:http_proxy=http://127.0.0.1:3128 \
+              --opt build-arg:https_proxy=http://127.0.0.1:3128 \
+              ${BUILD_ARG_OPTS} \
+              --output type=image,name="${IMAGE_REF}",push=true
+        env:
+          - name: HARBOR_REGISTRY
+            value: {{ `"{{workflow.parameters.harborRegistry}}"` }}
+          - name: LOCAL_PROJECT
+            value: {{ `"{{workflow.parameters.localProject}}"` }}
+          - name: BUILDKIT_HOST
+            value: {{ `"{{workflow.parameters.buildkitHost}}"` }}
+          - name: FORGEJO_HOST
+            value: {{ `"{{workflow.parameters.forgejoHost}}"` }}
+          - name: GIT_REPO
+            value: {{ `"{{workflow.parameters.gitRepo}}"` }}
+          - name: GIT_REVISION
+            value: {{ `"{{workflow.parameters.gitRevision}}"` }}
+          - name: DOCKERFILE_PATH
+            value: {{ `"{{workflow.parameters.dockerfilePath}}"` }}
+          - name: BUILD_CONTEXT
+            value: {{ `"{{workflow.parameters.buildContext}}"` }}
+          - name: IMAGE_NAME
+            value: {{ `"{{workflow.parameters.imageName}}"` }}
+          - name: IMAGE_TAG
+            value: {{ `"{{workflow.parameters.imageTag}}"` }}
+          - name: BUILD_ARGS
+            value: {{ `"{{workflow.parameters.buildArgs}}"` }}
+          - name: DOCKER_CONFIG
+            value: /docker-config
+          - name: FORGEJO_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: argo-ci-secret
+                key: token
+        volumeMounts:
+          - name: push-auth
+            mountPath: /docker-config
+            readOnly: true
+          # caddy-proxy 本地 CA（trust-manager Bundle 投射到每個
+          # namespace 的 caddy-local-ca-bundle Secret，key ca.crt）——
+          # buildctl --tlscacert 指向它，掛法跟 day1.yaml.gotmpl
+          # argo-workflows release 的 SSL_CERT_FILE 同一套慣例（整顆
+          # Secret 掛目錄，不用 subPath）。
+          - name: caddy-local-ca
+            mountPath: /etc/ssl/certs/caddy-local-ca
+            readOnly: true
+      volumes:
+        - name: push-auth
+          secret:
+            secretName: harbor-local-ci-pusher
+            items:
+              - key: .dockerconfigjson
+                path: config.json
+        - name: caddy-local-ca
+          secret:
+            secretName: caddy-local-ca-bundle

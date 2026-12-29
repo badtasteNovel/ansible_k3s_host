@@ -1,0 +1,22 @@
+# argo-cd 的 wrapper chart（Charts 化規則見 ../argo-workflows/Chart.yaml
+# 開頭）。day1.yaml.gotmpl 的 argocd release 指到這裡（release 的
+# installed: deployEnvironment 閘門維持在 helmfile 層——stage 不裝
+# ArgoCD，整個 release 連同這個 wrapper 的 templates 一起不存在，所以
+# 這裡的模板不需要再各自帶 deployEnvironment 判斷）。
+#
+# templates/：argo-server-sso ExternalSecret（SSO client secret，跟
+# argo-workflows 共用同一組 Dex client）、argocd-server 的 Web UI
+# Ingress——原本由 day1.yml 的 task 建立，完整理由見各檔案自己的註解。
+# 這兩個都不是 argoproj CR（ExternalSecret 的 CRD 是 basic 層裝的、
+# Ingress 是核心 kind），沒有「CR 跟自己的 CRD 同 release」的先後問題，
+# 不需要 bootstrap。
+apiVersion: v2
+name: argocd
+description: >-
+  argo-cd 上游 chart＋SSO client secret 與 Web UI Ingress
+type: application
+version: 0.1.0
+dependencies:
+  - name: argo-cd
+    version: "9.7.1"
+    repository: https://argoproj.github.io/argo-helm

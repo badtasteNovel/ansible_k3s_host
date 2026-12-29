@@ -168,15 +168,30 @@ environments:
 repositories:
   - name: dapr
     url: https://dapr.github.io/helm-charts/
-  - name: argo
-    url: https://argoproj.github.io/argo-helm
   # 2026-12-16 從併進來的 monitor.yaml 一起搬過來
   - name: prometheus-community
     url: https://prometheus-community.github.io/helm-charts
-  - name: perses
-    url: https://perses.github.io/helm-charts
+  # argo/perses 兩個 repo 2026-12-29 起不在這裡宣告——那幾個 release 改指
+  # 本地 wrapper chart（見下面 releases 開頭的 Charts 化說明），上游
+  # repo URL 收進各 wrapper 的 Chart.yaml dependencies。
 
 releases:
+  # 2026-12-29 Charts 化（使用者定案的規則，跟 basic.yaml.gotmpl 同一
+  # 批）：**有我們自己 CR/資源的 release 改指本地 wrapper chart**（上游
+  # chart 當 dependency、原本寫在這裡的 values 收進 wrapper 的
+  # values.yaml、原本由 day1.yml 逐一建立的資源收進 wrapper 的
+  # templates/——路徑相對於這份 state 檔案所在目錄），**沒有的維持直呼
+  # 上游**。這份檔案裡：argo-workflows（CI 配套整組）、argo-events
+  # （webhook 事件骨架）、argocd（SSO Secret/Ingress）、
+  # argocd-image-updater（registry 憑證）、perses-operator（Perses CR
+  # 三件組/Ingress）包了 wrapper；dapr/kube-prometheus-stack 沒有我們的
+  # CR，維持原樣（它們既有的「CRD 第一次安裝 bootstrap」機制也原樣留在
+  # day1.yml，而且 bootstrap 清單因為 wrapper 化擴大了——wrapper 裡的
+  # CR 的 CRD 由同一個 release 的子 chart 以 templates 形式安裝，第一次
+  # 安裝的 kind 對映會失敗，見該 playbook bootstrap task 的說明）。
+  # wrapper 的執行期值（hostname/localProject/image pin…）由 day1.yml
+  # 的 --state-values-set 餵進來、在這裡轉成各 release 的 values；
+  # 每台 VM 固定的值直接住在各 wrapper 的 values.yaml。
   - name: dapr
     namespace: dapr-system
     createNamespace: true
@@ -207,159 +222,37 @@ releases:
   - name: argo-workflows
     namespace: argo-workflow
     createNamespace: true
-    chart: argo/argo-workflows
-    version: "2.0.1"
+    # 2026-12-29 Charts 化：wrapper——子 chart 的全部靜態 values
+    # （singleNamespace、workflow.serviceAccount、server 的 authModes/
+    # SSL_CERT_FILE/sso 整組，連同各自的 2026-12-23/28 real-bug 紀錄）搬
+    # 進 wrapper 的 values.yaml；本叢集的 CI 配套資源（ci-build-push
+    # WorkflowTemplate、Harbor push/pull 的 dockerconfigjson
+    # ExternalSecret、argo-ci-secret、ci-daemon-endpoint ConfigMap、
+    # ui-viewer 的 SSO RBAC、argo-workflow-ui-nginx、Web UI 的 Ingress）
+    # 搬進 wrapper 的 templates/（原本由 day1.yml 的 task 建立）。
+    # dex-argo-workflow-client 這個 ExternalSecret 刻意不在 wrapper 裡
+    # ——server pod 啟動期就要讀它（2026-12-24 真機死結），維持由
+    # day1.yml 在 helmfile 之前建＋等 ESO 同步，見 wrapper 的 Chart.yaml
+    # 開頭。
+    chart: ../Charts/day1/argo-workflows
     wait: true
     timeout: 120
     values:
-      # server.sso.clientId/clientSecret 的 secretRef 寫法照 argo-helm
-      # 官方慣例推出來——這個 chart 版本的真正 values.yaml schema沒有
-      # 逐一在這裡核對過，套用前建議先
-      # `helm show values argo/argo-workflows --version 2.0.1` 自己對一次，
-      # 跟本專案一路以來的 Unverified 慣例一致。
-      #
-      # singleNamespace: true——2026-12-23 查 /var/projects/lg-laravel 的
-      # deploy/values/argo-workflows/values.yaml 才抓到的真因,SSO 登入
-      # 成功後點進 UI 出現 "Failed to load version/info Error: {code:7,
-      # message:not allowed}"：controller/server 預設是叢集範圍,UI/API
-      # 預設查詢範圍是「所有 namespace」,但 SSO 登入者的 RoleBinding（下面
-      # argo-workflow-ui-viewer）刻意只綁在 argo-workflow 這一個
-      # namespace——兩者範圍對不上,跨 namespace 的查詢直接被 RBAC 拒絕。
-      # 這個專案的 workflow 本來就只跑在 argo-workflow 這一個 namespace,
-      # 開這個模式讓 controller 加 --namespaced、UI/API 預設查詢範圍收斂
-      # 成這一個 namespace,跟 RoleBinding 的範圍對齊。原封不動抄 lg-laravel
-      # 的做法與註解理由,不是這個專案自己推敲出來的。
-      - singleNamespace: true
-      # 2026-12-28 真機撞到的 RBAC bug 的其中一半（另一半在 day1.yml 的
-      # ci-build-push WorkflowTemplate，見該 task 的說明）：chart 預設
-      # workflow.serviceAccount.create 是 false——workflow.rbac.create
-      # 預設 true，所以 argo-workflows-workflow 這組 Role/RoleBinding
-      # （帶 executor 收尾回寫 workflowtaskresults CR 需要的
-      # create/patch 權限）一直都有建、也一直綁給名叫 argo-workflow 的
-      # SA，但那個 SA 本身從來不存在。後果：WorkflowTemplate 不寫
-      # serviceAccountName 時 pod 落在 default SA 上，executor 被
-      # 「cannot create workflowtaskresults」拒掉，build 成功節點也判
-      # Failed；補了 serviceAccountName 但不開這裡的 create，則換成
-      # pod 直接起不來（serviceaccount not found）。兩半都要。
-      # 用 `helm template`（本 chart 版本 2.0.1 + singleNamespace）驗證
-      # 過：開了之後 SA 會建在 release namespace、RoleBinding 的
-      # subject 正確指到它。
-      # 故意不抄 lg-laravel 同一個區塊的 pullSecrets——它需要是因為
-      # workflow pod 跑的是 Harbor local project 裡自己 build 的
-      # my-ci-runner image；這裡 workflow pod 的 image 是
-      # var/images.yaml 的 ci_daemon_image（docker.io/moby/buildkit），
-      # 由 host containerd 經 registries.yaml 的 Harbor mirror +
-      # host-level 的 mirror-puller 認證拉，pod 層不需要憑證。
-      - workflow:
-          serviceAccount:
-            create: true
-            name: "argo-workflow"
-      - server:
-          # authModes 要明寫包含 sso——2026-12-23 真機撞到的 real bug：
-          # server.sso.* 這整個區塊只是「SSO 有啟用的話，它的設定值」,
-          # 真正決定「要不要啟用 SSO」的是這個獨立欄位,chart 預設只有
-          # ["client"],兩者完全沒有自動連動。原本這裡沒寫這個欄位,
-          # argo-server 啟動 log 直接印 authModes=[client]／"SSO disabled"
-          # ——不是連線失敗、不是 Secret 讀不到,是根本沒被要求啟用,前面
-          # 修的 ESO mergePolicy、firewall-day1.sh.j2 的 NAT REDIRECT 全部
-          # 都是對的,只是從來沒機會被用到。保留 "client"（kubectl 外掛/CLI
-          # 既有的 token-based 認證方式),額外加 "sso" 給瀏覽器走 Dex 登入。
-          authModes: ["client", "sso"]
-          # 掛 caddy-local-ca-bundle 這個 Secret（day0/1.yml 的
-          # sync-caddy-local-ca Kyverno ClusterPolicy 複製進每個
-          # namespace 的那份，key 是 ca.crt）進 argo-server 容器,再用
-          # SSL_CERT_FILE 指過去——2026-12-23 真機撞到的第三層 real bug:
-          # authModes/sso.enabled 修好、防火牆 DNAT 也修好之後,argo-server
-          # 真的連到 Dex 做 OIDC discovery 了,但 TLS 驗證失敗："x509:
-          # certificate signed by unknown authority"——Caddy 的
-          # dex.svc.internal 走 `tls internal { on_demand }`,憑證是這個
-          # 專案自己的內部 CA 簽的,argo-server 這個泛用 Go 容器預設系統信任
-          # 清單裡當然沒有這張 CA。SSL_CERT_FILE 是 Go 的 crypto/x509 在
-          # Linux 上認的環境變數,设定後 Go 只信任這一個檔案列出的 CA（不會
-          # 自動跟系統原本的信任清單合併）——這裡可以接受,因為 argo-server
-          # 唯一會主動發起的對外 TLS 連線就是這個 OIDC discovery,沒有其他
-          # 需要系統原生信任清單的場景（連 k8s apiserver 走的是
-          # serviceaccount 掛載的 CA,不受這個環境變數影響）。
-          volumes:
-            - name: caddy-local-ca
-              secret:
-                secretName: caddy-local-ca-bundle
-          volumeMounts:
-            - name: caddy-local-ca
-              mountPath: /etc/ssl/certs/caddy-local-ca
-              readOnly: true
-          extraEnv:
-            - name: SSL_CERT_FILE
-              value: /etc/ssl/certs/caddy-local-ca/ca.crt
-          sso:
-            # enabled 一定要寫,2026-12-23 真機撞到的 real bug:
-            # `helm show values argo/argo-workflows --version 2.0.1` 查到
-            # 的真正 schema,server.sso 底下預設是 enabled: false——不是
-            # 「填了 issuer/clientId/clientSecret 就自動生效」,這個獨立
-            # 開關決定 chart 會不會把整個 sso 區塊渲染進
-            # argo-workflows-workflow-controller-configmap。沒寫這個欄位
-            # 的後果：ConfigMap 裡完全沒有 sso 這個 key（kubectl get
-            # configmap 驗證過),authModes 修好、--auth-mode=sso 真的被
-            # argo-server 收到之後,它去讀 configmap 卻找不到 sso 設定,
-            # 直接 panic "issuer empty"、pod crash-loop,比之前的 501 更
-            # 嚴重（501 至少 pod 是活的）。
-            enabled: true
-            # 不是用 tld 拼出 Dex 的 hostname（dex 接 tld 那種寫法）——那
-            # 是*猜測*的 Dex hostname,假設操作者從來沒把 dex_hostname 表單
-            # 改成預設值以外的東西,2026-12-11 使用者指出這個假設本身就是
-            # 問題：DNS/hostname 在這個專案是操作者填的,不能是任何東西
-            # （尤其這種被動抄一份、裝完就不會再更新的 k3s 設定）拿來識別
-            # 「這是 Dex」的唯一依據。這裡改成 dex.svc.internal——跟
-            # playbook/control-panel/debian/var/global/service-aliases.yaml
-            # 的 dex_service_alias 是同一個字面值,Caddy 的
-            # custom/preseed_iso/srv/caddy/sites.d/dex.caddy.j2 也同時比對
-            # 這個別名,不管操作者把 dex_hostname 改成什麼都一樣能解析到
-            # 同一個地方。寫死字面值、不是繞 .Values.dexServiceAlias 這種
-            # 間接引用——這個值對每一台 VM 永遠一樣,不是
-            # environments/default.yaml 那種「每台 VM 真的不同、要手填」的
-            # 資料。（這段註解刻意不寫字面的雙大括號語法：Helmfile 把整份
-            # .gotmpl 先當 Go template 跑,註解行也不例外,寫了就是真的
-            # 執行——dexServiceAlias 這個 key 在這份檔案的 .Values 裡根本
-            # 不存在,real bug：environments 補宣告之後第一次 helmfile
-            # build 就在這一行炸 "map has no entry for key"。CLAUDE.md
-            # 的 Template-render comment trap 講的就是這件事。）
-            # 這裡故意不寫 :8443——2026-12-23 真機撞到的 real bug 曾經一度
-            # 改成明寫 "https://dex.svc.internal:8443":argo-server pod 對
-            # 裸 443 的 issuer 做 OIDC discovery 時,443→8443 的 NAT
-            # REDIRECT 當時只認 wg-cluster/wg-basic 介面跟 lan_subnet 來源,
-            # 不認 pod 封包,封包被 ufw 默默 drop,SSO 初始化永遠失敗。但
-            # 使用者同一天定案改走更底層的修法:firewall-day1.sh.j2 的
-            # *nat 區塊直接補上 pod CIDR → 443/80 的 REDIRECT(見該檔案
-            # 自己的說明),裸 443 對 pod 封包也能正常轉成 8443 了,這裡才
-            # 改回原本的裸字面值——跟 dex-install.yml 的 config.yaml issuer
-            # 同步改回去(OIDC spec 要求兩邊 issuer 字串逐字相同)。
-            issuer: "https://dex.svc.internal"
-            # 2026-12-16 起不再用 .Values.tld 猜一個 argo-workflow.<tld>
-            # 佔位——argoWorkflowHostname 是操作者在 day1/apply.sh 透過
-            # k3s-form 表單真正填的值，day1.yml 的 helmfile apply 用
-            # --state-values-set 帶進來，見本檔開頭的完整說明。Dex 的
-            # redirectURI 目前還是字面值 "PLACEHOLDER"，這次沒有一起改
-            # （操作者手動接的既有設計，見 CLAUDE.md Dex 段），所以就算
-            # 這裡填的值是真的，SSO 流程這次之後還是跑不通，是已知、
-            # 刻意留下的缺口。
-            redirectUrl: "https://{{ .Values.argoWorkflowHostname }}/oauth2/callback"
-            clientId:
-              name: dex-argo-workflow-client
-              key: client_id
-            clientSecret:
-              name: dex-argo-workflow-client
-              key: client_secret
-    # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
-    # hook（kubectl apply 建兩個 ExternalSecret——dex-argo-workflow-client/
-    # harbor-local-ci-pusher——加一個 ConfigMap：ci-daemon-endpoint）——
-    # helmfile hook 裡塞 kubectl 指令，在這個專案已經有
-    # day1.yml 這支 playbook 的前提下，是相對不理想的實作
-    # （跟 CLAUDE.md「k8s 操作走 kubernetes.core，不要 kubectl+shell」
-    # 同一個原則，跟 basic.yaml.gotmpl 的 kyverno/eso 兩個 hook 同一批
-    # 決定、同一天動手）。這三個資源現在改由 day1.yml 的
-    # helmfile apply 之後接的三個 kubernetes.core.k8s task 建立，完整
-    # 內容（client_secret 走 eso 同步、client_id 字面值、ci-daemon
-    # 別名/SNI 的理由）見該 playbook 自己的任務。
+      # 只剩執行期值：hostname 是 k3s-form 表單答案、localProject 回頭查
+      # OpenBao、兩個 image pin 來自 var/images.yaml、nodeLocalDnsIp 來自
+      # var/k3s.yaml——全部由 day1.yml 的 --state-values-set 餵進來（單一
+      # 事實來源維持在原處，不在 wrapper 的 values.yaml 抄第二份）。
+      # redirectUrl 是子 chart 的值，巢狀在依賴名稱底下深層合併進
+      # wrapper values.yaml 的同一個 sso 區塊。
+      - argoWorkflowHostname: "{{ .Values.argoWorkflowHostname }}"
+        harborLocalProject: "{{ .Values.harborLocalProject }}"
+        ciDaemonImage: "{{ .Values.ciDaemonImage }}"
+        uiNginxImage: "{{ .Values.uiNginxImage }}"
+        nodeLocalDnsIp: "{{ .Values.nodeLocalDnsIp }}"
+        argo-workflows:
+          server:
+            sso:
+              redirectUrl: "https://{{ .Values.argoWorkflowHostname }}/oauth2/callback"
 
   # ── argo-events（hook with forgejo）：EventBus/EventSource 只搭
   #    最小骨架——參考專案的 argo-ci（EventBus/EventSource/Sensor/
@@ -371,10 +264,17 @@ releases:
   - name: argo-events
     namespace: argo-events
     createNamespace: true
-    chart: argo/argo-events
-    version: "2.4.24"
+    # 2026-12-29 Charts 化：wrapper——EventBus/EventSource（github 型別、
+    # HMAC 驗證）/argo-webhook-secret ExternalSecret/投遞 Ingress 搬進
+    # wrapper 的 templates/（原本由 day1.yml 的 task 建立，下面那段搬遷
+    # 史註解描述的設計本身沒有變，完整內容見各模板自己的註解）。
+    chart: ../Charts/day1/argo-events
     wait: true
     timeout: 120
+    values:
+      # Forgejo webhook 投遞用的固定 hostname（var/global/
+      # k3s-ingress.yaml），day1.yml 的 --state-values-set 餵進來。
+      - argoWebhookHostname: "{{ .Values.argoWebhookHostname }}"
     # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
     # hook（kubectl apply 建 EventBus(default)/EventSource(forgejo-webhook)，
     # 再加一段 bash + curl + jq，FORGEJO_REPO_PATH 有帶時向 Forgejo 註冊
@@ -696,8 +596,11 @@ releases:
 
   - name: perses-operator
     namespace: monitor
-    chart: perses/perses-operator
-    version: "0.5.0"
+    # 2026-12-29 Charts 化：wrapper——Perses 本體/PersesDatasource/
+    # storage-pvc PersesDashboard/Perses 的 Ingress 搬進 wrapper 的
+    # templates/（原本由 day1.yml 的 task 建立；下面那段 2026-12-16 的
+    # 三個 bug 修正紀錄描述的內容本身沒有變，完整版見各模板自己的註解）。
+    chart: ../Charts/day1/perses-operator
     # operator 的 admission webhook 憑證由 cert-manager 簽發（跟參考
     # 專案 perses task 自己的說明一致）——cert-manager 這個 release 住在
     # basic.yaml.gotmpl（另一份 state 檔），helmfile 的 needs 只能引用
@@ -710,6 +613,12 @@ releases:
       - kube-prometheus-stack
     wait: true
     timeout: 180
+    values:
+      # Perses Web UI 的 hostname（k3s-form 表單答案），day1.yml 的
+      # --state-values-set 餵進來——2026-12-29 起 Perses 的 Ingress 住在
+      # wrapper 的 templates/，這個值變成 release values 的一部分（本檔
+      # 開頭「perses_hostname 不需要餵進 helmfile」那段舊說明自此失效）。
+      - persesHostname: "{{ .Values.persesHostname }}"
     # 下面三個 CR（Perses 本體、PersesDatasource、PersesDashboard）
     # 2026-12-16 起改由 day1.yml 的 kubernetes.core.k8s task 建立，不再
     # 是這個 release 的 postsync hook——跟其餘所有層的 hook→playbook
@@ -742,8 +651,13 @@ releases:
   - name: argocd
     namespace: argocd
     createNamespace: true
-    chart: argo/argo-cd
-    version: "9.7.1"
+    # 2026-12-29 Charts 化：wrapper——子 chart 的靜態 values
+    # （server.insecure、oidc.config 整段，連同理由）搬進 wrapper 的
+    # values.yaml；argo-server-sso ExternalSecret 跟 Web UI 的 Ingress
+    # 搬進 wrapper 的 templates/（原本由 day1.yml 的 task 建立）。stage
+    # 的「不裝」維持靠下面的 installed: 閘門——整個 release 連同 wrapper
+    # 的 templates 一起不存在，模板自己不用再判斷。
+    chart: ../Charts/day1/argocd
     # 2026-12-16 定案：production/range 裝、stage 不裝，靠
     # .Values.deployEnvironment（--state-values-set 帶進來的三選一原始
     # 字面值），不是 .Environment.Name——見本檔開頭的完整說明。
@@ -769,52 +683,24 @@ releases:
     wait: true
     timeout: 300
     values:
-      # server.insecure: true——跟 Harbor/Forgejo/RustFS/Perses 這些既有
-      # 後端同一個慣例：TLS 一律在 caddy-proxy 那一層終止，backend 走
-      # 明文，不要讓 argo-cd-server 自己再做一層它預設會做的
-      # HTTP→HTTPS（自簽憑證）redirect，不然 Ingress 轉進來的明文請求
-      # 會被導向它自己那個外面連不到的自簽 HTTPS，見 argocdHostname 這個
-      # Ingress 自己的說明。
-      #
-      # configs.cm."oidc.config"——直接用 ArgoCD 原生支援的通用 OIDC
-      # 設定去接外部 Dex（不是啟用 argo-cd chart 自己內建的 dex-server
-      # 元件——那是 ArgoCD 官方 chart 自帶的另一個 Dex 代理層，給「沒有
-      # 現成 OIDC IdP」的情境用；這裡的 Dex 本來就已經是外部現成的，不
-      # 需要再疊一層）。clientSecret 用 ArgoCD 自己的
-      # `$<secret-name>:<key>` 語法指到下面 day1.yml 建的
-      # argo-server-sso 這個 Secret，不是把密文直接寫進這份 ConfigMap。
-      # clientID 用字面值 "argo-workflows"，不是走 Secret——這個值對每台
-      # VM 永遠一樣、不是機密（跟 var/dex.yaml 的 dex_client_id 同一個
-      # 字面值），見 dex-install.yml 開頭那段「ArgoCD 共用 argo-workflows
-      # 這組 Dex client」的完整說明。issuer 用 dex_service_alias 同一個
-      # 固定別名（dex.svc.internal），跟 argo-workflows 的 SSO issuer
-      # 同一招。
-      #
-      # Unverified：configs.cm/configs.params 這兩個 key 路徑、
-      # oidc.config 的 YAML 結構（name/issuer/clientID/clientSecret/
-      # requestedScopes）都是照 ArgoCD 官方文件推出來的，沒有在這個
-      # 全新叢集上實際測過；`$<secret-name>:<key>` 這個引用語法會不會
-      # 要求那個 Secret 的 key 名稱完全比對（這裡用 client-secret，連字
-      # 號不是底線）也沒驗證過。
-      - configs:
-          params:
-            server.insecure: true
-          cm:
-            url: "https://{{ .Values.argocdHostname }}"
-            "oidc.config": |
-              name: Dex
-              # 不寫 :8443,同一個理由,見上面 argo-workflows release 的
-              # sso.issuer 那段完整說明——firewall-day1.sh.j2 已經把裸 443
-              # 對 pod 封包的 NAT REDIRECT 補上了,不用在這裡明寫高位埠。
-              issuer: https://dex.svc.internal
-              clientID: argo-workflows
-              clientSecret: $argo-server-sso:client-secret
-              requestedScopes: ["openid", "profile", "email", "groups"]
+      # 只剩執行期值（k3s-form 表單答案）：wrapper 模板的 Ingress host 用
+      # 頂層的 argocdHostname，子 chart 的 configs.cm.url 巢狀在依賴名稱
+      # 底下深層合併進 wrapper values.yaml 的 configs.cm（oidc.config/
+      # server.insecure 那組靜態值住在那邊）。
+      - argocdHostname: "{{ .Values.argocdHostname }}"
+        argo-cd:
+          configs:
+            cm:
+              url: "https://{{ .Values.argocdHostname }}"
 
   - name: argocd-image-updater
     namespace: argocd
-    chart: argo/argocd-image-updater
-    version: "1.4.0"
+    # 2026-12-29 Charts 化：wrapper——子 chart 的全部 values（config.
+    # registries/SSL_CERT_FILE/caddy-local-ca-bundle 掛載那組，全是每台
+    # VM 固定的值）搬進 wrapper 的 values.yaml；local-registry-auth
+    # ExternalSecret（dockerconfigjson）搬進 wrapper 的 templates/
+    # （原本由 day1.yml 的 task 建立）。
+    chart: ../Charts/day1/argocd-image-updater
     # needs 單純記錄真正的依賴關係（image-updater 要連 argocd 的
     # repo-server/API，也要等 argocd release 的 createNamespace 先把
     # argocd namespace 生出來，trust-manager 的 Bundle 才有東西可以
@@ -830,43 +716,12 @@ releases:
     installed: {{ ne .Values.deployEnvironment "stage" }}
     wait: true
     timeout: 120
-    values:
-      - image:
-          pullPolicy: IfNotPresent
-        config:
-          registries:
-            - name: harbor
-              api_url: https://harbor.svc.internal
-              prefix: harbor.svc.internal
-              credentials: pullsecret:argocd/local-registry-auth
-        extraEnv:
-          - name: SSL_CERT_FILE
-            value: /etc/ssl/certs/harbor-ca.crt
-        volumes:
-          - name: harbor-ca
-            secret:
-              # trust-manager 的 Bundle 投射進 argocd namespace 的那份
-              # Secret，見本檔開頭的說明——不是這裡另外建的。名字是
-              # caddy-local-ca-bundle，不是 caddy-local-ca（來源 Secret
-              # 的名字）。
-              secretName: caddy-local-ca-bundle
-        volumeMounts:
-          - name: harbor-ca
-            mountPath: /etc/ssl/certs/harbor-ca.crt
-            subPath: ca.crt
-            readOnly: true
-    # 2026-12-16 使用者定案：這個 release 原本在這裡掛了一個 postsync
-    # hook（kubectl apply 建 local-registry-auth 這個 dockerconfigjson
-    # 格式的 ExternalSecret，給 image-updater 的
-    # config.registries[].credentials 讀）——同一批搬遷、同一個理由，見
-    # 上面 argo-workflows release 自己的說明。原本為了讓 ESO 自己的 Go
-    # template 語法（sprig 的 b64enc 等，在 ESO controller 同步時才求
-    # 值）活過 Helmfile 的 Go template pass，這裡用了一個把整段包成
-    # raw string literal 的跳脫技巧；現在這個 ExternalSecret 改由
-    # day1.yml 的 kubernetes.core.k8s task 建立，改用 Jinja2
-    # 原生的 {% raw %}...{% endraw %} 區塊標記，不再需要那個土炮跳脫
-    # 法，跟 day0/1.yml 的 kyverno ClusterPolicy 那個 task 同一招，完整
-    # 內容見該 playbook 自己的任務。
+    # local-registry-auth ExternalSecret 的歷史：2026-12-16 從這裡的
+    # postsync hook 搬進 day1.yml 的 kubernetes.core.k8s task，2026-12-29
+    # 再搬進 wrapper 的 templates/（Charts 化）——ESO 自己的 Go template
+    # 語法在 wrapper 模板裡用 Helm 的反引號 raw string literal 跳脫
+    # （chart 檔案不經過 Jinja2，也不經過 Helmfile 的 Go template pass，
+    # 只剩 Helm 自己這一層），完整內容見該模板自己的註解。
 
 # Unverified：
 #   - installed: 欄位依 .Values.deployEnvironment 切換安裝/解除安裝

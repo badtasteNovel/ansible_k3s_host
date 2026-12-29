@@ -1,0 +1,109 @@
+# ────────────────────────── 執行期才知道的值 ──────────────────────────
+# day1.yml 透過 helmfile 的 --state-values-set → day1.yaml.gotmpl 的
+# release values 傳入；消費它們的模板用 required 擋空值。不要在這裡填
+# 預設值——單一事實來源分別是 k3s-form 表單（hostname）、OpenBao 的
+# secret/harbor/local-ci-pusher（harborLocalProject）、
+# /srv/ansible/var/images.yaml（兩個 image pin）、var/k3s.yaml
+# （nodeLocalDnsIp），理由見 day1.yaml.gotmpl 對應 release 的說明。
+argoWorkflowHostname: ""
+harborLocalProject: ""
+ciDaemonImage: ""
+uiNginxImage: ""
+nodeLocalDnsIp: ""
+
+# ──────────────────────── wrapper 自己的固定字面值 ────────────────────────
+# 每台 VM 都一樣的值（跟子 chart 的 sso.issuer 寫死 dex.svc.internal
+# 同一個既有結論）。
+#
+# harborRegistry：2026-12-28 起不帶 :8443——image ref/push 目的地、
+# dockerconfigjson 的 auth key、buildkitd.toml 的 registry key、token
+# realm 四個地方都以這個 host 字串對齊（NAT 轉埠機制見
+# firewall-day1.sh.j2 pod CIDR → 443/80 REDIRECT 那段）。
+harborRegistry: "harbor.svc.internal"
+# buildctl client 連 ci-daemon buildkitd 的位址——跟 ci-daemon-endpoint
+# ConfigMap 同一個字面值，一處宣告兩處引用。
+buildkitHost: "tcp://ci-daemon.svc.internal:8444"
+# ci-build-push 的 forgejoHost 預設參數——固定別名（慣例上的單一事實
+# 來源是 var/global/service-aliases.yaml 的 forgejo_service_alias，兩邊
+# 要一致），不是操作者可能改掉的 forgejo_hostname 表單值。
+forgejoHost: "forgejo.svc.internal"
+
+# ────────────────── argo-workflows 子 chart 的 values ──────────────────
+# 2026-12-29 從 day1.yaml.gotmpl 的 release values 原樣搬進來（Charts
+# 化），巢狀在依賴名稱底下。唯一留在 helmfile 那邊的子 chart 值是
+# server.sso.redirectUrl（執行期 hostname，helmfile 的 release values
+# 深層合併進來）。內容與理由原封不動：
+argo-workflows:
+  # singleNamespace: true——2026-12-23 查 /var/projects/lg-laravel 的
+  # deploy/values/argo-workflows/values.yaml 才抓到的真因，SSO 登入成功
+  # 後點進 UI 出現 "Failed to load version/info (code:7, not allowed)"：
+  # controller/server 預設是叢集範圍，UI/API 預設查詢範圍是「所有
+  # namespace」，但 SSO 登入者的 RoleBinding（templates/ui-viewer-rbac）
+  # 刻意只綁在 argo-workflow 這一個 namespace——兩者範圍對不上，跨
+  # namespace 的查詢直接被 RBAC 拒絕。這個專案的 workflow 本來就只跑在
+  # argo-workflow 一個 namespace，開這個模式讓 controller 加
+  # --namespaced、UI/API 查詢範圍收斂成這一個 namespace，跟 RoleBinding
+  # 的範圍對齊。原封不動抄 lg-laravel 的做法與註解理由。
+  singleNamespace: true
+  # 2026-12-28 真機撞到的 RBAC bug 的其中一半（另一半是 ci-build-push
+  # 的 serviceAccountName，見該模板的說明）：chart 預設
+  # workflow.serviceAccount.create 是 false——workflow.rbac.create 預設
+  # true，所以 argo-workflows-workflow 這組 Role/RoleBinding（帶
+  # executor 收尾回寫 workflowtaskresults CR 需要的 create/patch 權限）
+  # 一直都有建、也一直綁給名叫 argo-workflow 的 SA，但那個 SA 本身從來
+  # 不存在。兩半都要。用 helm template（2.0.1 + singleNamespace）驗證
+  # 過：開了之後 SA 會建在 release namespace、RoleBinding 的 subject
+  # 正確指到它。故意不抄 lg-laravel 同一區塊的 pullSecrets——這裡
+  # workflow pod 的 image 由 host containerd 經 registries.yaml 的
+  # Harbor mirror 拉，pod 層不需要憑證。
+  workflow:
+    serviceAccount:
+      create: true
+      name: "argo-workflow"
+  server:
+    # authModes 要明寫包含 sso——2026-12-23 真機撞到的 real bug：
+    # server.sso.* 只是「SSO 有啟用的話的設定值」，真正決定要不要啟用的
+    # 是這個獨立欄位，chart 預設只有 ["client"]，兩者完全沒有自動連動。
+    # 保留 "client"（kubectl 外掛/CLI 的 token-based 認證），額外加
+    # "sso" 給瀏覽器走 Dex 登入。
+    authModes: ["client", "sso"]
+    # 掛 caddy-local-ca-bundle（trust-manager Bundle 投射進每個
+    # namespace 的那份，key ca.crt），SSL_CERT_FILE 指過去——2026-12-23
+    # 真機第三層 real bug：argo-server 對 Dex 做 OIDC discovery 時 TLS
+    # 驗證失敗（x509: unknown authority）——Caddy 的 dex.svc.internal 走
+    # tls internal，憑證是本專案自己的內部 CA 簽的。SSL_CERT_FILE 讓 Go
+    # 只信任這一個檔案（不跟系統清單合併）——可接受：argo-server 唯一
+    # 主動發起的對外 TLS 連線就是這個 discovery（連 apiserver 走的是
+    # serviceaccount 掛載的 CA，不受影響）。
+    volumes:
+      - name: caddy-local-ca
+        secret:
+          secretName: caddy-local-ca-bundle
+    volumeMounts:
+      - name: caddy-local-ca
+        mountPath: /etc/ssl/certs/caddy-local-ca
+        readOnly: true
+    extraEnv:
+      - name: SSL_CERT_FILE
+        value: /etc/ssl/certs/caddy-local-ca/ca.crt
+    sso:
+      # enabled 一定要寫——2026-12-23 真機 real bug：chart 預設
+      # enabled: false，不是「填了 issuer/clientId/clientSecret 就自動
+      # 生效」；沒寫的後果是 ConfigMap 裡完全沒有 sso 這個 key，
+      # argo-server 收到 --auth-mode=sso 之後讀不到設定直接 panic
+      # "issuer empty"、crash-loop。
+      enabled: true
+      # 固定別名 dex.svc.internal，不是用 tld 拼出來猜的 Dex hostname
+      # ——操作者填的 dex_hostname 不能拿來當識別依據（2026-12-11 使用者
+      # 定案）。故意不寫 :8443——pod 打裸 443 由 firewall-day1.sh.j2 的
+      # pod CIDR → 443 REDIRECT 轉到 8443（2026-12-23 真機驗證過），跟
+      # dex-install.yml 的 config.yaml issuer 逐字相同（OIDC spec 要求）。
+      issuer: "https://dex.svc.internal"
+      # redirectUrl 不在這裡——執行期 hostname，由 helmfile 的 release
+      # values 合併進來（day1.yaml.gotmpl），缺值會讓該處的模板求值炸錯。
+      clientId:
+        name: dex-argo-workflow-client
+        key: client_id
+      clientSecret:
+        name: dex-argo-workflow-client
+        key: client_secret

@@ -1,0 +1,42 @@
+# ──────────────────── wrapper 自己的固定字面值 ────────────────────
+# harborRegistry：跟 argo-workflows wrapper 的同名 value 同一個字串、
+# 同一個 2026-12-28「四處對齊、裸 443」的結論——image-updater 的
+# api_url/prefix 跟 local-registry-auth 的 dockerconfigjson auth key
+# 都讀這裡，一處宣告。
+harborRegistry: "harbor.svc.internal"
+
+# ────────────── argocd-image-updater 子 chart 的 values ──────────────
+# 2026-12-29 從 day1.yaml.gotmpl 的 release values 原樣搬進來（Charts
+# 化），巢狀在依賴名稱底下。內容與理由原封不動：
+#
+# registries 的 api_url/prefix 跟上面 harborRegistry 概念上是同一個
+# host，但 values 檔案裡沒辦法引用自己的其他 key——這裡維持字面值，
+# 改的時候三處（這兩個欄位＋上面的 harborRegistry）要一起動。
+# credentials 的 pullsecret 指到 templates/ 的 local-registry-auth。
+# Unverified：argocd-image-updater 1.4.0 的 config.registries schema
+# 沒在真實叢集上測過（舊有 caveat 原樣沿用）。
+argocd-image-updater:
+  image:
+    pullPolicy: IfNotPresent
+  config:
+    registries:
+      - name: harbor
+        api_url: https://harbor.svc.internal
+        prefix: harbor.svc.internal
+        credentials: pullsecret:argocd/local-registry-auth
+  extraEnv:
+    - name: SSL_CERT_FILE
+      value: /etc/ssl/certs/harbor-ca.crt
+  volumes:
+    - name: harbor-ca
+      secret:
+        # trust-manager 的 Bundle 投射進 argocd namespace 的那份
+        # Secret——名字是 caddy-local-ca-bundle，不是 caddy-local-ca
+        # （來源 Secret 的名字），理由見 day0-basic/trust-manager 的
+        # templates/bundle.yaml real-bug 說明。
+        secretName: caddy-local-ca-bundle
+  volumeMounts:
+    - name: harbor-ca
+      mountPath: /etc/ssl/certs/harbor-ca.crt
+      subPath: ca.crt
+      readOnly: true

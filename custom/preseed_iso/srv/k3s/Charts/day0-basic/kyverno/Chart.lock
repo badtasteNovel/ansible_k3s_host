@@ -1,0 +1,6 @@
+dependencies:
+- name: kyverno
+  repository: oci://ghcr.io/kyverno/charts
+  version: 3.8.2
+digest: sha256:cf7edbb6324d5793d9467c7962370c9e73e4654b9d18b6c1570b14ab8ce1a0c9
+generated: "2026-12-29T11:30:08.975235283+08:00"

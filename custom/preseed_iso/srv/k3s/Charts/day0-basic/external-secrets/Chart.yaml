@@ -1,0 +1,26 @@
+# external-secrets（ESO）的 wrapper chart（Charts 化規則見
+# ../kyverno/Chart.yaml 開頭）。basic.yaml.gotmpl 的 external-secrets
+# release 指到這裡；templates/cluster-secret-store.yaml 是連 OpenBao 的
+# ClusterSecretStore CR（原本由 day0/1.yml 的 task 建立）。
+#
+# ESO 要用的兩個 bootstrap Secret（openbao-k3s-token、caddy-local-ca）
+# 刻意**不**在這個 chart：內容是執行期才讀回來的機密（OpenBao 現場核發
+# 的 token、slurp 來的 caddy root.crt），走 helm values 會讓 token 在
+# release record 的 Secret 裡多留一份持久副本——它們維持由 day0/1.yml
+# 在 helmfile 之前直接建（該 playbook 的執行順序保證這個 CR 一 apply
+# 就能直接 Ready）。結構上它們也永遠不能自己變成 ExternalSecret——
+# 不可能透過一條還沒建立的橋去取得建橋材料。
+#
+# 全新叢集的第一次安裝：ClusterSecretStore 的 CRD 由同一個 release 的
+# external-secrets 子 chart 裝（templates 形式）——同 kyverno wrapper
+# 的 CRD 先後問題，由 day0/1.yml 的 bootstrap task 先讓 CRD 落地。
+apiVersion: v2
+name: external-secrets
+description: >-
+  external-secrets（ESO）上游 chart＋連 OpenBao 的 ClusterSecretStore
+type: application
+version: 0.1.0
+dependencies:
+  - name: external-secrets
+    version: "2.9.0"
+    repository: https://charts.external-secrets.io

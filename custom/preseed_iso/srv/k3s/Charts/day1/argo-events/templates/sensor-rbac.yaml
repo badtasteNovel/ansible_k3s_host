@@ -1,0 +1,50 @@
+# Sensor 的執行身份——照抄參考專案 deploy/helm/infra/argo-ci/templates/
+# sensor-rbac.yaml（2026-12-29 補移植：lg-laravel 的 ci-pipeline Sensor 寫死
+# spec.template.serviceAccountName: argo-events-sa，並明言「假設 base-infra
+# 已經裝好共用的一份，只消費、不重裝」——但這組 RBAC 從來沒被移植進這個
+# repo，Sensor CR 本身建得進去，argo-events controller 幫它生 pod 時卻被
+# ServiceAccount admission 擋下（serviceaccount "argo-events-sa" not
+# found），Sensor 永遠起不來）。
+#
+# Sensor 觸發時要在 argo-workflow namespace 建立 Workflow 物件，這是
+# argo-events 這邊自己的 ServiceAccount——跟 argo-workflows chart 自動建立、
+# 給 Workflow pod 執行期用的 argo-workflow SA 是兩個不同身份，不能共用
+# （一個是「誰能建立 Workflow」，一個是「Workflow 跑起來後能碰什麼」）。
+#
+# Sensor CR 本體仍然故意不在這裡（app-specific 的觸發邏輯，歸 lg-laravel
+# 的 ci-pipeline chart，見 eventbus.yaml 的說明）；這組 RBAC 是「機制」那
+# 半——泛用、不分專案，所有 agent 的 Sensor 共用同一個執行身份。
+#
+# RoleBinding 跨 namespace 落在 argo-workflow（helm 照 manifest 的
+# metadata.namespace 安裝，不受 release namespace 影響——跟 lg-laravel 的
+# ci-pipeline 同款）；argo-workflow namespace 由 day0/install.yml 預建，
+# 且 day1.yaml.gotmpl 裡 argo-workflows release 排在 argo-events 之前
+# （--concurrency 1 依序），順序無虞。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: argo-events-sa
+  namespace: argo-events
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: argo-events-sa
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows"]
+    verbs: ["create", "get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argo-events-sa
+  namespace: argo-workflow
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: argo-events-sa
+subjects:
+  - kind: ServiceAccount
+    name: argo-events-sa
+    namespace: argo-events

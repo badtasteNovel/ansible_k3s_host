@@ -1,0 +1,23 @@
+# trust-manager 子 chart 的 values——2026-12-29 從 basic.yaml.gotmpl 的
+# release values 原樣搬進來（Charts 化，見 Chart.yaml 開頭）。完整的
+# 設計理由（為什麼 app.trust.namespace 是 external-secrets、為什麼
+# secretTargets 用 allow-list 而不是全開、authorizedSecrets 的名字為
+# 什麼是 caddy-local-ca-bundle 不是來源 Secret 的名字）見
+# basic.yaml.gotmpl 的 trust-manager release 註解與
+# templates/bundle.yaml 自己的 real-bug 說明——兩邊的名字要一起維護。
+trust-manager:
+  app:
+    trust:
+      # 來源 Secret caddy-local-ca 本來就建在 external-secrets namespace
+      # （day0/1.yml 建的，ESO 的 ClusterSecretStore 也讀同一份），沒有
+      # 理由為了 trust-manager 再複製一份到別的 namespace。
+      namespace: external-secrets
+  secretTargets:
+    # trust-manager 預設不允許 Bundle 投射成 Secret（chart 刻意要求顯式
+    # 開啟）；allow-list 鎖死只能投射這一個名字，不是
+    # authorizedSecretsAll 那種全開。
+    enabled: true
+    authorizedSecrets:
+      - caddy-local-ca-bundle
+  crds:
+    enabled: true

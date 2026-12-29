@@ -11,13 +11,12 @@
 
   vars_files:
     - /srv/ansible/var/k3s.yaml
-    # 2026-12-15 補上——eso release 的 ClusterSecretStore 原本直接打
-    # wg_cluster_vm_address 這個裸 IP 連 OpenBao，改成用
-    # openbao_service_alias（走 node-local-dns 的 hosts plugin 解析成同一
-    # 個位址），理由見 service-aliases.yaml 開頭同一天的說明：k3s 側連線
-    # 要帶 SNI，Caddy 的 on_demand 才簽得出吻合的憑證，裸 IP 連線沒有 SNI
-    # 這條路。跟 day0/install.yml 掛這份檔案是同一個理由。
-    - /srv/ansible/var/global/service-aliases.yaml
+    # service-aliases.yaml 2026-12-29 起不再掛——這支 playbook 原本唯一
+    # 消費的 openbao_service_alias（ClusterSecretStore 的 server 位址，
+    # 2026-12-15 從裸 IP 改成別名的 SNI 理由見該檔案開頭）已經以固定
+    # 預設值的身分住進 external-secrets wrapper chart 的 values.yaml
+    # （每台 VM 永遠一樣的值；兩邊的字面值要跟 service-aliases.yaml
+    # 保持一致）。
 
   tasks:
     # ────────────────────────── 前提：k3s 已經活著 ──────────────────────────
@@ -57,13 +56,12 @@
     #
     # 2026-12-16：原本這裡兩波 invocation 都要帶
     # --state-values-set openbao_service_alias=...（eso release 的
-    # ClusterSecretStore hook 要吃這個值）——現在 basic.yaml.gotmpl 已經
-    # 不再有任何 hooks/.Values 引用（kyverno/eso 的 kubectl apply 邏輯
-    # 全部搬進這支 playbook，見下面對應的 task），這兩個
-    # --state-values-set 也跟著拿掉。openbao_service_alias 這個事實來源
-    # 沒有變，還是上面 vars_files 掛的 service-aliases.yaml，只是消費者
-    # 從「helmfile 的 .Values」換成「下面這支 playbook 自己的 ansible
-    # 變數」。
+    # ClusterSecretStore hook 要吃這個值）——當時 hook 邏輯搬進這支
+    # playbook，--state-values-set 跟著拿掉。2026-12-29 Charts 化後
+    # ClusterSecretStore 又搬進 external-secrets wrapper chart 的
+    # templates/，openbao_service_alias 以固定預設值的身分住在該 wrapper
+    # 的 values.yaml（每台 VM 永遠一樣），basic.yaml.gotmpl 依然沒有任何
+    # .Values 引用、兩波 invocation 依然不需要任何 --state-values-set。
     # --concurrency 1（兩波 invocation 都帶）——2026-12-16 real bug 的
     # 對症修法：helmfile 預設**平行**裝一次 invocation 裡所有選中的
     # release，wave: rest 那波是 kyverno + reloader + external-secrets +
@@ -238,17 +236,176 @@
       become: true
       tags: [rest]
 
+    # ────────── wrapper charts 的 CRD bootstrap（2026-12-29 Charts 化） ──────────
+    #
+    # basic 層的 kyverno/trust-manager/external-secrets 三個 release 改指
+    # 本地 wrapper chart（basic.yaml.gotmpl releases 開頭的說明；我們的
+    # ValidatingPolicy/Bundle/ClusterSecretStore 住在各 wrapper 的
+    # templates/）——這三個 CR 的 CRD 全由各自的子 chart 以 templates
+    # 形式安裝，全新叢集第一次裝時 helm/helm-diff 對同一次安裝的 CR 做
+    # kind 對映直接失敗。跟 day1.yml 的 dapr/kps bootstrap 完全同一個
+    # 模式：CRD 缺席就先用**上游** chart（不是 wrapper——wrapper 含 CR，
+    # 一樣會炸）裝一次讓 CRD 落地，下面 rest 波的 helmfile 再 upgrade 成
+    # wrapper 的最終形態（helm 允許 upgrade 換 chart）。重跑時 CRD 已
+    # 存在，整段跳過。bootstrap values 跟 wrapper values.yaml 的子 chart
+    # 段落保持一致（kyverno 的 slim 設定），讓後續 upgrade 的差異最小；
+    # trust-manager 的 bootstrap 排在 prereq 波之後（它 render 期就要吃
+    # cert-manager 的 CRD，上面的 Established 等待已經保證存在）。
+    # chart 版本跟各 wrapper Chart.yaml 的 dependencies 釘同一個，改版本
+    # 要兩邊一起動。
+    - name: '確認 kyverno/external-secrets/trust-manager 自己的 CRD 是否已經存在'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        name: "{{ item.self_crd }}"
+      register: k3s_basic_self_crd_bootstrap_check
+      loop: "{{ k3s_basic_self_crd_bootstrap_releases }}"
+      loop_control:
+        label: "{{ item.name }}"
+      vars:
+        # OCI chart 的 chart_ref 直接寫完整 oci:// 位址、不帶
+        # chart_repo_url；一般 repo 的寫法同 day1.yml 的 bootstrap 清單
+        # （chart_ref 只放純 chart 名稱，見該處的 real-bug 說明）。
+        k3s_basic_self_crd_bootstrap_releases:
+          - name: kyverno
+            chart_ref: oci://ghcr.io/kyverno/charts/kyverno
+            chart_version: "3.8.2"
+            namespace: kyverno
+            self_crd: validatingpolicies.policies.kyverno.io
+            bootstrap_values:
+              admissionController:
+                replicas: 1
+                crdWatcher: true
+              reportsController:
+                enabled: false
+              cleanupController:
+                enabled: false
+          - name: external-secrets
+            chart_ref: external-secrets
+            chart_repo_url: "https://charts.external-secrets.io"
+            chart_version: "2.9.0"
+            namespace: external-secrets
+            self_crd: clustersecretstores.external-secrets.io
+          - name: trust-manager
+            chart_ref: oci://quay.io/jetstack/charts/trust-manager
+            chart_version: "v0.19.0"
+            namespace: cert-manager
+            self_crd: bundles.trust.cert-manager.io
+            bootstrap_values:
+              app:
+                trust:
+                  namespace: external-secrets
+              secretTargets:
+                enabled: true
+                authorizedSecrets:
+                  - caddy-local-ca-bundle
+              crds:
+                enabled: true
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
+    - name: '只有第一次（CRD 還不存在）才用 kubernetes.core.helm 裝一次 bootstrap，純粹讓 CRD 落地（理由見上面的說明）'
+      kubernetes.core.helm:
+        name: "{{ item.item.name }}"
+        chart_ref: "{{ item.item.chart_ref }}"
+        chart_repo_url: "{{ item.item.chart_repo_url | default(omit) }}"
+        chart_version: "{{ item.item.chart_version }}"
+        release_namespace: "{{ item.item.namespace }}"
+        create_namespace: true
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        wait: true
+        values: "{{ item.item.bootstrap_values | default({}) }}"
+      loop: "{{ k3s_basic_self_crd_bootstrap_check.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: (item.resources | default([])) | length == 0
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+
+    # bootstrap 剛把 CRD 裝進去，但 rest 波的 helm-diff/helm 對 wrapper
+    # 的 render 需要 CRD 在 discovery 上真的可解析——跟上面 cert-manager
+    # CRD 的 Established 等待同一個 race class（原本「等 Bundle CRD」排
+    # 在 rest apply 之後、建 Bundle CR 之前；Charts 化後 CR 跟著 release
+    # 一起裝，等待提前到這裡、連同另外兩個 wrapper 的 CRD 一起等）。
+    - name: '等待 wrapper charts 的 CR 需要的 CRD 進入 Established'
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        api_version: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        name: "{{ item }}"
+      register: k3s_basic_wrapper_crd
+      until: >-
+        k3s_basic_wrapper_crd.resources[0].status.conditions
+        | selectattr('type', 'equalto', 'Established')
+        | selectattr('status', 'equalto', 'True')
+        | list | length > 0
+      retries: 12
+      delay: 5
+      loop:
+        - validatingpolicies.policies.kyverno.io
+        - clustersecretstores.external-secrets.io
+        - bundles.trust.cert-manager.io
+      loop_control:
+        label: "{{ item }}"
+      delegate_to: ansible_runner_host
+      become: true
+      tags: [rest]
+      changed_when: false
+
+    # ────────── 認養：舊版 day0/1.yml 建立的資源改由 wrapper releases 納管 ──────────
+    #
+    # helm 拒絕接手「已存在但不屬於任何 release」的資源——已經用舊版
+    # day0/1.yml（kubernetes.core.k8s 時代）建過這些資源的叢集，要先
+    # patch 上目標 release 的 Helm 所有權標記，下面 rest 波的 upgrade 才
+    # 願意納管。資源不存在（全新叢集）時 patch 失敗是正常情況
+    # （failed_when: false），helm 會自己建。cluster-scoped 資源的
+    # release_ns 一樣填該 release 自己的 namespace。
+    # Unverified：認養流程沒在真機上跑過。
+    - name: '認養舊版 day0/1.yml 建立的資源（打上各 wrapper release 的 Helm 所有權標記，資源不存在時失敗無妨，見上面的說明）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: patched
+        definition:
+          apiVersion: "{{ item.api_version }}"
+          kind: "{{ item.kind }}"
+          metadata:
+            name: "{{ item.name }}"
+            labels:
+              app.kubernetes.io/managed-by: Helm
+            annotations:
+              meta.helm.sh/release-name: "{{ item.release }}"
+              meta.helm.sh/release-namespace: "{{ item.release_ns }}"
+      delegate_to: ansible_runner_host
+      become: true
+      failed_when: false
+      tags: [rest]
+      loop:
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: prevent-namespace-collision, release: kyverno, release_ns: kyverno }
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: enforce-agent-node-pinning, release: kyverno, release_ns: kyverno }
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: restrict-external-secret-source-path-in-agent-namespace, release: kyverno, release_ns: kyverno }
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: block-cluster-external-secret-from-agent, release: kyverno, release_ns: kyverno }
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: enforce-agent-ci-cr-ownership, release: kyverno, release_ns: kyverno }
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: enforce-agent-cd-cr-ownership, release: kyverno, release_ns: kyverno }
+        - { api_version: trust.cert-manager.io/v1alpha1, kind: Bundle, name: caddy-local-ca-bundle, release: trust-manager, release_ns: cert-manager }
+        - { api_version: external-secrets.io/v1, kind: ClusterSecretStore, name: openbao, release: external-secrets, release_ns: external-secrets }
+      loop_control:
+        label: "{{ item.kind }}/{{ item.name }} → {{ item.release }}"
+
     # ────────────────────────── wave: rest（其餘 release） ──────────────────────────
     #
     # 這時 cnpg/cert-manager 已經在前面的 task 真正裝完（含 CRD
-    # Established），這次 invocation 的 diff/render 不會再撞見不存在的
+    # Established），三個 wrapper 的 CRD 也已經 bootstrap 落地並
+    # Established，這次 invocation 的 diff/render 不會再撞見不存在的
     # CRD；openbao-k3s-token/caddy-local-ca 這兩個 Secret 也已經在上面
-    # 建好，下面建 ClusterSecretStore 的 task 一跑就能直接變成 Ready，
-    # 不會卡 NotReady。trust-manager 2026-12-17 也從 prereq 搬進這一波
-    # ——它的 chart 跟 plugin-barman-cloud 一樣在 render 期就要吃
-    # cert-manager 的 CRD（真機全新叢集第一次裝就撞到 diff 階段
-    # no matches for kind Certificate），見 basic.yaml.gotmpl 該 release
-    # 自己的說明。
+    # 建好，external-secrets wrapper 裡的 ClusterSecretStore 一 apply
+    # 就能直接變成 Ready，不會卡 NotReady。trust-manager 2026-12-17 從
+    # prereq 搬進這一波——它的 chart 跟 plugin-barman-cloud 一樣在
+    # render 期就要吃 cert-manager 的 CRD（真機全新叢集第一次裝就撞到
+    # diff 階段 no matches for kind Certificate），見 basic.yaml.gotmpl
+    # 該 release 自己的說明。
     - name: 'basic 層 wave: rest（helmfile --selector wave=rest --concurrency 1 apply——kyverno、plugin-barman-cloud、trust-manager、reloader、external-secrets，循序安裝，理由見上面 prereq 那波的 --concurrency 說明）'
       tags: [rest]
       ansible.builtin.command: >-
@@ -263,112 +420,6 @@
       become: true
       changed_when: true
 
-    # 2026-12-17 新增，同日從 wave: prereq 之後搬到 wave: rest apply 之後
-    # ——trust-manager 這個 release 改標 wave: rest（理由見上面 rest 那波
-    # 的說明），這個等待自然跟著排在它真正被安裝之後。等的理由不變：
-    # helm --wait 只保證它自己的 Deployment 健康，不保證 Bundle 這個 CRD
-    # 已經能被*下面這支 playbook 自己*的 kubernetes.core.k8s task 解析
-    # ——跟上面 cert-manager 那個等待是同一個 race class，只是這次等的
-    # 不是另一個 Helm release 的 render 階段，是這支 playbook 自己接下來
-    # 要建的 Bundle CR。
-    - name: '等待 trust-manager 的 Bundle CRD 進入 Established'
-      kubernetes.core.k8s_info:
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        api_version: apiextensions.k8s.io/v1
-        kind: CustomResourceDefinition
-        name: bundles.trust.cert-manager.io
-      register: k3s_basic_trust_manager_crd
-      until: >-
-        k3s_basic_trust_manager_crd.resources[0].status.conditions
-        | selectattr('type', 'equalto', 'Established')
-        | selectattr('status', 'equalto', 'True')
-        | list | length > 0
-      retries: 12
-      delay: 5
-      delegate_to: ansible_runner_host
-      become: true
-      tags: [rest]
-      changed_when: false
-
-    # ────────────── basic 層的 k8s 資源本體：/srv/k3s/Charts/day0-basic ──────────────
-    #
-    # （2026-12-29 使用者定案，跟 day1.yml 的 Charts 化同一批）wave: rest
-    # 之後原本用 8 個 kubernetes.core.k8s task 逐一建的叢集資源——
-    # trust-manager 的 caddy-local-ca-bundle Bundle、六個 Kyverno 多租戶
-    # ValidatingPolicy（prevent-namespace-collision/
-    # enforce-agent-node-pinning/
-    # restrict-external-secret-source-path-in-agent-namespace/
-    # block-cluster-external-secret-from-agent/
-    # enforce-agent-ci-cr-ownership/enforce-agent-cd-cr-ownership）、ESO
-    # 的 openbao ClusterSecretStore——全部收進 /srv/k3s/Charts/day0-basic
-    # 這個 chart（templates/ 按資源類別分 kyverno/、trust-manager/、eso/
-    # 三個資料夾），一次 helm upgrade --install。每個資源的完整設計理由
-    # /real-bug 紀錄（Bundle 的 source=target 驗證衝突、Kyverno CEL
-    # context 的兩顆地雷……）跟著搬進各自的模板檔案，沒有遺失。
-    #
-    # 上面的 openbao-k3s-token/caddy-local-ca 兩個 Secret 刻意**不**進
-    # chart：內容是執行期才讀回來的機密（OpenBao 現場核發的 token、
-    # slurp 來的 root.crt），走 helm values 會讓 token 多一份持久副本留
-    # 在 release record 的 Secret 裡，而且它們必須在 wave: rest 之前就
-    # 存在——跟 day1.yml 留下 openbao-token-reviewer 同一個判準（「要讀
-    # 值回來用／值是現場生的」留 playbook，「宣告完就結束」進 chart）。
-    # 完整切法說明見 chart 自己的 Chart.yaml 開頭。
-    #
-    # release 記錄放 kube-system：這 8 個資源全是 cluster-scoped，沒有
-    # 「資源所在的 namespace」可以放，挑一個一定存在、永遠不會被刪的。
-    # 排在上面「等 Bundle CRD Established」之後：chart 裡的
-    # ValidatingPolicy/Bundle/ClusterSecretStore 三種 CRD 都是 rest 那波
-    # 的 release 裝的，helm 安裝時會對 API server 驗證 manifest。
-    #
-    # 認養（adoption）task：helm 拒絕接手「已存在但不屬於任何 release」
-    # 的資源——已經用舊版 day0/1.yml 建過這些資源的叢集要先 patch 上
-    # Helm 所有權標記；資源不存在（全新叢集）時 patch 失敗是正常情況
-    # （failed_when: false），helm 會自己建。Unverified：認養流程、chart
-    # 的真機 apply 都沒跑過（helm lint/template 驗過 render：8 份
-    # manifest，CEL 運算式原樣保留）。
-    - name: '認養舊版 day0/1.yml 建立的 basic 層資源（打上 day0-basic release 的 Helm 所有權標記，資源不存在時失敗無妨，見上面的說明）'
-      kubernetes.core.k8s:
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        state: patched
-        definition:
-          apiVersion: "{{ item.api_version }}"
-          kind: "{{ item.kind }}"
-          metadata:
-            name: "{{ item.name }}"
-            labels:
-              app.kubernetes.io/managed-by: Helm
-            annotations:
-              meta.helm.sh/release-name: day0-basic
-              meta.helm.sh/release-namespace: kube-system
-      delegate_to: ansible_runner_host
-      become: true
-      failed_when: false
-      tags: [rest]
-      loop:
-        - { api_version: trust.cert-manager.io/v1alpha1, kind: Bundle, name: caddy-local-ca-bundle }
-        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: prevent-namespace-collision }
-        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: enforce-agent-node-pinning }
-        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: restrict-external-secret-source-path-in-agent-namespace }
-        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: block-cluster-external-secret-from-agent }
-        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: enforce-agent-ci-cr-ownership }
-        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: enforce-agent-cd-cr-ownership }
-        - { api_version: external-secrets.io/v1, kind: ClusterSecretStore, name: openbao }
-      loop_control:
-        label: "{{ item.kind }}/{{ item.name }}"
-
-    - name: '裝 day0-basic chart（helm upgrade --install 收斂語意，冪等——openbao-k3s-token/caddy-local-ca 已在上面建好，ClusterSecretStore 一 apply 就能直接變成 Ready，不會卡 NotReady）'
-      kubernetes.core.helm:
-        name: day0-basic
-        chart_ref: /srv/k3s/Charts/day0-basic
-        release_namespace: kube-system
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        wait: true
-        values:
-          openbaoServiceAlias: "{{ openbao_service_alias }}"
-      delegate_to: ansible_runner_host
-      become: true
-      tags: [rest]
-
     # ────────────────────────── 收尾 ──────────────────────────
     #
     # 不自刪——跟 day0/install.yml 同一個理由：這種「要不要重新
@@ -378,6 +429,6 @@
       ansible.builtin.debug:
         msg:
           - "basic 層已部署完成（kyverno、cnpg、plugin-barman-cloud、cert-manager、trust-manager、reloader、external-secrets）。"
-          - "ESO 的 ClusterSecretStore 應該已經是 Ready——openbao-k3s-token/caddy-local-ca 這兩個 Secret 由這支 playbook 自動建立（執行期機密，刻意不進 chart），ClusterSecretStore 本體則在 day0-basic chart 裡，不需要任何手動步驟。"
-          - "helmfile releases 以外的叢集資源（trust-manager 的 caddy-local-ca-bundle Bundle、六個 Kyverno ValidatingPolicy、ESO 的 openbao ClusterSecretStore）2026-12-29 起收進 /srv/k3s/Charts/day0-basic 這個 chart（templates/ 按 kyverno/trust-manager/eso 分類），由這支 playbook 用 kubernetes.core.helm 裝；已經用舊版建過這些資源的叢集，重跑時由「認養」task 自動補上 Helm 所有權標記後接手納管。六個 policy：前四個照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount），後兩個是 2026-12-28 本專案自己的（agent 的 ci-pipeline / argocd-apps 部署權的所有權隔離＋Application 的 AppProject 圍堵，見 chart 各模板的說明）。2026-12-17 起不再是提前備好的 inert 基礎設施：day2 的 create-sa.yml（~/k3s/day2/create-sa.sh）建的 SA/namespace 就是這個形狀，policy 會真的生效。"
+          - "ESO 的 ClusterSecretStore 應該已經是 Ready——openbao-k3s-token/caddy-local-ca 這兩個 Secret 由這支 playbook 自動建立（執行期機密，刻意不進 chart），ClusterSecretStore 本體在 external-secrets 的 wrapper chart 裡（/srv/k3s/Charts/day0-basic/external-secrets），不需要任何手動步驟。"
+          - "2026-12-29 Charts 化（使用者定案）：kyverno/trust-manager/external-secrets 三個 release 改指 /srv/k3s/Charts/day0-basic/ 底下的 wrapper chart（上游 chart 當 dependency、values 收進各 wrapper 的 values.yaml、六個 Kyverno ValidatingPolicy＋caddy-local-ca-bundle Bundle＋openbao ClusterSecretStore 收進各 wrapper 的 templates/），仍由 helmfile 統一呼叫；沒有我們 CR 的 release（cnpg/plugin-barman-cloud/cert-manager/reloader）維持直呼上游。全新叢集的 CRD 先後問題由 rest 波前的 bootstrap task 接住；已經用舊版建過這些資源的叢集，重跑時由「認養」task 自動補上各 release 的 Helm 所有權標記後接手納管。六個 policy：前四個照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount），後兩個是 2026-12-28 本專案自己的（agent 的 ci-pipeline / argocd-apps 部署權的所有權隔離＋Application 的 AppProject 圍堵，見 wrapper 各模板的說明）。2026-12-17 起不再是提前備好的 inert 基礎設施：day2 的 create-sa.yml（~/k3s/day2/create-sa.sh）建的 SA/namespace 就是這個形狀，policy 會真的生效。"
           - "下一步：day1 層（含 2026-12-16 併入的 monitor：kube-prometheus-stack + perses-operator）用 ~/bootstrap/k3s/day1/apply.sh（root 執行，會先問 Perses/argo-workflows 要用的 hostname，再自己做前提檢查、讀 -e 環境名稱）。"

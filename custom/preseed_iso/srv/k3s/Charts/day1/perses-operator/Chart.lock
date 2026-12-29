@@ -1,0 +1,6 @@
+dependencies:
+- name: perses-operator
+  repository: https://perses.github.io/helm-charts
+  version: 0.5.0
+digest: sha256:9741581637dafad97823dd667c03439368f65368b2afbeb801a542d1abfc5517
+generated: "2026-12-29T11:30:31.528352466+08:00"

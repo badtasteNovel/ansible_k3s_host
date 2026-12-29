@@ -1,5 +1,0 @@
-# 這個 chart 目前沒有任何可調的值——dex-argo-workflow-client 的每個欄位
-# 都是固定字面值（client_id 是固定的 "argo-workflows"、OpenBao 路徑
-# dex/argo-workflow 是 dex-install.yml 寫死的慣例路徑）。保留這個檔案是
-# helm chart 的標準結構，之後真的有值要開放再加進來。
-{}

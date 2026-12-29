@@ -1,0 +1,22 @@
+# trust-manager 的 wrapper chart（Charts 化規則見 ../kyverno/Chart.yaml
+# 開頭——有我們的 CR 就包 wrapper）。basic.yaml.gotmpl 的 trust-manager
+# release 指到這裡；templates/bundle.yaml 是 caddy 本地 CA 全域分發的
+# Bundle CR（原本由 day0/1.yml 的 task 建立，完整的取捨/real-bug 紀錄
+# 見該模板自己的註解）。
+#
+# 全新叢集的第一次安裝：Bundle 的 CRD 由同一個 release 的 trust-manager
+# 子 chart 裝（templates 形式）——同 kyverno wrapper 的 CRD 先後問題，
+# 由 day0/1.yml 的 bootstrap task 先讓 CRD 落地（bootstrap 排在 prereq
+# 波之後：trust-manager 的 chart 在 render 期就要吃 cert-manager 的
+# CRD——它會替自己的 webhook render Certificate/Issuer CR，2026-12-17
+# 真機撞過，這也是它被標 wave: rest 的原因，見 basic.yaml.gotmpl）。
+apiVersion: v2
+name: trust-manager
+description: >-
+  trust-manager 上游 chart＋caddy 本地 CA 全域分發的 Bundle CR
+type: application
+version: 0.1.0
+dependencies:
+  - name: trust-manager
+    version: "v0.19.0"
+    repository: oci://quay.io/jetstack/charts

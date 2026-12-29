@@ -1,0 +1,39 @@
+# argo-workflows 的 wrapper chart（2026-12-29 Charts 化規則：有我們自己
+# CR/資源的 release 包 wrapper——上游 chart 當 dependency、values 收進
+# wrapper 的 values.yaml、資源放 templates/；沒有的維持 helmfile 直呼
+# 上游）。day1.yaml.gotmpl 的 argo-workflows release 指到這裡。
+#
+# templates/ 的內容（原本由 day1.yml 的 kubernetes.core.k8s task 逐一
+# 建立，各自的完整設計理由/real-bug 紀錄見各檔案自己的註解）：
+#   - ui-viewer-rbac.yaml            SSO 登入者的代理身份（SA/RBAC/token）
+#   - harbor-externalsecrets.yaml    buildctl push/pull 的 dockerconfigjson
+#   - argo-ci-secret-externalsecret.yaml  CI 的 Forgejo token
+#   - ci-daemon-endpoint-configmap.yaml
+#   - ci-build-push-workflowtemplate.yaml 通用 build+push 模板
+#   - ui-nginx.yaml / files/ui-nginx-default.conf  dark-mode/SSE 反代
+#   - ingress.yaml                   Web UI 的對外 Ingress
+#
+# **dex-argo-workflow-client ExternalSecret 刻意不在這個 chart**：
+# argo-server pod「啟動期」就要讀它（2026-12-24 真機死結），而 helm 的
+# kind 排序把未知 kind（ExternalSecret）排在 Deployment 之後、也等不了
+# ESO 的非同步同步——放進同一個 release 等於把「Secret 必須先於 pod
+# 存在」這個硬時序交給 crash-loop 重試碰運氣。它維持由 day1.yml 在
+# helmfile 之前建立＋明確等 ESO 同步完成，見該 playbook 的說明。
+#
+# 全新叢集的第一次安裝：ci-build-push（WorkflowTemplate CR）的 CRD 由
+# 同一個 release 的 argo-workflows 子 chart 裝（templates 形式）——helm
+# 對同一次 install 做 kind 對映時 CRD 還不存在會直接失敗，helm-diff 的
+# render 預覽同理。day1.yml 的 CRD bootstrap task（跟既有 dapr/kps
+# bootstrap 同一個模式）會在 CRD 缺席時先用上游 chart 裝一次讓 CRD
+# 落地，helmfile 再 upgrade 成這個 wrapper 的最終形態。
+apiVersion: v2
+name: argo-workflows
+description: >-
+  argo-workflows 上游 chart＋本叢集的 CI 配套
+  （ci-build-push、Harbor 憑證、ui-nginx、SSO RBAC、Ingress）
+type: application
+version: 0.1.0
+dependencies:
+  - name: argo-workflows
+    version: "2.0.1"
+    repository: https://argoproj.github.io/argo-helm

@@ -1,0 +1,20 @@
+# argocd-image-updater 的 wrapper chart（Charts 化規則見
+# ../argo-workflows/Chart.yaml 開頭）。day1.yaml.gotmpl 的
+# argocd-image-updater release 指到這裡（installed: deployEnvironment
+# 閘門跟 argocd release 一樣維持在 helmfile 層）。
+#
+# templates/：local-registry-auth ExternalSecret（dockerconfigjson，
+# image-updater 查 Harbor registry digest 用的憑證——放這個 wrapper 而
+# 不是 argocd wrapper，因為消費者是 image-updater 自己的
+# config.registries）。ExternalSecret 的 CRD 是 basic 層裝的，沒有
+# 「CR 跟自己的 CRD 同 release」的先後問題，不需要 bootstrap。
+apiVersion: v2
+name: argocd-image-updater
+description: >-
+  argocd-image-updater 上游 chart＋Harbor registry 憑證的 ExternalSecret
+type: application
+version: 0.1.0
+dependencies:
+  - name: argocd-image-updater
+    version: "1.4.0"
+    repository: https://argoproj.github.io/argo-helm

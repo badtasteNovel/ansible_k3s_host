@@ -243,16 +243,16 @@
     # ValidatingPolicy/Bundle/ClusterSecretStore 住在各 wrapper 的
     # templates/）——這三個 CR 的 CRD 全由各自的子 chart 以 templates
     # 形式安裝，全新叢集第一次裝時 helm/helm-diff 對同一次安裝的 CR 做
-    # kind 對映直接失敗。跟 day1.yml 的 dapr/kps bootstrap 完全同一個
-    # 模式：CRD 缺席就先用**上游** chart（不是 wrapper——wrapper 含 CR，
-    # 一樣會炸）裝一次讓 CRD 落地，下面 rest 波的 helmfile 再 upgrade 成
-    # wrapper 的最終形態（helm 允許 upgrade 換 chart）。重跑時 CRD 已
-    # 存在，整段跳過。bootstrap values 跟 wrapper values.yaml 的子 chart
-    # 段落保持一致（kyverno 的 slim 設定），讓後續 upgrade 的差異最小；
+    # kind 對映直接失敗。跟 day1.yml 的 bootstrap 完全同一個模式：CRD
+    # 缺席就對專用的 /srv/k3s/helmfile/day1-basic.yaml（release 全指
+    # **上游** chart——wrapper 含 CR，一樣會炸——機制/values/版本 pin 的
+    # 完整說明見該檔案開頭）用 --selector 裝一次讓 CRD 落地，下面 rest
+    # 波的 helmfile 再把同名 release upgrade 成 wrapper 的最終形態。重跑
+    # 時 CRD 已存在，整段跳過——絕對不能無條件對 day1-basic.yaml 跑
+    # apply（會把已是最終形態的 release 降級回 bootstrap values）。
     # trust-manager 的 bootstrap 排在 prereq 波之後（它 render 期就要吃
     # cert-manager 的 CRD，上面的 Established 等待已經保證存在）。
-    # chart 版本跟各 wrapper Chart.yaml 的 dependencies 釘同一個，改版本
-    # 要兩邊一起動。
+    # 這裡的清單只負責「release 名稱 → 用哪個 CRD 判斷存不存在」的對映。
     - name: '確認 kyverno/external-secrets/trust-manager 自己的 CRD 是否已經存在'
       kubernetes.core.k8s_info:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
@@ -264,59 +264,26 @@
       loop_control:
         label: "{{ item.name }}"
       vars:
-        # OCI chart 的 chart_ref 直接寫完整 oci:// 位址、不帶
-        # chart_repo_url；一般 repo 的寫法同 day1.yml 的 bootstrap 清單
-        # （chart_ref 只放純 chart 名稱，見該處的 real-bug 說明）。
         k3s_basic_self_crd_bootstrap_releases:
           - name: kyverno
-            chart_ref: oci://ghcr.io/kyverno/charts/kyverno
-            chart_version: "3.8.2"
-            namespace: kyverno
             self_crd: validatingpolicies.policies.kyverno.io
-            bootstrap_values:
-              admissionController:
-                replicas: 1
-                crdWatcher: true
-              reportsController:
-                enabled: false
-              cleanupController:
-                enabled: false
           - name: external-secrets
-            chart_ref: external-secrets
-            chart_repo_url: "https://charts.external-secrets.io"
-            chart_version: "2.9.0"
-            namespace: external-secrets
             self_crd: clustersecretstores.external-secrets.io
           - name: trust-manager
-            chart_ref: oci://quay.io/jetstack/charts/trust-manager
-            chart_version: "v0.19.0"
-            namespace: cert-manager
             self_crd: bundles.trust.cert-manager.io
-            bootstrap_values:
-              app:
-                trust:
-                  namespace: external-secrets
-              secretTargets:
-                enabled: true
-                authorizedSecrets:
-                  - caddy-local-ca-bundle
-              crds:
-                enabled: true
       delegate_to: ansible_runner_host
       become: true
       tags: [rest]
 
-    - name: '只有第一次（CRD 還不存在）才用 kubernetes.core.helm 裝一次 bootstrap，純粹讓 CRD 落地（理由見上面的說明）'
-      kubernetes.core.helm:
-        name: "{{ item.item.name }}"
-        chart_ref: "{{ item.item.chart_ref }}"
-        chart_repo_url: "{{ item.item.chart_repo_url | default(omit) }}"
-        chart_version: "{{ item.item.chart_version }}"
-        release_namespace: "{{ item.item.namespace }}"
-        create_namespace: true
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        wait: true
-        values: "{{ item.item.bootstrap_values | default({}) }}"
+    - name: '只有第一次（CRD 還不存在）才對 day1-basic.yaml 裝一次 bootstrap，純粹讓 CRD 落地（機制/values 見該檔案開頭的完整說明）'
+      ansible.builtin.command: >-
+        helmfile -f /srv/k3s/helmfile/day1-basic.yaml
+        --selector name={{ item.item.name }}
+        --concurrency 1
+        apply --skip-diff-on-install
+      environment:
+        KUBECONFIG: "{{ k3s_config_dir }}/k3s.yaml"
+        HELM_PLUGINS: /usr/local/share/helm/plugins
       loop: "{{ k3s_basic_self_crd_bootstrap_check.results }}"
       loop_control:
         label: "{{ item.item.name }}"
@@ -324,6 +291,7 @@
       delegate_to: ansible_runner_host
       become: true
       tags: [rest]
+      changed_when: true
 
     # bootstrap 剛把 CRD 裝進去，但 rest 波的 helm-diff/helm 對 wrapper
     # 的 render 需要 CRD 在 discovery 上真的可解析——跟上面 cert-manager

@@ -1,0 +1,218 @@
+# day1-basic：basic＋day1 兩層共用的 CRD bootstrap helmfile state 檔
+# （2026-12-29，使用者定案：bootstrap 本質是「裝一次 helm release」，
+# 應該用 helmfile 表達，不是讓 playbook 用 kubernetes.core.helm 自己扮
+# helm 的呼叫器——原本 day1.yml/day0/1.yml 各自的 kubernetes.core.helm
+# bootstrap task 整組改成呼叫這份檔案；檔名由使用者定）。
+#
+# **命名注意**：day1-basic 指的是「服務 day1 跟 basic 這兩層的
+# bootstrap」，不是 network/basic/day1 之外的第三個層——這份檔案裡的
+# release 全部是 basic.yaml.gotmpl/day1.yaml.gotmpl 既有 release 的
+# 同名前置安裝，不新增任何東西。
+#
+# ────────────────────────── 解決的是什麼問題 ──────────────────────────
+#
+# 「release 自己需要自己的 CRD」的雞生蛋（2026-12-16 真機 real bug，
+# day1.yml 該段註解有完整史）：
+#   - dapr/kube-prometheus-stack 的上游 chart 把自己的 CRD 跟那些 CRD 的
+#     CR 實例包在同一個 release；
+#   - 2026-12-29 Charts 化之後，argo-workflows/argo-events/perses-operator
+#     /kyverno/external-secrets/trust-manager 六個 wrapper chart 也一樣
+#     ——wrapper 的 templates/ 放了子 chart 自己 CRD 的 CR 實例
+#     （WorkflowTemplate/EventBus/EventSource/Perses 三件組/
+#     ValidatingPolicy/ClusterSecretStore/Bundle），而這六個上游 chart 的
+#     CRD 都是 templates 形式、不是 helm install 會先處理的 crds/ 資料夾。
+# 全新叢集第一次安裝時，helm-diff 的 render 預覽跟 helm install 的 kind
+# 對映都要求 CRD 已經存在，直接失敗；wave 拆分救不了「自己等自己」。
+#
+# ────────────────────────── 機制 ──────────────────────────
+#
+# 這份檔案的每個 release：
+#   - chart 指**上游**（不是 wrapper——wrapper 含 CR，第一次裝一樣會炸），
+#     release 名稱/namespace 跟 basic.yaml.gotmpl/day1.yaml.gotmpl 的
+#     正式 release 完全相同——bootstrap 裝完，正式的 helmfile apply 會把
+#     同名 release upgrade 成 wrapper（或真值）的最終形態（helm 允許
+#     upgrade 換 chart；helm upgrade --install 是收斂語意，不會留下
+#     bootstrap 的多餘東西）。
+#   - 呼叫端帶 --skip-diff-on-install（CLI 旗標；它不是 release 欄位，
+#     寫進這份檔案會直接解析失敗，本機 helmfile 0.169.1 驗過）——release
+#     還不存在時跳過 helm-diff 直接 install，繞開「diff 的 render 要求
+#     CRD 先存在」那半；install 自己那半，crds/ 資料夾形式的 chart
+#     （dapr/kps）由 helm 先裝 CRD 再 render 其餘樣板，templates 形式的
+#     chart（其餘六個）因為上游 chart 本身不含自己 CRD 的 CR 實例，kind
+#     對映沒有未知型別，一樣過。
+#   - values 只做「bootstrap 時什麼都不要多建/不要撞主機」的收斂（kps/
+#     kyverno），CRD 落地不受影響；真正的部署形態一律由正式 helmfile 的
+#     真值決定。
+#
+# ────────────────────────── 怎麼被呼叫 ──────────────────────────
+#
+# **刻意不掛進根 helmfile.yaml**：這份檔案只能在「對應 release 的 CRD
+# 還不存在」時執行——如果無條件跑，對已經裝成最終形態的 release 做
+# apply 會把它 diff 回 bootstrap 的 values（降級），這正是用「CRD 存不
+# 存在」當判斷、不用「release 存不存在」的原因之一。判斷邏輯在
+# playbook：day1.yml（dapr/kube-prometheus-stack/argo-workflows/
+# argo-events/perses-operator）跟 day0/1.yml（kyverno/external-secrets/
+# trust-manager）各自查 CRD，缺的才用 --selector name=<release> 對這份
+# 檔案跑一次 apply，一個 release 一次 invocation（循序，跟 --concurrency
+# 1 的 CRD 洪峰考量一致）。day0/1.yml 那批排在 prereq 波之後——
+# trust-manager 的 chart 在 render 期就要吃 cert-manager 的 CRD。
+#
+# 版本 pin 跟各 wrapper Chart.yaml 的 dependencies（或正式 state 檔裡
+# dapr/kps 的 version）釘同一個，改版本要兩邊一起動。
+#
+# 這份檔案是純 YAML、刻意不叫 .gotmpl——沒有任何模板求值需求，也就不會
+# 踩 Helmfile 把整份 gotmpl（含註解）先當 Go template 跑的那類雷。
+
+repositories:
+  - name: dapr
+    url: https://dapr.github.io/helm-charts/
+  - name: prometheus-community
+    url: https://prometheus-community.github.io/helm-charts
+  - name: argo
+    url: https://argoproj.github.io/argo-helm
+  - name: perses
+    url: https://perses.github.io/helm-charts
+  - name: external-secrets
+    url: https://charts.external-secrets.io
+
+releases:
+  # ────────────────── day1.yml 負責判斷的那批 ──────────────────
+  - name: dapr
+    namespace: dapr-system
+    createNamespace: true
+    chart: dapr/dapr
+    version: "1.18.2"
+    wait: true
+    timeout: 180
+    # 出廠預設即可：dapr 的預設沒有撞主機任何東西，不需要特別收斂；
+    # CRD 在 crds/ 資料夾，helm install 先裝。
+
+  - name: kube-prometheus-stack
+    namespace: monitor
+    createNamespace: true
+    chart: prometheus-community/kube-prometheus-stack
+    version: "96.2.2"
+    wait: true
+    timeout: 300
+    # bootstrap 安裝不能用全空值（2026-12-17 真機撞到，使用者定案「既然
+    # 一開始就知道會撞車，就不要先部署後升級」）：空值＝chart 出廠預設，
+    # 預設的 node-exporter 子 chart 是 hostNetwork 直綁主機 9100——跟
+    # podman 監控層 node-exporter 的 pasta（127.0.0.1:9100）撞埠，
+    # CrashLoopBackOff 到正式 helmfile 用真值（9102 + 只留 textfile
+    # collector，見 day1.yaml.gotmpl 該段的 real bug 說明）升級才自癒。
+    # 這裡直接不讓它出生；順便把其他幾個預設開啟的重元件一起關——
+    # bootstrap 的唯一目的是 CRD 落地，而 CRD 隨 chart 本體安裝，完全
+    # 不受這些元件開關影響；prometheus/alertmanager/grafana/
+    # kube-state-metrics 用預設值先建起來、被 wait 逐一等到 ready、再被
+    # 真值整批重設，純粹是拉長部署時間（grafana 在真值裡根本是
+    # enabled: false，先建再刪更冤枉）。
+    #
+    # 2026-12-22 real bug 第三修（前兩修都沒修對）：chart 96.2.2 的
+    # _helpers.tpl 裡 prometheus.tokenSecretName 有一個三條件 AND 的
+    # fail() 守門——prometheus.enabled、prometheus.serviceAccount.create、
+    # createTokenSecret 三者同時為 true 才放行，只要任一 control-plane
+    # exporter（kubelet/kubeApiServer/…）還掛著預設的 serviceMonitor
+    # authorization 就會走到它。bootstrap 刻意 prometheus.enabled: false，
+    # 所以 12-21 那版「補開 serviceAccount.create＋createTokenSecret」
+    # 永遠過不了第一個條件。chart 自己的 helper 註解寫明正解：清掉
+    # authorization 的話 prometheus disabled 也能過——bootstrap 只要
+    # CRD，直接把預設開啟的七個 control-plane exporter 全關，fail()
+    # 根本不會被走到；它們的真正形態一樣由正式 helmfile 真值決定
+    # （kubeDns 預設就是 false，不用列）。
+    # Unverified：帶著這組開關做首次 bootstrap 安裝、CRD 照常落地的組合
+    # 還沒在全新叢集上實跑過。
+    values:
+      - alertmanager:
+          enabled: false
+        grafana:
+          enabled: false
+        kubeStateMetrics:
+          enabled: false
+        nodeExporter:
+          enabled: false
+        prometheus:
+          enabled: false
+        kubelet:
+          enabled: false
+        kubeApiServer:
+          enabled: false
+        kubeControllerManager:
+          enabled: false
+        kubeScheduler:
+          enabled: false
+        kubeEtcd:
+          enabled: false
+        kubeProxy:
+          enabled: false
+        coreDns:
+          enabled: false
+
+  # 下面三個 2026-12-29 Charts 化加入：出廠預設即可——argo-workflows 的
+  # 預設不配置 SSO（server 以 client 模式啟動，不需要 dex Secret）、
+  # argo-events/perses-operator 的預設沒有撞主機任何東西。
+  - name: argo-workflows
+    namespace: argo-workflow
+    createNamespace: true
+    chart: argo/argo-workflows
+    version: "2.0.1"
+    wait: true
+    timeout: 120
+
+  - name: argo-events
+    namespace: argo-events
+    createNamespace: true
+    chart: argo/argo-events
+    version: "2.4.24"
+    wait: true
+    timeout: 120
+
+  - name: perses-operator
+    namespace: monitor
+    chart: perses/perses-operator
+    version: "0.5.0"
+    wait: true
+    timeout: 180
+
+  # ────────────────── day0/1.yml 負責判斷的那批 ──────────────────
+  # values 跟各 wrapper values.yaml 的子 chart 段落保持一致（讓正式
+  # helmfile 的 upgrade 差異最小），完整理由住在 wrapper 那邊。
+  - name: kyverno
+    namespace: kyverno
+    createNamespace: true
+    chart: oci://ghcr.io/kyverno/charts/kyverno
+    version: "3.8.2"
+    wait: true
+    timeout: 600
+    values:
+      - admissionController:
+          replicas: 1
+          crdWatcher: true
+        reportsController:
+          enabled: false
+        cleanupController:
+          enabled: false
+
+  - name: external-secrets
+    namespace: external-secrets
+    createNamespace: true
+    chart: external-secrets/external-secrets
+    version: "2.9.0"
+    wait: true
+    timeout: 600
+
+  - name: trust-manager
+    namespace: cert-manager
+    chart: oci://quay.io/jetstack/charts/trust-manager
+    version: "v0.19.0"
+    wait: true
+    timeout: 120
+    values:
+      - app:
+          trust:
+            namespace: external-secrets
+        secretTargets:
+          enabled: true
+          authorizedSecrets:
+            - caddy-local-ca-bundle
+        crds:
+          enabled: true

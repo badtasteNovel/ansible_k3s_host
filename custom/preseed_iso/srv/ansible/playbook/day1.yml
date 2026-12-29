@@ -217,23 +217,21 @@
     # 都不存在。之前沒撞過這個問題，是因為 dapr/kube-prometheus-stack
     # 原本不是透過 helmfile 裝的（参考 lg-laravel 那邊也不是）。
     #
-    # 解法：第一次（CRD 真的還不存在時）繞過 helm-diff，直接用
-    # kubernetes.core.helm（=helm upgrade --install，這個專案既有的
-    # k8s 操作慣例，不手刻 helm+shell）用預設值裝一次——helm 自己的
-    # install 流程會先把 chart `crds/` 資料夾裡的 CRD 裝好，才 render
-    # 其餘樣板，不像 helm-diff 那樣要求 CRD 在 render 前就已經存在，所以
-    # 這條路線不會卡住。裝完這一次只是讓 CRD 落地，不是這次真正想要的
-    # 設定——下面緊接著的 helmfile apply 會用真正的 values 把這兩個
-    # release upgrade 成最終想要的狀態，helm upgrade --install 本身就是
-    # 收斂語意，不會留下這次 bootstrap 裝出來的多餘東西。
+    # 解法：第一次（CRD 真的還不存在時）繞過 helm-diff 的 render 預覽，
+    # 用專用的 bootstrap helmfile state 檔
+    # （/srv/k3s/helmfile/day1-basic.yaml——release 全指**上游** chart、
+    # skipDiffOnInstall: true，機制/values/版本 pin 的完整說明都在該檔案
+    # 開頭）先把 release 裝一次讓 CRD 落地——下面正式的 helmfile apply
+    # 會用真正的 chart（wrapper）/values 把同名 release upgrade 成最終
+    # 形態，helm upgrade --install 本身是收斂語意，不會留下 bootstrap
+    # 裝出來的多餘東西。
     #
-    # 2026-12-17 補充（使用者定案）：bootstrap 不再是全預設值——
-    # kube-prometheus-stack 的出廠預設會先生出一個綁主機 9100 的
-    # node-exporter（跟 podman 監控層撞埠、CrashLoopBackOff 到真值升級
-    # 才自癒），而且 prometheus/alertmanager/grafana 這些重元件用預設值
-    # 先建、被 wait: true 等到 ready、再被真值整批重設，白白拉長部署
-    # 時間。該 item 現在帶 bootstrap_values 把這些全部關掉（CRD 落地
-    # 不受影響），完整說明見 item 自己的註解。
+    # 歷史：這個 bootstrap 2026-12-16 誕生時是 kubernetes.core.helm
+    # task（當時只有 dapr/kps 兩個），2026-12-29 使用者定案改成呼叫
+    # day1-basic.yaml——「裝一次 helm release」本來就該由 helmfile
+    # 表達，playbook 只留「要不要裝」的判斷；bootstrap values（kps 關
+    # 重元件那組、2026-12-17/12-22 的兩段 real-bug 修正）跟著搬進該
+    # 檔案，完整說明見那邊。
     #
     # 用 CRD 存不存在當判斷（不是「release 存不存在」）：之後重跑這支
     # playbook，CRD 已經留在叢集裡，這整段直接跳過，不會每次都重新拿預設值
@@ -247,12 +245,11 @@
     # EventBus/EventSource、Perses 三件組）——而這三個上游 chart 的 CRD
     # 都是 templates 形式（不是 helm install 會先處理的 crds/ 資料夾），
     # 全新叢集第一次安裝時 helm 對整份 manifest 做 kind 對映就直接失敗，
-    # 跟 helm-diff 的 render 預覽同一個下場。bootstrap 先用**上游** chart
-    # （不是 wrapper——wrapper 含 CR，一樣會炸）把 CRD 落地，helmfile 再
-    # upgrade 成 wrapper 的最終形態（helm 允許 upgrade 換 chart）。
-    # 三個新條目都不帶 bootstrap_values：argo-workflows 的出廠預設不配置
-    # SSO（server 以 client 模式啟動，不需要 dex Secret）、argo-events/
-    # perses-operator 的預設沒有撞主機任何東西，跟 dapr 同一個待遇。
+    # 跟 helm-diff 的 render 預覽同一個下場。
+    #
+    # 這裡的清單只負責「release 名稱 → 用哪個 CRD 判斷存不存在」的對映
+    # ——chart 來源/版本/bootstrap values 都住在 day1-basic.yaml，不在
+    # 這裡維護第二份。
     - name: '確認 dapr/kube-prometheus-stack/argo-workflows/argo-events/perses-operator 自己的 CRD 是否已經存在'
       kubernetes.core.k8s_info:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
@@ -264,131 +261,41 @@
       loop_control:
         label: "{{ item.name }}"
       vars:
-        # chart_ref 不帶 repo 別名前綴（不是 "dapr/dapr"）——
-        # kubernetes.core.helm 搭配 chart_repo_url 時，底層是
-        # `helm show chart --repo <url> <chart_ref>`，chart_ref 這裡只
-        # 認單純的 chart 名稱，帶 repo/ 前綴反而會讓 helm 去該 repo 底下
-        # 找一個不存在的 "dapr/dapr" chart（real bug，2026-12-16 撞到，
-        # helm 回報 "chart ... not found"）——`repo/chart` 這種別名寫法
-        # 只有在真的先用 helm_repository 模組/`helm repo add` 註冊過
-        # 別名、沒有額外帶 chart_repo_url 的情況下才成立。
         k3s_day1_self_crd_bootstrap_releases:
           - name: dapr
-            chart_ref: dapr
-            chart_repo_url: "https://dapr.github.io/helm-charts/"
-            chart_version: "1.18.2"
-            namespace: dapr-system
             self_crd: configurations.dapr.io
-          # 下面三個 2026-12-29 Charts 化加入（理由見上面註解最後一段）
-          # ——chart_version 跟各 wrapper Chart.yaml 的 dependencies 釘同
-          # 一個版本，改版本要兩邊一起動。
+          - name: kube-prometheus-stack
+            self_crd: prometheuses.monitoring.coreos.com
           - name: argo-workflows
-            chart_ref: argo-workflows
-            chart_repo_url: "https://argoproj.github.io/argo-helm"
-            chart_version: "2.0.1"
-            namespace: argo-workflow
             self_crd: workflowtemplates.argoproj.io
           - name: argo-events
-            chart_ref: argo-events
-            chart_repo_url: "https://argoproj.github.io/argo-helm"
-            chart_version: "2.4.24"
-            namespace: argo-events
             self_crd: eventsources.argoproj.io
           - name: perses-operator
-            chart_ref: perses-operator
-            chart_repo_url: "https://perses.github.io/helm-charts"
-            chart_version: "0.5.0"
-            namespace: monitor
             self_crd: perses.perses.dev
-          - name: kube-prometheus-stack
-            chart_ref: kube-prometheus-stack
-            chart_repo_url: "https://prometheus-community.github.io/helm-charts"
-            chart_version: "96.2.2"
-            namespace: monitor
-            self_crd: prometheuses.monitoring.coreos.com
-            # bootstrap 安裝不能用全空值（2026-12-17 真機撞到，使用者
-            # 定案「既然一開始就知道會撞車，就不要先部署後升級」）：
-            # 空值＝chart 出廠預設，預設的 node-exporter 子 chart 是
-            # hostNetwork 直綁主機 9100——跟 podman 監控層 node-exporter
-            # 的 pasta（127.0.0.1:9100）撞埠，CrashLoopBackOff 到下面
-            # helmfile 用真值（9102 + 只留 textfile collector，見
-            # day1.yaml.gotmpl 該段的 real bug 說明）升級才自癒。這裡
-            # 直接不讓它出生；順便把其他幾個預設開啟的重元件一起關——
-            # bootstrap 的唯一目的是 CRD 落地，而 CRD 隨 chart 本體
-            # 安裝，完全不受這些元件開關影響；prometheus/alertmanager/
-            # grafana/kube-state-metrics 用預設值先建起來、被 wait: true
-            # 逐一等到 ready、再被 helmfile 真值整批重設，純粹是拉長
-            # 部署時間（grafana 在真值裡根本是 enabled: false，先建再刪
-            # 更冤枉）。真正的部署形態一律由 helmfile 的真值決定，這份
-            # values 只負責「bootstrap 時什麼都不要多建」。
-            # Unverified：這五個 enabled 開關是 chart Chart.yaml 裡各子
-            # chart 的標準 condition 欄位，但「帶著它們做首次 bootstrap
-            # 安裝、CRD 照常落地」這個組合還沒在全新叢集上實跑過——這台
-            # stage VM 的 CRD 已存在，這個 task 之後都會直接跳過，要等
-            # 下一次全新 build 才會真的走到。
-            bootstrap_values:
-              alertmanager:
-                enabled: false
-              grafana:
-                enabled: false
-              kubeStateMetrics:
-                enabled: false
-              nodeExporter:
-                enabled: false
-              prometheus:
-                enabled: false
-              # 2026-12-22 real bug 第三修（前兩修都沒修對，詳見下面）：
-              # chart 96.2.2 的 _helpers.tpl `prometheus.tokenSecretName`
-              # 有一個三條件 AND 的 fail() 守門——prometheus.enabled、
-              # prometheus.serviceAccount.create、…createTokenSecret 三者
-              # 同時為 true 才放行，只要任一 control-plane exporter
-              # （kubelet/kubeApiServer/…）還掛著預設的 serviceMonitor
-              # authorization 就會走到它。bootstrap 刻意 prometheus.
-              # enabled: false，所以 12-21 那版「補開 serviceAccount.create
-              # ＋createTokenSecret」永遠過不了第一個條件（而且那兩個值
-              # chart 預設本來就是 true，createTokenSecret 還是純 boolean
-              # 不是 {enabled:} table——coalesce warning 的來源）。chart
-              # 自己的 helper 註解寫明正解：「overriding or clearing the
-              # authorization keeps working with prometheus disabled」——
-              # bootstrap 只要 CRD，直接把預設開啟的七個 control-plane
-              # exporter 全關，fail() 根本不會被走到；它們的真正形態一樣
-              # 由 helmfile 真值決定（kubeDns 預設就是 false，不用列）。
-              kubelet:
-                enabled: false
-              kubeApiServer:
-                enabled: false
-              kubeControllerManager:
-                enabled: false
-              kubeScheduler:
-                enabled: false
-              kubeEtcd:
-                enabled: false
-              kubeProxy:
-                enabled: false
-              coreDns:
-                enabled: false
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '只有第一次（CRD 還不存在）才用 kubernetes.core.helm 裝一次最小 bootstrap，純粹讓 CRD 落地（kube-prometheus-stack 帶 bootstrap_values 關掉所有重元件，理由見該 item 自己的說明）'
-      kubernetes.core.helm:
-        name: "{{ item.item.name }}"
-        chart_ref: "{{ item.item.chart_ref }}"
-        chart_repo_url: "{{ item.item.chart_repo_url }}"
-        chart_version: "{{ item.item.chart_version }}"
-        release_namespace: "{{ item.item.namespace }}"
-        create_namespace: true
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        wait: true
-        # 沒定義 bootstrap_values 的 item（dapr）維持空值＝出廠預設，
-        # 它的預設沒有撞主機任何東西，不需要特別收斂。
-        values: "{{ item.item.bootstrap_values | default({}) }}"
+    # --selector name=<release> 一個 release 一次 invocation（loop 本身
+    # 循序，跟 --concurrency 1 的 CRD 洪峰考量一致）；全部 CRD 都在時
+    # 整個 loop 皆 skipped，不會碰任何 release——絕對不能無條件對
+    # day1-basic.yaml 跑 apply，理由見該檔案開頭（會把已是最終形態的
+    # release 降級回 bootstrap values）。
+    - name: '只有第一次（CRD 還不存在）才對 day1-basic.yaml 裝一次 bootstrap，純粹讓 CRD 落地（機制/values 見該檔案開頭的完整說明）'
+      ansible.builtin.command: >-
+        helmfile -f /srv/k3s/helmfile/day1-basic.yaml
+        --selector name={{ item.item.name }}
+        --concurrency 1
+        apply --skip-diff-on-install
+      environment:
+        KUBECONFIG: "{{ k3s_config_dir }}/k3s.yaml"
+        HELM_PLUGINS: /usr/local/share/helm/plugins
       loop: "{{ k3s_day1_self_crd_bootstrap_check.results }}"
       loop_control:
         label: "{{ item.item.name }}"
       when: (item.resources | default([])) | length == 0
       delegate_to: ansible_runner_host
       become: true
+      changed_when: true
 
     # bootstrap 剛把 CRD 裝進去，但 helm-diff/helm 對 wrapper 的 render
     # 需要 CRD 在 discovery 上真的可解析——跟 cert-manager CRD 的

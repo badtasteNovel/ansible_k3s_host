@@ -466,9 +466,16 @@
     # 時含 squid CA 跟這張 Caddy 本地 CA），一樣沒問題；唯一真正卡住的是
     # DNS——ca_download_service_alias 以前沒寫進這台 VM 自己的
     # /etc/hosts（見 apply.sh 那段迴圈的說明），已經一併修掉。
+    # src 不是 squid 的老家 /etc/squid/ssl_cert/squidCA.crt——這個 task 沒有
+    # delegate_to，在 EE 容器裡跑，而 ansible-navigator.yml 的 volume-mounts
+    # 刻意沒掛那個目錄（裡面有 squidCA.key 私鑰）；實機撞過 "Source
+    # /etc/squid/ssl_cert/squidCA.crt not found"（host 檔案明明在，容器看
+    # 不到——就是 CLAUDE.md 置頂 checklist #2 那類 bug）。改讀 squid.sh 裝
+    # 進系統信任庫的那份複本（純 cp、位元組相同、不含私鑰），那個目錄
+    # （/usr/local/share/ca-certificates）本來就在 EE 的掛載清單裡。
     - name: '把 squid 的 TLS-bump CA 也複製一份到 CA 下載頁的靜態目錄（給 ci-daemon 的 buildkitd 的 RUN 步驟用，見上面完整說明）'
       ansible.builtin.copy:
-        src: /etc/squid/ssl_cert/squidCA.crt
+        src: /usr/local/share/ca-certificates/ansible-builder-network-squid-ca.crt
         dest: "{{ caddy_proxy_static_dir }}/squidCA.crt"
         remote_src: true
         owner: "{{ caddy_proxy_user }}"

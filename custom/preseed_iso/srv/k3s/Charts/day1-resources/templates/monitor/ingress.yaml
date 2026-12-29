@@ -1,0 +1,22 @@
+# Perses 的對外 Ingress——走 caddy-proxy 的 catch-all→k3s 內建 Traefik
+# 這條既有的路（見 argo-workflow/ingress.yaml 同一段說明）。backend 是
+# perses-instance:8080：Perses CR 的 metadata.name 本身就是 Service 名稱
+# （見 perses.yaml 的說明），8080 是 Perses UI 的標準埠。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: perses
+  namespace: monitor
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ required "persesHostname 必填（day1.yml 從 k3s-form 的答案傳入）" .Values.persesHostname | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: perses-instance
+                port:
+                  number: 8080

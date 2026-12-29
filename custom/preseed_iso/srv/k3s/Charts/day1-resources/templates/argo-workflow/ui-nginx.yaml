@@ -1,0 +1,114 @@
+# ── argo-workflow-ui-nginx：argo-workflows Web UI 的 dark-mode/SSE 反代 ──
+#
+# 2026-12-28 從 /var/projects/lg-laravel 的 deploy/helm/infra/argo-ci/
+# templates/argo-workflow-ui-nginx-*.yaml 移植過來（使用者要求補上）：
+# 一層 nginx 夾在 Traefik 的 Ingress 跟 argo-workflows-server 之間，做
+# 官方 chart 自己做不到的兩件事——
+#   1. sub_filter 在 </head> 前注入一段 <style>（invert()+hue-rotate 的
+#      強制 dark mode，參考專案比照它自己 pgweb 的既有做法）。要調整
+#      外觀就改 files/ui-nginx-default.conf 的 <style> 區塊、重跑
+#      day1/apply.sh——Deployment 的 checksum/config annotation 跟著變，
+#      k8s 會自動 rollout 新 pod，不用手動重啟。
+#   2. argo-workflows 的即時 log/watch 是 SSE + chunked streaming（不是
+#      WebSocket），proxy_buffering off + 7d 的 read/send timeout 讓 log
+#      逐行即時送到前端，不會卡在緩衝區滿了才一次噴出來。
+#
+# 跟參考專案的差異（每一條都是有理由的改動，不是漏抄）：
+#   - 不移植它的 dnsPolicy: None + dnsConfig 區塊——那是為了繞開 kubelet
+#     cluster-dns 指向 CoreDNS ClusterIP 時的 conntrack race；這個叢集的
+#     kubelet cluster-dns 本來就直指 node-local-dns（見 var/k3s.yaml 的
+#     k3s_node_local_dns_ip、99-node.yaml.j2 的 kubelet-arg 附加那段），
+#     預設 ClusterFirst 的 resolv.conf 已經是同一個結果，hack 的前提在
+#     這裡不存在。
+#   - 不移植它的 CiliumNetworkPolicy——那份寫死了 Traefik 住在
+#     internal-gateway namespace（這裡是 k3s 內建、住 kube-system），
+#     而且這個叢集目前沒有任何 NetworkPolicy/CiliumNetworkPolicy，pod
+#     本來就能直連 argo-workflows-server:2746，單獨幫這層 proxy 上
+#     policy 擋不到任何其他地方沒在擋的東西；要上就是整個叢集一起設計，
+#     不在這次範圍。
+#   - 不移植 reloader.stakater.com/auto annotation——這個叢集沒裝
+#     stakater reloader；等效機制改用 pod template 的 checksum/config
+#     annotation（helm 生態的慣用做法，這裡渲染自同一份 conf）。
+#   - label 用 app: argo-workflow-ui-nginx，不沿用參考專案的
+#     io.kompose.service（那是它 kompose 轉換時代留下的命名，這裡沒有
+#     那段歷史）。
+#   - image 宣告集中在 var/images.yaml（day1.yml 傳入 uiNginxImage），
+#     版本沿用參考專案 deploy/dependencies/images.json pin 的同一個；由
+#     containerd 經 registries.yaml 的 dockerhub mirror 拉（rewrite 進
+#     Harbor proxy-cache project），不用 imagePullSecrets。
+#
+# Unverified：整條 hostname→Ingress→Traefik→nginx→argo-workflows-server
+# 的鏈、sub_filter 對這版 argo-workflows UI 的 dark mode 實際效果，都
+# 沒有在真實叢集上跑過（跟本 chart 其他 Ingress 同一個 standing caveat）。
+{{- $nginxConf := tpl (.Files.Get "files/ui-nginx-default.conf") . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argo-workflow-ui-nginx-config
+  namespace: argo-workflow
+data:
+  default.conf: |
+{{ $nginxConf | indent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: argo-workflow-ui-nginx
+  namespace: argo-workflow
+  labels:
+    app: argo-workflow-ui-nginx
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: argo-workflow-ui-nginx
+  template:
+    metadata:
+      labels:
+        app: argo-workflow-ui-nginx
+      annotations:
+        # config 變動 → 這個值跟著變 → pod template 有差異 → k8s 自動
+        # rollout；取代參考專案的 stakater reloader（這裡沒裝，見上面的
+        # 差異清單）
+        checksum/config: {{ $nginxConf | sha256sum | quote }}
+    spec:
+      # 跟參考專案同一個理由：這種叢集自身的基礎設施要釘在 control
+      # plane（這台 VM），不要被排去之後加入、隨時會消失的 agent 節點
+      nodeSelector:
+        kubernetes.io/os: linux
+        node-role.kubernetes.io/control-plane: "true"
+      tolerations:
+        - effect: NoSchedule
+          operator: Exists
+      containers:
+        - name: nginx
+          image: {{ required "uiNginxImage 必填（day1.yml 從 var/images.yaml 傳入）" .Values.uiNginxImage | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8888
+              name: http
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: argo-workflow-ui-nginx-config
+---
+# Service 對外的 port 沿用 2746（跟 argo-workflows-server 自己的埠一致，
+# 參考專案的既有對齊慣例），targetPort 才是 nginx 真正聽的 8888——這樣
+# Ingress 的 backend 只要改 Service 名稱，port 不用跟著動。
+apiVersion: v1
+kind: Service
+metadata:
+  name: argo-workflow-ui-nginx
+  namespace: argo-workflow
+spec:
+  selector:
+    app: argo-workflow-ui-nginx
+  ports:
+    - port: 2746
+      targetPort: 8888
+      protocol: TCP

@@ -1,0 +1,49 @@
+# day1 層「helmfile apply 之後」的全部 k8s 資源（2026-12-29 從 day1.yml
+# 的二十幾個 kubernetes.core.k8s task 收進 chart，使用者定案：day1 的
+# k8s 資源改成 chart 管理，values 收在 chart 裡）。涵蓋：
+#   - argo-workflow：ui-viewer 的 SSO RBAC、Harbor push/pull 憑證的
+#     ExternalSecret、argo-ci-secret、ci-daemon-endpoint ConfigMap、
+#     ci-build-push WorkflowTemplate、argo-workflow-ui-nginx
+#     （ConfigMap/Deployment/Service）、Web UI 的 Ingress
+#   - argo-events：EventBus、argo-webhook-secret ExternalSecret、
+#     forgejo-webhook EventSource/Ingress
+#   - argocd：argo-server-sso/local-registry-auth ExternalSecret、
+#     Web UI 的 Ingress（deployEnvironment=stage 時整組不渲染——跟
+#     day1.yaml.gotmpl 的 argocd release installed: 閘門同一個條件，
+#     stage 不裝 ArgoCD、argocd namespace 根本不存在）
+#   - monitor：Perses/PersesDatasource/PersesDashboard CR、Perses 的
+#     Ingress
+#
+# 部署方式：day1.yml 在 helmfile apply **之後**用 kubernetes.core.helm
+# 裝（release 記錄放 argo-workflow namespace；跨 namespace 的資源各自帶
+# 明確的 metadata.namespace，跟 lg-laravel 的 ci-pipeline chart 同一個
+# 跨 namespace 慣例）。不能放進 day1.yaml.gotmpl 當 release：這裡的
+# WorkflowTemplate/EventBus/EventSource/Perses CR 的 CRD 是 day1 自己的
+# helmfile 這一次才裝的，helm-diff 在 render/diff 預覽階段就要求 CRD
+# 存在（basic 層 wave 拆分那個 bug class），全新叢集上必炸——完整說明見
+# ../day1-bootstrap/Chart.yaml 開頭那段（兩個 chart 為什麼拆開、為什麼
+# 都不進 helmfile）。
+#
+# values 分兩類，見 values.yaml 自己的說明：執行期才知道的值由 day1.yml
+# 傳入（模板用 required 擋空值，缺值直接炸、不會默默裝出空 hostname 的
+# Ingress——沿用原本 playbook 的同一個原則）；chart 自己的固定字面值收在
+# values.yaml。
+#
+# 模板跳脫慣例：ESO 的 Go template（同步時由 ESO controller 求值）跟
+# Argo Workflows 的參數替換（workflow 執行時由 argo 求值）都跟 Helm
+# 自己一樣用雙大括號語法，不能原樣寫在模板裡——這個 chart 一律用 Helm
+# 的反引號 raw string literal 包住再輸出（原 day1.yml 用的是 Jinja2 的
+# raw 區塊，chart 檔案不經過 Jinja2，改用 Helm 自己的等價機制）。注意
+# 模板檔案裡的「註解」也會被 Helm 求值，所以所有註解對這類語法一律用
+# 文字描述，不寫字面值——CLAUDE.md 記錄過的同一個 render 陷阱。
+#
+# Unverified：整個 chart 還沒在真實叢集上 apply 過（helm lint/template
+# 驗過 render）；已經用舊版 day1.yml 建過這些資源的叢集，重跑前要靠
+# day1.yml 的「認養」task 補上 Helm 所有權標記，見該 task 自己的說明。
+apiVersion: v2
+name: day1-resources
+description: >-
+  day1 層 helmfile releases 以外的全部叢集資源
+  （CI/CD/monitor 的 ExternalSecret、CR、RBAC、Ingress、ui-nginx）
+type: application
+version: 0.1.0

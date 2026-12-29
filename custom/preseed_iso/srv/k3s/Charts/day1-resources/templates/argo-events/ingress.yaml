@@ -1,0 +1,38 @@
+# ────────── 讓叢集外的 Forgejo 投遞得到 forgejo-webhook EventSource ──────────
+#
+# EventSource 的 pod 只在叢集內的 12000 聽，argo-events 自己幫它建的
+# forgejo-webhook-eventsource-svc 也只是 ClusterIP——但寄件的 Forgejo 是
+# 這台 VM 上的 podman 服務，在叢集外，解析不到也路由不到任何
+# *.svc.cluster.local 名稱。原本註冊給 Forgejo 的 webhook URL 直接寫那個
+# 叢集內部名稱（照抄參考專案 lg-laravel，那邊 Forgejo 跑在叢集內），投遞
+# 注定失敗；2026-12-17 使用者指出這個問題，定案改成走 k3s 內建 Traefik
+# 既有的那扇門（NodePort，catch-all.caddy 一直在用的同一個），只多這
+# 一筆路由設定，不開任何新埠、不新增任何 NodePort、也沒有再多一層 caddy
+# 反代。完整的方案取捨（含否決掉的 caddy 專用 site、專用 NodePort、
+# ExternalName Service 三個替代方案）見 var/global/k3s-ingress.yaml 的
+# k3s_argo_webhook_hostname 說明。
+#
+# 這是一筆 Ingress **資源物件**（純路由設定資料），不是新的 ingress
+# controller——整個叢集就 k3s 內建的 Traefik 這一個 controller。
+# namespace 跟後端 Service 同一個（argo-events）——Ingress 的 backend
+# 只能指向同 namespace 的 Service。Ingress 可以先指向一個還不存在的
+# Service（argo-events 的 controller 非同步生出來，Traefik 只是暫時沒有
+# 後端），不需要先等它出現。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: forgejo-webhook
+  namespace: argo-events
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ required "argoWebhookHostname 必填（day1.yml 從 var/global/k3s-ingress.yaml 傳入）" .Values.argoWebhookHostname | quote }}
+      http:
+        paths:
+          - path: /forgejo
+            pathType: Prefix
+            backend:
+              service:
+                name: forgejo-webhook-eventsource-svc
+                port:
+                  number: 12000

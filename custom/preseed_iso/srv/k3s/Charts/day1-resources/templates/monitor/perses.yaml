@@ -1,0 +1,63 @@
+# Perses 本體（2026-12-16 修正：原本 monitor.yaml 的 spec 是空的——查過
+# perses-operator 原始碼才知道 spec.config.database/spec.storage 沒設的話
+# 連 Deployment 都不會建，Service 建了但永遠沒有 server pod，見
+# day1.yaml.gotmpl perses-operator release 自己的說明；apiVersion 也從
+# 沒更新過的 v1alpha1 改成參考專案統一使用的 v1alpha2）。
+#
+# metadata.name 本身就是 Service 名稱（perses-operator 不讓你透過
+# spec.service.name 自訂，查過參考專案 instance.yaml 的註解，改了會導致
+# operator 自己連不到）——monitor/ingress.yaml 的 backend 依賴這個名字。
+#
+# 這些 CR 的 CRD 由同一次 helmfile apply 的 perses-operator release 裝，
+# day1.yml 在裝這個 chart 之前有「等 Perses CRD Established」的 until
+# task——chart 自己等不了這種條件。
+apiVersion: perses.dev/v1alpha2
+kind: Perses
+metadata:
+  name: perses-instance
+  namespace: monitor
+spec:
+  config:
+    database:
+      file:
+        folder: /perses
+        extension: json
+  storage:
+    emptyDir: {}
+---
+# Perses 的 Prometheus datasource（2026-12-16 修正：改用 proxy 而不是
+# directUrl——directUrl 是給瀏覽器直接打的，但 Perses 有真正的外部
+# Ingress，瀏覽器在使用者自己的電腦上解析不到 *.svc.cluster.local，見
+# day1.yaml.gotmpl perses-operator release 自己的說明；allowedEndpoints
+# 只開放 dashboard 查詢/自動完成實際會用到的唯讀端點，照抄參考專案
+# datasource.yaml 的清單）。
+apiVersion: perses.dev/v1alpha2
+kind: PersesDatasource
+metadata:
+  name: prometheus
+  namespace: monitor
+spec:
+  config:
+    default: true
+    display:
+      name: Prometheus
+    plugin:
+      kind: PrometheusDatasource
+      spec:
+        proxy:
+          kind: HTTPProxy
+          spec:
+            url: {{ .Values.prometheusUrl | quote }}
+            allowedEndpoints:
+              - endpointPattern: /api/v1/labels
+                method: POST
+              - endpointPattern: /api/v1/series
+                method: POST
+              - endpointPattern: /api/v1/metadata
+                method: GET
+              - endpointPattern: /api/v1/query
+                method: POST
+              - endpointPattern: /api/v1/query_range
+                method: POST
+              - endpointPattern: "/api/v1/label/([a-zA-Z0-9_-]+)/values"
+                method: GET

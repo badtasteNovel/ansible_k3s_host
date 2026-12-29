@@ -8,14 +8,15 @@
 # 空板子，整組拿掉，只留跟 local-path PVC 本身、叢集層級儲存有關的 6 個
 # panel。
 #
-# 這是純靜態檔案，用 kubernetes.core.k8s 的 src: 讀取（不是 definition:
-# inline 字典）——裡面每個 panel 的 seriesNameFormat 用的是 Perses 自己的
-# 字面雙大括號模板語法（例如 {{persistentvolumeclaim}}，Perses server
-# 在渲染 dashboard 時才求值，不是 Ansible 的 Jinja2，也不是 Helmfile 的
-# Go template），用 src: 指到這份獨立檔案，完全不會經過 day1.yml 那支
-# playbook 自己的模板參數處理，不需要像 Ansible 那邊的 ESO dockerconfigjson
-# 一樣另外包 {% raw %}...{% endraw %}——見 day1.yml 建這個 CR 的那個
-# task 自己的說明。
+# 這是純靜態檔案，由 templates/monitor/perses-dashboard.yaml 用
+# Files.Get 原樣讀進 chart 的輸出（2026-12-29 之前放在
+# /srv/k3s/manifests/、由 day1.yml 用 kubernetes.core.k8s 的 src: 讀，
+# 搬進 chart 時沿用同一個「繞開模板引擎」的解法）——裡面每個 panel 的
+# seriesNameFormat 用的是 Perses 自己的字面雙大括號模板語法（例如
+# {{persistentvolumeclaim}}，Perses server 在渲染 dashboard 時才求值，
+# 不是 Helm 的 Go template）；Files.Get 回傳的內容完全不經過 Helm 的
+# render，所以這份檔案裡的雙大括號不需要任何跳脫——但也因此**這份檔案
+# 絕對不能搬進 templates/**，見該模板自己的說明。
 #
 # 跟 apiVersion: perses.dev/v1alpha1（這個專案原本 monitor.yaml 的舊版本）
 # 不一樣，這裡用 v1alpha2——參考專案同一個 perses-operator 版本（0.5.0）

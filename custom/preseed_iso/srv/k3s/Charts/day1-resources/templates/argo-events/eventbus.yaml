@@ -1,0 +1,13 @@
+# argo-events 的事件匯流排骨架——Sensor（真正拿 webhook 事件去觸發哪個
+# WorkflowTemplate）故意不在這裡：它要決定「哪個 repo 的哪個事件對應
+# 送出什麼參數」，這是 app-specific 的觸發邏輯，不是這個 repo 該管的
+# （跟 ci-build-push 的「機制 vs 決策」切法一致），留給 lg-laravel 自己
+# 的 Sensor 用 workflowTemplateRef 指過來。
+apiVersion: argoproj.io/v1alpha1
+kind: EventBus
+metadata:
+  name: default
+  namespace: argo-events
+spec:
+  nats:
+    native: {}

@@ -1,0 +1,8 @@
+# storage-pvc 這個 PersesDashboard 用 Files.Get 原樣讀 files/ 底下的
+# 靜態檔案，不直接寫在這個模板裡——dashboard 的 seriesNameFormat 欄位用
+# 的是 Perses 自己的字面雙大括號模板語法（Perses server 渲染 dashboard
+# 時才求值），寫在模板裡會被 Helm 的 render 當自己的語法吃掉；Files.Get
+# 回傳的內容完全不經過模板處理（跟原本 day1.yml 用 kubernetes.core.k8s
+# 的 src: 讀 /srv/k3s/manifests/ 靜態檔案是同一個「繞開模板引擎」的
+# 解法，2026-12-29 檔案跟著搬進 chart 的 files/，manifests/ 那份已刪）。
+{{ .Files.Get "files/perses-storage-pvc-dashboard.yaml" }}

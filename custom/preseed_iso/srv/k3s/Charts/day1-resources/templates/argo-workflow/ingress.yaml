@@ -1,0 +1,40 @@
+# argo-workflows Web UI 的對外 Ingress——走 caddy-proxy 的 catch-all→
+# k3s 內建 Traefik 這條既有的路對外曝露（見 catch-all.caddy.j2/
+# k3s-ingress.yaml 開頭的完整說明）。hostname 是 day1/apply.sh 透過
+# k3s-form 表單問到的真正答案，不是固定別名（那是給 k3s 內部服務互相
+# 連線用的；這個是給外部真人瀏覽器連的）。
+#
+# 2026-12-28 起不再直指官方 chart 的 argo-workflows-server，改指
+# argo-workflow-ui-nginx（dark-mode/SSE 反代，見 ui-nginx.yaml 的說明）。
+# argo-workflows-server 這個名稱的推導仍然成立、仍然被用到——只是消費者
+# 從這裡的 Ingress 變成 nginx 設定裡的 proxy_pass：直接查官方 argo-helm
+# chart 原始碼（templates/server/server-service.yaml + _helpers.tpl）算
+# 出來的：release name 是 "argo-workflows"，跟 chart name 相同，fullname
+# helper 不會重複疊字，server.name 預設是 "server"，組出來就是這個名字；
+# servicePort 預設 2746。
+#
+# ingressClassName 寫死 traefik——k3s 內建 Traefik 預設會建一個同名的
+# IngressClass 並設成 cluster 預設，這裡明確寫出來比依賴隱性 default 更
+# 保險（專案一貫慣例）。Unverified：IngressClass 名稱、整條路徑沒在真實
+# 叢集上測過。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  # Ingress 資源自己的名字維持 argo-workflows-server 不動——metadata.name
+  # 改名不是更新、是「舊的留著、再建一個新的」，已經跑過舊版 day1 的叢集
+  # 會留下一個還直連 backend 的孤兒 Ingress 跟新的搶同一個 host 規則。
+  name: argo-workflows-server
+  namespace: argo-workflow
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ required "argoWorkflowHostname 必填（day1.yml 從 k3s-form 的答案傳入）" .Values.argoWorkflowHostname | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: argo-workflow-ui-nginx
+                port:
+                  number: 2746

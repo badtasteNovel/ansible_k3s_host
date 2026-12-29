@@ -1,0 +1,52 @@
+# forgejo-webhook EventSource——github 型別，不是 generic 的
+# webhook 型別（2026-12-16 使用者定案）：查過參考專案
+# deploy/helm/infra/argo-ci/templates/eventsource.yaml 自己的完整說明才
+# 知道原因——Forgejo 不管設定哪種 webhook type，送出請求時都固定帶一組
+# GitHub 相容的簽章 header（X-Hub-Signature-256），argo-events 的 github
+# 型別背後用 google/go-github 的 ValidatePayload，在 HandleRoute 收到
+# request 當下直接對原始 bytes 算 HMAC 比對，發生在任何 JSON 重新序列化
+# 之前；generic webhook 型別想自己驗簽章的話，payload 進了 argo-events
+# 之後一定會被 Go 標準庫的 json.Marshal 重新壓縮，跟 Forgejo 簽章時用的
+# 縮排 JSON 對不上，這個驗證方式在架構上就不可能成功——參考專案已經實測
+# 驗證過這個結論，不是理論推測。
+#
+# organizations 填一個佔位字串，不是真的 Forgejo organization——查過
+# argo-events 原始碼（pkg/eventsources/sources/github/validate.go 的
+# ValidateEventSource、start.go 的 HandleRoute）才確定：repositories/
+# organizations 這兩個欄位，在沒有設定 apiToken/githubApp（代表
+# argo-events 不會自己呼叫 Forgejo API 建立/刪除 webhook，webhook 是
+# forgejo-install.yml 自己註冊的）的情境下，HandleRoute 處理進來的
+# webhook 完全不會檢查 payload 的 repo/org 是不是在這個清單裡，唯一驗證
+# 的是 HMAC 簽章；ValidateEventSource 也只檢查「恰好填一個，不檢查內容、
+# 不呼叫任何 API 確認存不存在」。換句話說這兩個欄位在這個情境下純粹是
+# 滿足 reconciler 驗證門檻的擺設，填任何格式合法的字串都不會影響「接受
+# 任何 repo 事件」這個 instance-wide 設計——這是直接讀原始碼確認過的
+# 結論，不是猜測。
+#
+# 只訂 push：參考專案的 EventSource/它自己的 webhook 註冊都只送 push，
+# PR 事件從來沒流進過那個專案的 CI，照抄參考範圍（完整理由見
+# forgejo-install.yml 註冊那段的說明）。
+apiVersion: argoproj.io/v1alpha1
+kind: EventSource
+metadata:
+  name: forgejo-webhook
+  namespace: argo-events
+spec:
+  service:
+    ports:
+      - port: 12000
+        targetPort: 12000
+  github:
+    forgejo:
+      webhook:
+        endpoint: /forgejo
+        port: "12000"
+        method: POST
+      events:
+        - push
+      webhookSecret:
+        name: argo-webhook-secret
+        key: secret
+      active: true
+      organizations:
+        - instance-wide-no-specific-org

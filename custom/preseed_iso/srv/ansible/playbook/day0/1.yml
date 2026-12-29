@@ -290,490 +290,81 @@
       tags: [rest]
       changed_when: false
 
-    # ────────────────────────── caddy CA 全域分發：trust-manager Bundle ──────────────────────────
+    # ────────────── basic 層的 k8s 資源本體：/srv/k3s/Charts/day0-basic ──────────────
     #
-    # 2026-12-17 取代原本用 Kyverno generate policy（sync-caddy-local-ca）
-    # 做的「把 caddy 的 CA clone 到每個 namespace」機制——那個做法逼得
-    # kyverno-admission-controller 要拿到全叢集所有 namespace 的 Secret
-    # 完整 CRUD 權限（真機實測連 resourceNames 都收斂不了：Kyverno 自己
-    # 驗證 policy 物件的 RBAC 預檢查詢完全不帶物件名稱，resourceNames
-    # 限定的規則天生比對不上，只能整個開放），風險疊加在 Kyverno 這個
-    # 本來就已經攔截全叢集 admission request 的元件上。改用 trust-manager
-    # 的 `Bundle` CR：職責分離（trust-manager 是專門做這件事的工具，不是
-    # 順便借用一個權限更大的元件）、讀來源的範圍收斂到 basic.yaml.gotmpl
-    # 該 release 設的 app.trust.namespace（external-secrets，
-    # caddy-local-ca 這個來源 Secret 本來就建在那裡）——完整的取捨說明見
-    # basic.yaml.gotmpl 裡 trust-manager release 自己的註解。
+    # （2026-12-29 使用者定案，跟 day1.yml 的 Charts 化同一批）wave: rest
+    # 之後原本用 8 個 kubernetes.core.k8s task 逐一建的叢集資源——
+    # trust-manager 的 caddy-local-ca-bundle Bundle、六個 Kyverno 多租戶
+    # ValidatingPolicy（prevent-namespace-collision/
+    # enforce-agent-node-pinning/
+    # restrict-external-secret-source-path-in-agent-namespace/
+    # block-cluster-external-secret-from-agent/
+    # enforce-agent-ci-cr-ownership/enforce-agent-cd-cr-ownership）、ESO
+    # 的 openbao ClusterSecretStore——全部收進 /srv/k3s/Charts/day0-basic
+    # 這個 chart（templates/ 按資源類別分 kyverno/、trust-manager/、eso/
+    # 三個資料夾），一次 helm upgrade --install。每個資源的完整設計理由
+    # /real-bug 紀錄（Bundle 的 source=target 驗證衝突、Kyverno CEL
+    # context 的兩顆地雷……）跟著搬進各自的模板檔案，沒有遺失。
     #
-    # target 是 Secret，不是 ConfigMap（2026-12-17 使用者定案：每個
-    # namespace 底下要的是真正的 Secret 物件）——這個 target 類型要靠
-    # basic.yaml.gotmpl 那個 release 自己的 `secretTargets.enabled: true`
-    # + `authorizedSecrets: [caddy-local-ca-bundle]` 開關才會被允許（這個
-    # 名字是下面這個 Bundle 改過的 metadata.name，不是來源 Secret 的
-    # 名字——理由見下面 real bug 說明），不是這裡單方面決定；沒開那個
-    # 開關的話，這個 Bundle 送出去會被 trust-manager 自己的驗證拒絕。
+    # 上面的 openbao-k3s-token/caddy-local-ca 兩個 Secret 刻意**不**進
+    # chart：內容是執行期才讀回來的機密（OpenBao 現場核發的 token、
+    # slurp 來的 root.crt），走 helm values 會讓 token 多一份持久副本留
+    # 在 release record 的 Secret 裡，而且它們必須在 wave: rest 之前就
+    # 存在——跟 day1.yml 留下 openbao-token-reviewer 同一個判準（「要讀
+    # 值回來用／值是現場生的」留 playbook，「宣告完就結束」進 chart）。
+    # 完整切法說明見 chart 自己的 Chart.yaml 開頭。
     #
-    # 排在 wave: rest apply 之後（2026-12-17 同日從之前搬過來）：
-    # trust-manager 自己因為 helmfile diff 預覽階段的 CRD race 從
-    # wave: prereq 搬進 wave: rest（它的 chart 會 render cert-manager 的
-    # Certificate/Issuer CR，跟 plugin-barman-cloud 同一類，完整說明見
-    # basic.yaml.gotmpl 該 release 自己的註解），所以「等 Bundle CRD
-    # Established」跟這個「建 Bundle CR」只能排在 rest 那波之後——
-    # caddy-local-ca 來源 Secret 在更前面就建好了，不受影響。
+    # release 記錄放 kube-system：這 8 個資源全是 cluster-scoped，沒有
+    # 「資源所在的 namespace」可以放，挑一個一定存在、永遠不會被刪的。
+    # 排在上面「等 Bundle CRD Established」之後：chart 裡的
+    # ValidatingPolicy/Bundle/ClusterSecretStore 三種 CRD 都是 rest 那波
+    # 的 release 裝的，helm 安裝時會對 API server 驗證 manifest。
     #
-    # Bundle 這個 CR 本身是 cluster-scoped（不是 namespace-scoped），
-    # 所以不需要、也不應該帶 delegate_to 以外的 namespace 參數；
-    # namespaceSelector 用 Kubernetes 從 1.21 起每個 namespace 都內建的
-    # `kubernetes.io/metadata.name` label 排除 kube-system/kube-public/
-    # kube-node-lease/external-secrets，跟原本 Kyverno policy 的
-    # exclude 清單一樣，不需要額外幫 namespace 打自訂 label。
-    #
-    # 消費者（argocd-image-updater）掛載的 Secret 名稱跟著改成
-    # `caddy-local-ca-bundle`（見下面這個 real bug 的說明），見
-    # day1.yaml.gotmpl 該 release 自己的 volume 定義。
-    #
-    # real bug（2026-12-17 真機跑 day0/1.sh 撞到）：Bundle 的 `metadata.
-    # name` 原本也叫 `caddy-local-ca`——trust-manager 的 target.secret
-    # **沒有獨立的名稱欄位**，每個 namespace 投射出來的 Secret 名稱固定
-    # 跟著 Bundle 自己的 `metadata.name` 走，所以 target 的 (name, key)
-    # 跟 source 的 (name, key) 變成完全一樣（都是 caddy-local-ca /
-    # ca.crt）。trust-manager 自己的 validating webhook（`trust.cert-
-    # manager.io`）直接整個拒絕這種寫法：「cannot define the same
-    # source as target」——即使這裡的 namespaceSelector 已經把來源所在的
-    # external-secrets namespace 排除在 target 範圍外，webhook 這個檢查
-    # 看起來不會去評估 namespaceSelector 實際會不會落在來源 namespace
-    # 上，只要 (name, key) 這個 tuple 跟任何一個 source 完全相同就整個
-    # 擋下來——保守但安全的設計（防止來源跟目標在未來某次 namespaceSelector
-    # 改動後真的撞在一起形成循環）。修法：把 Bundle 自己的 metadata.name
-    # 改成 `caddy-local-ca-bundle`（跟來源的 `caddy-local-ca` 這個名字
-    # 錯開），target 的 (name, key) 因此變成
-    # (caddy-local-ca-bundle, ca.crt)，不再跟 source 的
-    # (caddy-local-ca, ca.crt) 重複，這個驗證就會過。
-    #
-    # Unverified：trust-manager v0.19.0 這個版本的 Bundle CRD 欄位名稱
-    # （spec.sources[].secret.name/key、spec.target.secret.key、
-    # spec.target.namespaceSelector）、`secretTargets`/`authorizedSecrets`
-    # 這組 chart values 欄位名稱，都是照官方文件推出來的，上面這個
-    # name/target 衝突是真機實測撞到、已經修正，其餘欄位還沒有真的走到
-    # 那一步驗證過。
-    - name: '建立 trust-manager Bundle：全域分發 caddy-proxy 的本地 CA（來源 external-secrets/caddy-local-ca，target 是每個 namespace 一份叫 caddy-local-ca-bundle 的 Secret——名稱故意跟來源錯開，理由見上面 real bug 說明）'
+    # 認養（adoption）task：helm 拒絕接手「已存在但不屬於任何 release」
+    # 的資源——已經用舊版 day0/1.yml 建過這些資源的叢集要先 patch 上
+    # Helm 所有權標記；資源不存在（全新叢集）時 patch 失敗是正常情況
+    # （failed_when: false），helm 會自己建。Unverified：認養流程、chart
+    # 的真機 apply 都沒跑過（helm lint/template 驗過 render：8 份
+    # manifest，CEL 運算式原樣保留）。
+    - name: '認養舊版 day0/1.yml 建立的 basic 層資源（打上 day0-basic release 的 Helm 所有權標記，資源不存在時失敗無妨，見上面的說明）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        state: present
+        state: patched
         definition:
-          apiVersion: trust.cert-manager.io/v1alpha1
-          kind: Bundle
+          apiVersion: "{{ item.api_version }}"
+          kind: "{{ item.kind }}"
           metadata:
-            name: caddy-local-ca-bundle
-          spec:
-            sources:
-              - secret:
-                  name: caddy-local-ca
-                  key: ca.crt
-            target:
-              secret:
-                key: ca.crt
-              namespaceSelector:
-                matchExpressions:
-                  - key: kubernetes.io/metadata.name
-                    operator: NotIn
-                    values:
-                      - kube-system
-                      - kube-public
-                      - kube-node-lease
-                      - external-secrets
+            name: "{{ item.name }}"
+            labels:
+              app.kubernetes.io/managed-by: Helm
+            annotations:
+              meta.helm.sh/release-name: day0-basic
+              meta.helm.sh/release-namespace: kube-system
       delegate_to: ansible_runner_host
       become: true
+      failed_when: false
       tags: [rest]
+      loop:
+        - { api_version: trust.cert-manager.io/v1alpha1, kind: Bundle, name: caddy-local-ca-bundle }
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: prevent-namespace-collision }
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: enforce-agent-node-pinning }
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: restrict-external-secret-source-path-in-agent-namespace }
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: block-cluster-external-secret-from-agent }
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: enforce-agent-ci-cr-ownership }
+        - { api_version: policies.kyverno.io/v1, kind: ValidatingPolicy, name: enforce-agent-cd-cr-ownership }
+        - { api_version: external-secrets.io/v1, kind: ClusterSecretStore, name: openbao }
+      loop_control:
+        label: "{{ item.kind }}/{{ item.name }}"
 
-    # ────────────── kyverno 的多租戶 ValidatingPolicy ──────────────
-    #
-    # 2026-12-16 使用者定案先搬兩個（prevent-namespace-collision、
-    # agent-node-pinning），deny-agent-external-secrets 當時維持不搬
-    # （「這個叢集目前沒有任何 namespace 真的帶 project/dev-name label、
-    # 也沒有任何 agent-{devName} ServiceAccount」——提前備好、暫無消費者
-    # 的控制層基礎設施）。
-    #
-    # **2026-12-17 情況變了：第三個也搬進來了，而且三個都不再是 inert**
-    # ——同日的 agent 身份模型定案（見 day1.yml「agent 身份模型」那段）
-    # 讓這個叢集自己就有了完全對應的工作負載形狀：day2 的
-    # playbook/day2/create-sa.yml 建的就是 default namespace 的
-    # agent-{devName} SA + 帶 project/dev-name label 的
-    # {devName}-{project}-web/-service/-pulse namespace——跟參考專案的慣例
-    # byte-for-byte 同形。deny-agent-external-secrets 在這個模型下是
-    # 必要拼圖，不再是提前備好：ESO 的 ClusterSecretStore token 讀得到
-    # 整棵 secret/ 樹，而 RBAC 的 resourceNames 對 CREATE 無效（參考
-    # 檔案自己的註解），agent 自己建 ExternalSecret 時把 remoteRef.key
-    # 指到**別人的** OpenBao 路徑是 RBAC 擋不住的唯一一條跨界通道，
-    # 只有這個 admission policy 擋得住。它的 allowedPrefix
-    # （'secret/' + SA 名稱 + '/'）跟 day1.yml OpenBao 身份模板 policy
-    # 的可寫路徑（secret/agent-{devName}/*）依賴同一個「OpenBao 路徑
-    # 慣例＝SA 名稱」約定——兩邊要一致，見 day1.yml 該 task 的說明。
-    #
-    # 三個都原封不動照抄參考專案的 CEL 運算式/label 名稱/ServiceAccount
-    # 命名慣例（agent-{devName}，命名空間假設是 default）——唯一的語意
-    # 調整是 deny-agent-external-secrets 的 allowedExact 白名單（參考
-    # 專案列的是它家 app 的共用路徑，這裡換成本專案的，見該 task 的
-    # 說明）。CEL 運算式本身不含雙大括號語法，不會踩 Template-render
-    # comment trap，不需要任何跳脫處理。
-    - name: '建立 Kyverno ValidatingPolicy：prevent-namespace-collision（防止 namespace 的 project/dev-name label 事後被改成別的值——原封不動照抄參考專案）'
-      kubernetes.core.k8s:
+    - name: '裝 day0-basic chart（helm upgrade --install 收斂語意，冪等——openbao-k3s-token/caddy-local-ca 已在上面建好，ClusterSecretStore 一 apply 就能直接變成 Ready，不會卡 NotReady）'
+      kubernetes.core.helm:
+        name: day0-basic
+        chart_ref: /srv/k3s/Charts/day0-basic
+        release_namespace: kube-system
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        state: present
-        definition:
-          apiVersion: policies.kyverno.io/v1
-          kind: ValidatingPolicy
-          metadata:
-            name: prevent-namespace-collision
-          spec:
-            validationActions: [Deny]
-            evaluation:
-              background:
-                enabled: false
-            matchConstraints:
-              resourceRules:
-                - apiGroups: [""]
-                  apiVersions: ["v1"]
-                  operations: ["UPDATE"]
-                  resources: ["namespaces"]
-            validations:
-              - expression: >-
-                  oldObject.metadata.?labels['project'].orValue('') == '' ||
-                  object.metadata.?labels['project'].orValue('') == oldObject.metadata.?labels['project'].orValue('')
-                message: "這個 namespace 已經屬於另一個 PROJECT（project label 不一致），不能覆蓋"
-              - expression: >-
-                  oldObject.metadata.?labels['dev-name'].orValue('') == '' ||
-                  object.metadata.?labels['dev-name'].orValue('') == oldObject.metadata.?labels['dev-name'].orValue('')
-                message: "這個 namespace 已經被另一個 agent 建立（dev-name label 不一致），不能覆蓋"
-      delegate_to: ansible_runner_host
-      become: true
-      tags: [rest]
-
-    - name: '建立 Kyverno ValidatingPolicy：enforce-agent-node-pinning（強制 agent 建的 Deployment/StatefulSet 要 nodeSelector 釘自己的 node，值要等於 ServiceAccount 名稱推出來的 agent 名稱——原封不動照抄參考專案；這個叢集目前只有單一 control-plane 節點，agent node 加入後才會真的有東西被這條規則擋下）'
-      kubernetes.core.k8s:
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        state: present
-        definition:
-          apiVersion: policies.kyverno.io/v1
-          kind: ValidatingPolicy
-          metadata:
-            name: enforce-agent-node-pinning
-          spec:
-            validationActions: [Deny]
-            evaluation:
-              background:
-                enabled: false
-            matchConstraints:
-              resourceRules:
-                - apiGroups: ["apps"]
-                  apiVersions: ["v1"]
-                  operations: ["CREATE", "UPDATE"]
-                  resources: ["deployments", "statefulsets"]
-            matchConditions:
-              - name: is-agent-service-account
-                expression: >-
-                  request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
-            variables:
-              - name: sa
-                expression: parseServiceAccount(request.userInfo.username)
-              - name: nodeAgent
-                expression: >-
-                  object.spec.template.spec.?nodeSelector['cluster-agent'].orValue('')
-            validations:
-              - expression: >-
-                  variables.nodeAgent != '' && variables.sa.Name == 'agent-' + variables.nodeAgent
-                message: "這個 Deployment/StatefulSet 必須帶 nodeSelector.cluster-agent，值要等於自己的 agent 名稱，不能排程到別人的 node"
-      delegate_to: ansible_runner_host
-      become: true
-      tags: [rest]
-
-    # 2026-12-17 補搬的第三個（搬運理由見這一段最上面的說明）。兩條規則
-    # 拆成兩個獨立 ValidatingPolicy，照抄參考檔案自己的拆法跟理由（一個
-    # 要檢查 list 裡每個元素、一個直接整個擋）。matchCondition 只認 agent
-    # 身份自己建的 ExternalSecret——cluster-admin（day1.yml/create-sa.yml
-    # 這些 playbook 自己建的 ExternalSecret，像 rustfs-secret）不受限制，
-    # 參考檔案的註解解釋了為什麼一定要這樣（ESO 的 ClusterExternalSecret
-    # controller 幫忙分發的也不能擋）。
-    #
-    # allowedExact 白名單是唯一調整過語意的地方：參考專案列的是它家 app
-    # 的共用路徑（secret/server/minio-* 那串），這裡換成本專案目前唯一的
-    # 「所有 agent 都能讀」共用路徑 secret/rustfs/app-user（RustFS 的共用
-    # S3 SA secret_key——create-sa.yml 已經替每個 dev namespace 預建了
-    # rustfs-secret ExternalSecret，agent 通常不用自己建，但自己重建也
-    # 不該被擋）。之後有新的共用路徑就加進這個 list。
-    - name: '建立 Kyverno ValidatingPolicy：restrict-external-secret-source-path-in-agent-namespace（agent 建的 ExternalSecret 來源路徑只能是自己的 secret/agent-{devName}/* 或白名單共用路徑——RBAC 的 resourceNames 對 CREATE 無效，這條只有 admission 層擋得住）'
-      kubernetes.core.k8s:
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        state: present
-        definition:
-          apiVersion: policies.kyverno.io/v1
-          kind: ValidatingPolicy
-          metadata:
-            name: restrict-external-secret-source-path-in-agent-namespace
-          spec:
-            validationActions: [Deny]
-            evaluation:
-              background:
-                enabled: false
-            matchConstraints:
-              # 「只限 agent namespace」用 namespaceSelector 表達，不能寫成
-              # 讀 namespaceObject 的 matchCondition——kyverno/kyverno#19274：
-              # matchCondition 會被原樣複製進 Kyverno 產生的原生
-              # ValidatingAdmissionPolicy，而 VAP 的 matchConditions 階段
-              # namespaceObject 永遠是 null，agent 的每個寫入都直接炸
-              # "no such key: metadata" 被拒（2026-12-23 真機撞到）。
-              # Exists 跟原本的「label 值非空」語意差一個極端狀況（label
-              # 存在但值為空字串）——實務上 dev-name 一定帶真值，等價。
-              namespaceSelector:
-                matchExpressions:
-                  - key: dev-name
-                    operator: Exists
-              resourceRules:
-                - apiGroups: ["external-secrets.io"]
-                  apiVersions: ["v1"]
-                  operations: ["CREATE", "UPDATE"]
-                  resources: ["externalsecrets"]
-            matchConditions:
-              - name: is-agent-service-account
-                expression: >-
-                  request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
-            variables:
-              - name: sa
-                expression: parseServiceAccount(request.userInfo.username)
-              - name: allowedPrefix
-                expression: "'secret/' + variables.sa.Name + '/'"
-              - name: allowedExact
-                expression: >-
-                  ['secret/rustfs/app-user']
-            validations:
-              - expression: >-
-                  object.spec.?data.orValue([]).all(d,
-                    d.remoteRef.key.startsWith(variables.allowedPrefix) || d.remoteRef.key in variables.allowedExact)
-                message: "ExternalSecret 的來源路徑只能是自己的 secret/agent-{devName}/* 或白名單的共用路徑"
-              - expression: >-
-                  object.spec.?dataFrom.orValue([]).all(d,
-                    d.extract.key.startsWith(variables.allowedPrefix) || d.extract.key in variables.allowedExact)
-                message: "ExternalSecret 的來源路徑只能是自己的 secret/agent-{devName}/* 或白名單的共用路徑"
-      delegate_to: ansible_runner_host
-      become: true
-      tags: [rest]
-
-    - name: '建立 Kyverno ValidatingPolicy：block-cluster-external-secret-from-agent（agent 不能建 ClusterExternalSecret——namespace-scoped 的 RoleBinding 本來就授權不到 cluster-scoped 資源，照參考專案留著當保險）'
-      kubernetes.core.k8s:
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        state: present
-        definition:
-          apiVersion: policies.kyverno.io/v1
-          kind: ValidatingPolicy
-          metadata:
-            name: block-cluster-external-secret-from-agent
-          spec:
-            validationActions: [Deny]
-            evaluation:
-              background:
-                enabled: false
-            matchConstraints:
-              resourceRules:
-                - apiGroups: ["external-secrets.io"]
-                  apiVersions: ["v1"]
-                  operations: ["CREATE", "UPDATE"]
-                  resources: ["clusterexternalsecrets"]
-            matchConditions:
-              - name: is-agent-service-account
-                expression: >-
-                  request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
-            validations:
-              - expression: "false"
-                message: "agent token 不能建立 ClusterExternalSecret"
-      delegate_to: ansible_runner_host
-      become: true
-      tags: [rest]
-
-    # 2026-12-28（第五條，這個專案自己的，參考專案沒有）：agent 拿到了
-    # argo-workflow 的 workflowtemplates CRUD、argo-events 的 sensors
-    # CRUD（day2 create-sa.yml 的 ci-workflowtemplate-deployer /
-    # ci-sensor-deployer，部署自己的 ci-pipeline chart 用——為什麼需要、
-    # 為什麼不開 secrets，見該檔開頭 2026-12-28 那條）。RBAC 給得出
-    # 「能寫這種資源」，給不出「只能寫自己的」（resourceNames 對
-    # create/list 無效，同 restrict-external-secret-source-path 的理由）
-    # ——所有權隔離由這條在 admission 層補：agent 寫入的
-    # WorkflowTemplate/Sensor 必須帶自己的 dev-name label（CREATE 看
-    # object、DELETE 看 oldObject、UPDATE 兩個都看——改走/刪掉別人的、
-    # 或把自己的 label 改成別人的，都擋）。**跨 repo 契約**：lg-laravel
-    # 的 ci-pipeline chart 給這兩種 CR 都要帶 dev-name: {devName} label，
-    # 而且 **CR 實例是 per-(dev, project)、不是 per-project 單例**——
-    # 這不是本 policy 單方面的要求：他們的 helm release 本來就是
-    # per-(dev, project)（各自存在自己的 {dev}-{project}-ci namespace），
-    # 兩個 dev 的 release 搶同一顆 per-project CR 會先死在 helm 自己的
-    # release-ownership annotation 衝突，policy 只是把同一個事實在
-    # admission 層講了一遍。同 project 多 dev 的 Sensor 重複觸發問題
-    # （兩顆 Sensor 都收同一個 repo 的 push）是他們 chart 的 Sensor
-    # filter 設計課題，不在這層。
-    #
-    # ci-build-push（day1.yml 建的共用建置模板，沒有 dev-name label）用
-    # 名字再擋一次——label 規則其實已經涵蓋它（沒 label 就動不了），
-    # 名字這條是把設計意圖明確寫下來的保險：就算哪天有人給它貼了某個
-    # dev 的 label，agent 也動不了它。matchConditions 只看
-    # request.userInfo，不碰 namespaceObject——不會踩
-    # restrict-external-secret-source-path 那條註解記的
-    # kyverno/kyverno#19274 地雷。
-    - name: '建立 Kyverno ValidatingPolicy：enforce-agent-ci-cr-ownership（agent 對 WorkflowTemplate/Sensor 的寫入必須帶自己的 dev-name label、禁碰共用的 ci-build-push——跟 create-sa.yml 的 ci-*-deployer ClusterRole 成對，RBAC 擋不住的那一半）'
-      kubernetes.core.k8s:
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        state: present
-        definition:
-          apiVersion: policies.kyverno.io/v1
-          kind: ValidatingPolicy
-          metadata:
-            name: enforce-agent-ci-cr-ownership
-          spec:
-            validationActions: [Deny]
-            evaluation:
-              background:
-                enabled: false
-            matchConstraints:
-              resourceRules:
-                - apiGroups: ["argoproj.io"]
-                  apiVersions: ["v1alpha1"]
-                  operations: ["CREATE", "UPDATE", "DELETE"]
-                  resources: ["workflowtemplates", "sensors"]
-            matchConditions:
-              - name: is-agent-service-account
-                expression: >-
-                  request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
-            variables:
-              - name: sa
-                expression: parseServiceAccount(request.userInfo.username)
-              # 2026-12-28 真機 bug（lg-laravel 的 agent apply 當場炸
-              # "failed to load context: no such key: metadata"）：原版用
-              # object == null / oldObject == null 當守門（VAP 文件說
-              # CREATE 的 oldObject、DELETE 的 object 是 null），但
-              # Kyverno 的 CEL context 把缺席的那邊載成**空 map 而不是
-              # null**——null 守門永遠不觸發，接著 .metadata 就炸。跟
-              # 上面 restrict-external-secret 那條記的 namespaceObject
-              # （kyverno#19274）同一類「context 形狀跟 VAP 文件不一致」
-              # 的雷，這是第二顆。修法：用 request.operation 分流，完全
-              # 不 dereference 缺席的那一邊（CEL 三元是惰性求值，只碰
-              # 選中的分支）。
-              - name: target
-                expression: "request.operation == 'DELETE' ? oldObject : object"
-            validations:
-              # k8s 的 name 不可變，UPDATE 不用兩邊都查，查 target 一份
-              # 就涵蓋三種操作。
-              - expression: >-
-                  variables.target.metadata.name != 'ci-build-push'
-                message: "ci-build-push 是共用的建置模板（day1.yml 維護），agent 不能動"
-              # label 可變，UPDATE 要兩邊都查：object 查「寫進去的是不是
-              # 自己的」，oldObject 查「動到的是不是自己的」（防把別人的
-              # CR relabel 成自己的搶走）。
-              - expression: >-
-                  'agent-' + variables.target.metadata.?labels['dev-name'].orValue('') == variables.sa.Name &&
-                  (request.operation != 'UPDATE' || 'agent-' + oldObject.metadata.?labels['dev-name'].orValue('') == variables.sa.Name)
-                message: "agent 寫入的 WorkflowTemplate/Sensor 必須帶自己的 dev-name label——沒帶、或動到別人的，都會被拒"
-      delegate_to: ansible_runner_host
-      become: true
-      tags: [rest]
-
-    # 2026-12-28 同日稍晚（第六條）：CD 側的同款——agent 拿到了 argocd
-    # namespace 的 applications + imageupdaters CRUD（create-sa.yml 的
-    # cd-application-deployer），所有權隔離跟上面 ci 那條完全同一個形狀。
-    # 差異兩點：(1) 沒有 ci-build-push 式的名字黑名單——base-infra 自己
-    # 不建任何 Application/ImageUpdater CR（day1 只裝 ArgoCD control
-    # plane，argocd-apps 從來不在這個 repo 的範圍），argocd namespace 裡
-    # 這兩種 CR 全是 agent 的，沒有共用物件要點名保護；(2) apiVersions
-    # 用 "*"——applications 長年停在 v1alpha1，但 imageupdaters 是
-    # argocd-image-updater 的新 CRD、版本未驗證，label 所有權規則本來就
-    # 跟版本無關，寬鬆比對不會放大範圍（resources 名單還是鎖死的）。
-    # 跨 repo 契約同上：lg-laravel 的 argocd-apps chart 給這兩種 CR 都要
-    # 帶 dev-name: {devName} label。
-    - name: '建立 Kyverno ValidatingPolicy：enforce-agent-cd-cr-ownership（agent 對 Application/ImageUpdater 的寫入必須帶自己的 dev-name label——跟 create-sa.yml 的 cd-application-deployer ClusterRole 成對）'
-      kubernetes.core.k8s:
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        state: present
-        definition:
-          apiVersion: policies.kyverno.io/v1
-          kind: ValidatingPolicy
-          metadata:
-            name: enforce-agent-cd-cr-ownership
-          spec:
-            validationActions: [Deny]
-            evaluation:
-              background:
-                enabled: false
-            matchConstraints:
-              resourceRules:
-                - apiGroups: ["argoproj.io"]
-                  apiVersions: ["*"]
-                  operations: ["CREATE", "UPDATE", "DELETE"]
-                  resources: ["applications"]
-                - apiGroups: ["argocd-image-updater.argoproj.io"]
-                  apiVersions: ["*"]
-                  operations: ["CREATE", "UPDATE", "DELETE"]
-                  resources: ["imageupdaters"]
-            matchConditions:
-              - name: is-agent-service-account
-                expression: >-
-                  request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
-            variables:
-              - name: sa
-                expression: parseServiceAccount(request.userInfo.username)
-              # 同 ci 那條 2026-12-28 真機 bug 的修法：Kyverno 的 CEL
-              # context 把缺席的 object/oldObject 載成空 map 而不是
-              # null，null 守門無效——用 request.operation 分流，不
-              # dereference 缺席的那一邊。
-              - name: target
-                expression: "request.operation == 'DELETE' ? oldObject : object"
-            validations:
-              - expression: >-
-                  'agent-' + variables.target.metadata.?labels['dev-name'].orValue('') == variables.sa.Name &&
-                  (request.operation != 'UPDATE' || 'agent-' + oldObject.metadata.?labels['dev-name'].orValue('') == variables.sa.Name)
-                message: "agent 寫入的 Application/ImageUpdater 必須帶自己的 dev-name label——沒帶、或動到別人的，都會被拒"
-              # Application 獨有的第二關：spec.project 必須是自己的
-              # agent-{dev} AppProject（create-sa.yml 建的那個，destination
-              # 鎖 {dev}-*、禁 cluster 資源）。沒這條的話 agent 填
-              # project: default 就繞過整個圍堵——default AppProject 允許
-              # 部署任何東西到任何 namespace，而 ArgoCD 的
-              # application-controller 是 cluster-admin 等級；label 規則
-              # 管不到這一層（它只管誰能動 CR，不管 CR 叫 ArgoCD 做什麼）。
-              # ImageUpdater 沒有 spec.project，用 request.resource 分流
-              # 跳過（比 object.kind 可靠——admission 的 GVR 一定在，
-              # 不依賴物件本身帶不帶 kind 欄位）；DELETE 跳過（刪自己的
-              # 東西不用管它當年的 project 欄位，label 規則已經保證只能
-              # 刪自己的）。
-              - expression: >-
-                  request.operation == 'DELETE' ||
-                  request.resource.resource != 'applications' ||
-                  object.spec.?project.orValue('') == variables.sa.Name
-                message: "agent 的 Application 的 spec.project 必須是自己的 agent-{devName} AppProject——不能用 default 或別人的 project"
-      delegate_to: ansible_runner_host
-      become: true
-      tags: [rest]
-
-    - name: '建立 ESO 的 ClusterSecretStore（指到 control-panel VM 上既有的 OpenBao——走 caddy-proxy 專用的 8445 port，只收 wg-cluster 子網，見 CLAUDE.md OpenBao 段的「caddy_proxy_openbao_port」說明，不是裝一份新的 OpenBao；server 用 openbao_service_alias 這個固定別名而不是裸 IP，理由見 service-aliases.yaml 開頭的說明：IP literal 依 RFC 6066 不能放進 SNI 欄位。auth 用的 token/caddy-local-ca 這兩個 Secret 已經在上面建好，這個 CR 一 apply 就能直接變成 Ready）'
-      kubernetes.core.k8s:
-        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
-        state: present
-        definition:
-          apiVersion: external-secrets.io/v1
-          kind: ClusterSecretStore
-          metadata:
-            name: openbao
-          spec:
-            provider:
-              vault:
-                server: "https://{{ openbao_service_alias }}:8445"
-                path: secret
-                version: v2
-                caProvider:
-                  type: Secret
-                  name: caddy-local-ca
-                  key: ca.crt
-                  namespace: external-secrets
-                auth:
-                  tokenSecretRef:
-                    name: openbao-k3s-token
-                    key: token
-                    namespace: external-secrets
+        wait: true
+        values:
+          openbaoServiceAlias: "{{ openbao_service_alias }}"
       delegate_to: ansible_runner_host
       become: true
       tags: [rest]
@@ -787,6 +378,6 @@
       ansible.builtin.debug:
         msg:
           - "basic 層已部署完成（kyverno、cnpg、plugin-barman-cloud、cert-manager、trust-manager、reloader、external-secrets）。"
-          - "ESO 的 ClusterSecretStore 應該已經是 Ready——openbao-k3s-token/caddy-local-ca 這兩個 Secret 由這支 playbook 自動建立，不需要任何手動步驟。"
-          - "prevent-namespace-collision/enforce-agent-node-pinning/restrict-external-secret-source-path-in-agent-namespace/block-cluster-external-secret-from-agent/enforce-agent-ci-cr-ownership/enforce-agent-cd-cr-ownership 這六個 Kyverno ValidatingPolicy 已經建好——前四個照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount），後兩個是 2026-12-28 本專案自己的（agent 的 ci-pipeline / argocd-apps 部署權的所有權隔離＋Application 的 AppProject 圍堵，見各 task 說明）。2026-12-17 起不再是提前備好的 inert 基礎設施：day2 的 create-sa.yml（~/k3s/day2/create-sa.sh）建的 SA/namespace 就是這個形狀，policy 會真的生效。"
+          - "ESO 的 ClusterSecretStore 應該已經是 Ready——openbao-k3s-token/caddy-local-ca 這兩個 Secret 由這支 playbook 自動建立（執行期機密，刻意不進 chart），ClusterSecretStore 本體則在 day0-basic chart 裡，不需要任何手動步驟。"
+          - "helmfile releases 以外的叢集資源（trust-manager 的 caddy-local-ca-bundle Bundle、六個 Kyverno ValidatingPolicy、ESO 的 openbao ClusterSecretStore）2026-12-29 起收進 /srv/k3s/Charts/day0-basic 這個 chart（templates/ 按 kyverno/trust-manager/eso 分類），由這支 playbook 用 kubernetes.core.helm 裝；已經用舊版建過這些資源的叢集，重跑時由「認養」task 自動補上 Helm 所有權標記後接手納管。六個 policy：前四個照抄 /var/projects/lg-laravel 的多租戶 agent 模型（project/dev-name label、agent-{devName} ServiceAccount），後兩個是 2026-12-28 本專案自己的（agent 的 ci-pipeline / argocd-apps 部署權的所有權隔離＋Application 的 AppProject 圍堵，見 chart 各模板的說明）。2026-12-17 起不再是提前備好的 inert 基礎設施：day2 的 create-sa.yml（~/k3s/day2/create-sa.sh）建的 SA/namespace 就是這個形狀，policy 會真的生效。"
           - "下一步：day1 層（含 2026-12-16 併入的 monitor：kube-prometheus-stack + perses-operator）用 ~/bootstrap/k3s/day1/apply.sh（root 執行，會先問 Perses/argo-workflows 要用的 hostname，再自己做前提檢查、讀 -e 環境名稱）。"

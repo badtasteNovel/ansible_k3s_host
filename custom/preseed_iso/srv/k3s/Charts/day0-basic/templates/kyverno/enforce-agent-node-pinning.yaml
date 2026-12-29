@@ -1,0 +1,34 @@
+# 強制 agent 建的 Deployment/StatefulSet 要 nodeSelector 釘自己的 node，
+# 值要等於 ServiceAccount 名稱推出來的 agent 名稱——原封不動照抄參考
+# 專案；這個叢集目前只有單一 control-plane 節點，agent node 加入後才會
+# 真的有東西被這條規則擋下。命名慣例：dev 的 k3s agent node 必須叫
+# {devName}（見 create-sa.yml 的 agent-{dev}-node ClusterRole 說明）。
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: enforce-agent-node-pinning
+spec:
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "statefulsets"]
+  matchConditions:
+    - name: is-agent-service-account
+      expression: >-
+        request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
+  variables:
+    - name: sa
+      expression: parseServiceAccount(request.userInfo.username)
+    - name: nodeAgent
+      expression: >-
+        object.spec.template.spec.?nodeSelector['cluster-agent'].orValue('')
+  validations:
+    - expression: >-
+        variables.nodeAgent != '' && variables.sa.Name == 'agent-' + variables.nodeAgent
+      message: "這個 Deployment/StatefulSet 必須帶 nodeSelector.cluster-agent，值要等於自己的 agent 名稱，不能排程到別人的 node"

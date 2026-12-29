@@ -1,0 +1,38 @@
+# ────────────── kyverno 的多租戶 ValidatingPolicy（共六個） ──────────────
+#
+# 這個資料夾的六個 policy 是 agent 多租戶隔離的 admission 層：2026-12-16
+# 使用者定案先搬兩個（本檔跟 enforce-agent-node-pinning），2026-12-17
+# agent 身份模型定案（day1.yml「agent 身份模型」那段）後第三、四個跟進、
+# 六個全部不再是 inert——day2 的 playbook/day2/create-sa.yml 建的就是
+# default namespace 的 agent-{devName} SA + 帶 project/dev-name label 的
+# {devName}-{project}-* namespace，跟參考專案 /var/projects/lg-laravel
+# 的慣例同形。前四個原封照抄參考專案的 CEL 運算式/label 名稱/SA 命名
+# 慣例，後兩個（enforce-agent-ci/cd-cr-ownership，2026-12-28）是本專案
+# 自己的。CEL 運算式不含雙大括號語法，在 Helm 模板裡不需要任何跳脫。
+#
+# 本檔：防止 namespace 的 project/dev-name label 事後被改成別的值——
+# namespace 一旦屬於某個 (project, dev)，不能被另一個 agent 覆蓋搶走。
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: prevent-namespace-collision
+spec:
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["namespaces"]
+  validations:
+    - expression: >-
+        oldObject.metadata.?labels['project'].orValue('') == '' ||
+        object.metadata.?labels['project'].orValue('') == oldObject.metadata.?labels['project'].orValue('')
+      message: "這個 namespace 已經屬於另一個 PROJECT（project label 不一致），不能覆蓋"
+    - expression: >-
+        oldObject.metadata.?labels['dev-name'].orValue('') == '' ||
+        object.metadata.?labels['dev-name'].orValue('') == oldObject.metadata.?labels['dev-name'].orValue('')
+      message: "這個 namespace 已經被另一個 agent 建立（dev-name label 不一致），不能覆蓋"

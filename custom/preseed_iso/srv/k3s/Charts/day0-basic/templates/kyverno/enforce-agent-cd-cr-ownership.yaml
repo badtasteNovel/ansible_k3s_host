@@ -1,0 +1,63 @@
+# 2026-12-28 同日稍晚（第六條）：CD 側的同款——agent 拿到了 argocd
+# namespace 的 applications + imageupdaters CRUD（create-sa.yml 的
+# cd-application-deployer），所有權隔離跟 ci 那條完全同一個形狀。差異
+# 兩點：(1) 沒有 ci-build-push 式的名字黑名單——base-infra 自己不建
+# 任何 Application/ImageUpdater CR（day1 只裝 ArgoCD control plane，
+# argocd-apps 從來不在這個 repo 的範圍），argocd namespace 裡這兩種 CR
+# 全是 agent 的，沒有共用物件要點名保護；(2) apiVersions 用 "*"——
+# applications 長年停在 v1alpha1，但 imageupdaters 是
+# argocd-image-updater 的新 CRD、版本未驗證，label 所有權規則本來就跟
+# 版本無關，寬鬆比對不會放大範圍（resources 名單還是鎖死的）。
+# 跨 repo 契約同 ci 那條：lg-laravel 的 argocd-apps chart 給這兩種 CR
+# 都要帶 dev-name: {devName} label。
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: enforce-agent-cd-cr-ownership
+spec:
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["argoproj.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["applications"]
+      - apiGroups: ["argocd-image-updater.argoproj.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["imageupdaters"]
+  matchConditions:
+    - name: is-agent-service-account
+      expression: >-
+        request.userInfo.username.startsWith('system:serviceaccount:default:agent-')
+  variables:
+    - name: sa
+      expression: parseServiceAccount(request.userInfo.username)
+    # 同 ci 那條 2026-12-28 真機 bug 的修法：Kyverno 的 CEL context 把
+    # 缺席的 object/oldObject 載成空 map 而不是 null，null 守門無效——
+    # 用 request.operation 分流，不 dereference 缺席的那一邊。
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+  validations:
+    - expression: >-
+        'agent-' + variables.target.metadata.?labels['dev-name'].orValue('') == variables.sa.Name &&
+        (request.operation != 'UPDATE' || 'agent-' + oldObject.metadata.?labels['dev-name'].orValue('') == variables.sa.Name)
+      message: "agent 寫入的 Application/ImageUpdater 必須帶自己的 dev-name label——沒帶、或動到別人的，都會被拒"
+    # Application 獨有的第二關：spec.project 必須是自己的 agent-{dev}
+    # AppProject（create-sa.yml 建的那個，destination 鎖 {dev}-*、禁
+    # cluster 資源）。沒這條的話 agent 填 project: default 就繞過整個
+    # 圍堵——default AppProject 允許部署任何東西到任何 namespace，而
+    # ArgoCD 的 application-controller 是 cluster-admin 等級；label
+    # 規則管不到這一層（它只管誰能動 CR，不管 CR 叫 ArgoCD 做什麼）。
+    # ImageUpdater 沒有 spec.project，用 request.resource 分流跳過（比
+    # object.kind 可靠——admission 的 GVR 一定在，不依賴物件本身帶不帶
+    # kind 欄位）；DELETE 跳過（刪自己的東西不用管它當年的 project
+    # 欄位，label 規則已經保證只能刪自己的）。
+    - expression: >-
+        request.operation == 'DELETE' ||
+        request.resource.resource != 'applications' ||
+        object.spec.?project.orValue('') == variables.sa.Name
+      message: "agent 的 Application 的 spec.project 必須是自己的 agent-{devName} AppProject——不能用 default 或別人的 project"

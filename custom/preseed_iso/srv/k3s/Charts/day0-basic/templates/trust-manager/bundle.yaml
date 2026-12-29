@@ -1,0 +1,66 @@
+# ────────── caddy CA 全域分發：trust-manager Bundle ──────────
+#
+# 2026-12-17 取代原本用 Kyverno generate policy（sync-caddy-local-ca）做
+# 的「把 caddy 的 CA clone 到每個 namespace」機制——那個做法逼得
+# kyverno-admission-controller 要拿到全叢集所有 namespace 的 Secret 完整
+# CRUD 權限（真機實測連 resourceNames 都收斂不了：Kyverno 自己驗證
+# policy 物件的 RBAC 預檢查詢完全不帶物件名稱，resourceNames 限定的規則
+# 天生比對不上，只能整個開放），風險疊加在 Kyverno 這個本來就已經攔截
+# 全叢集 admission request 的元件上。改用 trust-manager 的 Bundle CR：
+# 職責分離（trust-manager 是專門做這件事的工具），讀來源的範圍收斂到
+# basic.yaml.gotmpl 該 release 設的 app.trust.namespace
+# （external-secrets，caddy-local-ca 這個來源 Secret 本來就建在那裡，
+# 由 day0/1.yml 在 wave: rest 之前先建好）——完整的取捨說明見
+# basic.yaml.gotmpl 裡 trust-manager release 自己的註解。
+#
+# target 是 Secret，不是 ConfigMap（2026-12-17 使用者定案：每個
+# namespace 底下要的是真正的 Secret 物件）——這個 target 類型要靠
+# basic.yaml.gotmpl 那個 release 自己的 secretTargets.enabled: true +
+# authorizedSecrets: [caddy-local-ca-bundle] 開關才會被允許；沒開那個
+# 開關的話，這個 Bundle 送出去會被 trust-manager 自己的驗證拒絕。
+#
+# Bundle 是 cluster-scoped；namespaceSelector 用 Kubernetes 1.21 起每個
+# namespace 都內建的 kubernetes.io/metadata.name label 排除 kube-system/
+# kube-public/kube-node-lease/external-secrets，不需要額外幫 namespace
+# 打自訂 label。消費者（argocd-image-updater、ci-build-push 的
+# volumeMounts 等）掛的 Secret 名稱是 caddy-local-ca-bundle。
+#
+# real bug（2026-12-17 真機跑 day0/1.sh 撞到）：Bundle 的 metadata.name
+# 原本也叫 caddy-local-ca——trust-manager 的 target.secret **沒有獨立的
+# 名稱欄位**，每個 namespace 投射出來的 Secret 名稱固定跟著 Bundle 自己
+# 的 metadata.name 走，所以 target 的 (name, key) 跟 source 的
+# (name, key) 變成完全一樣（都是 caddy-local-ca / ca.crt）。
+# trust-manager 自己的 validating webhook 直接整個拒絕這種寫法
+# （cannot define the same source as target）——即使 namespaceSelector
+# 已經把來源所在的 external-secrets namespace 排除在 target 範圍外，
+# webhook 這個檢查只要 (name, key) tuple 跟任何一個 source 完全相同就
+# 整個擋下來（保守但安全：防止未來某次 namespaceSelector 改動後真的
+# 形成循環）。修法：Bundle 自己的 metadata.name 改成
+# caddy-local-ca-bundle（跟來源的 caddy-local-ca 錯開）。
+#
+# Unverified：trust-manager v0.19.0 這個版本的 Bundle CRD 欄位名稱
+# （spec.sources[].secret.name/key、spec.target.secret.key、
+# spec.target.namespaceSelector）是照官方文件推出來的，上面那個
+# name/target 衝突是真機實測撞到、已經修正，其餘欄位還沒有真的走到
+# 那一步驗證過（舊有 caveat 原樣沿用）。
+apiVersion: trust.cert-manager.io/v1alpha1
+kind: Bundle
+metadata:
+  name: caddy-local-ca-bundle
+spec:
+  sources:
+    - secret:
+        name: caddy-local-ca
+        key: ca.crt
+  target:
+    secret:
+      key: ca.crt
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            - kube-system
+            - kube-public
+            - kube-node-lease
+            - external-secrets

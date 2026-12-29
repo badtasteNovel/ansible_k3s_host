@@ -91,7 +91,7 @@ tasks:
           charlie@"$vm_wg_address"
 
   join:
-    desc: "把 VM 上 task ssh:add 印出的 SSH 私鑰存成本機身分、同步到原生 Windows——VM 名字跟私鑰都由 playbook 自己互動問（WireGuard peer 另外跑 task wireguard:join）"
+    desc: "把 VM 上 task ssh:add 印出的 SSH 私鑰裝進原生 Windows 的 .ssh\\<隨機檔名>——唯一輸入是貼上的私鑰本身，playbook 不問名字/位址、不寫 config、本機不留檔（WireGuard peer 另外跑 task wireguard:join）"
     silent: true
     interactive: true
     cmds:

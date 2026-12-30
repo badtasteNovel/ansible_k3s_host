@@ -273,9 +273,29 @@
     # content 用 to_nice_yaml 從上面組好的 dict 轉出來，不用 content: | 手刻
     # ——mirrors 段是迴圈展開的，手刻就得在 YAML block scalar 裡塞 {% for %}
     # 標籤（本專案真實踩過的 parse 地雷，見 CLAUDE.md 的 assorted gotchas），
-    # dict → to_nice_yaml 完全繞開這個問題。configs 的 auth 是 host 級，
-    # 所有 mirror 條目共用同一個 Harbor host，一條就夠。
-    - name: '寫 /etc/rancher/k3s/registries.yaml（k3s 自己的 containerd 用這份設定判斷要不要先試 Harbor 這個 mirror，跟 harbor.sh 寫給 podman 用的是同一個 harbor_registry 值，只是 containerd 吃的設定格式不同，不透過 podman 那份設定；configs 的 auth 讓 containerd 打 mirror 時帶上 mirror-puller 認證，不會因為 proxy-cache project 是私有的而靜默 fallback 直連上游）'
+    # dict → to_nice_yaml 完全繞開這個問題。
+    #
+    # configs 要**兩個 key、同一組帳密**（2026-12-29 真機 real bug，
+    # debian-de2a7e49 的 ImagePullBackOff「no basic auth credentials」）：
+    # containerd 的憑證查找是拿 image ref／endpoint 的 host[:port] 原字串
+    # 比對 configs 的 key，**不做埠號正規化**——帶 :443 跟裸 host 是兩個
+    # 不同的 key。兩種形式都真的有消費者：
+    #   - "{{ harbor_registry }}"（alias:443）——上面 mirrors 每條 endpoint
+    #     的 host 形式，mirror 拉 proxy-cache 時用這個 key 找帳密；
+    #   - 裸 host——pod 直接引用 local project image
+    #     （harbor.svc.internal/<project>/...，2026-12-28 五處對齊定案的
+    #     裸 host 拼法，lg-laravel 的 ci-pipeline/my-ci-runner 都是這條
+    #     路）時，containerd 拿裸 host 當 key，只有 :443 的 key 就會以
+    #     匿名打私有 project、401 收場。
+    # 兩個 key 在 harbor_registry 本來就沒帶 :443 的情況（外部 Harbor
+    # 分支的 HARBOR_URL）會合併成同一個，無害。
+    - name: '寫 /etc/rancher/k3s/registries.yaml（k3s 自己的 containerd 用這份設定判斷要不要先試 Harbor 這個 mirror，跟 harbor.sh 寫給 podman 用的是同一個 harbor_registry 值，只是 containerd 吃的設定格式不同，不透過 podman 那份設定；configs 的 auth 讓 containerd 打 mirror/直連 local project 時帶上 mirror-puller 認證，不會因為 project 是私有的而靜默 fallback 或 401）'
+      vars:
+        harbor_registry_bare: "{{ harbor_registry | regex_replace(':443$', '') }}"
+        harbor_registry_auth:
+          auth:
+            username: "{{ harbor_mirror_account }}"
+            password: "{{ harbor_mirror_secret }}"
       ansible.builtin.copy:
         dest: "{{ k3s_config_dir }}/registries.yaml"
         owner: root
@@ -283,8 +303,8 @@
         mode: "0600"
         content: >-
           {{ {'mirrors': k3s_registry_mirrors,
-              'configs': {harbor_registry: {'auth': {'username': harbor_mirror_account,
-                                                     'password': harbor_mirror_secret}}}}
+              'configs': {harbor_registry: harbor_registry_auth,
+                          harbor_registry_bare: harbor_registry_auth}}
              | to_nice_yaml(indent=2) }}
       delegate_to: ansible_runner_host
       become: true

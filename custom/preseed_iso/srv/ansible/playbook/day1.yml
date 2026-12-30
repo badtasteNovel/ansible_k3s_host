@@ -162,6 +162,33 @@
       delegate_to: ansible_runner_host
       become: true
 
+    # 9102（node-exporter）/10250（kubelet metrics）——kube-prometheus-stack
+    # 的 Prometheus pod 刮這兩個 target 時，位址是 node 的 InternalIP
+    # （= 這台 VM 自己的 wg-cluster 位址），跟上面 8443/8444/8446 完全
+    # 同一個 bug class：來源是 pod CIDR，不走 wg 介面，被 ufw default
+    # deny 默默 drop。2026-12-30 真機（debian-de2a7e49）撞到的 real bug：
+    # node-exporter/kubelet 全部 target up==0，所有 node_* 指標（含
+    # storage-pvc dashboard 的 node_local_path_pvc_used_bytes）在
+    # Prometheus 裡整批缺席，Perses 的 PVC 面板全空——VM 本機 loopback
+    # 戳 9102 卻一切正常（exporter 活著、textfile 指標有產出），唯一斷點
+    # 就是這兩條放行。apiserver target 通（6443 在 day0/install.yml 有
+    # 規則）是同一診斷的反證。
+    - name: '放行 pod network（{{ k3s_day1_pod_cidr }}）連 node-exporter（{{ wireguard_cluster_vm_address }}:9102）'
+      ansible.builtin.command: >-
+        ufw allow proto tcp from {{ k3s_day1_pod_cidr }} to {{ wireguard_cluster_vm_address }} port 9102
+      register: k3s_day1_firewall_rule_9102
+      changed_when: "'Skipping' not in k3s_day1_firewall_rule_9102.stdout"
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '放行 pod network（{{ k3s_day1_pod_cidr }}）連 kubelet metrics（{{ wireguard_cluster_vm_address }}:10250）'
+      ansible.builtin.command: >-
+        ufw allow proto tcp from {{ k3s_day1_pod_cidr }} to {{ wireguard_cluster_vm_address }} port 10250
+      register: k3s_day1_firewall_rule_10250
+      changed_when: "'Skipping' not in k3s_day1_firewall_rule_10250.stdout"
+      delegate_to: ansible_runner_host
+      become: true
+
     # ────────────────────────── helmfile apply ──────────────────────────
     #
     # 單一 invocation，不像 basic 層要拆兩波 --selector——day1 層的

@@ -148,7 +148,13 @@
 # 就重跑，不會每重跑一次就累積一把新的）；代價：長效不過期、且存在
 # 叢集的 Secret 裡（cluster-admin 隨時讀得到——這正是「可重印」的來源，
 # 跟 rustfs-secret 那些本來就是同一個信任層）。要撤銷就刪這個 Secret
-# （token 立刻失效）再重跑 create-sa 發新的。
+# （token 立刻失效）再重跑 create-sa 發新的——2026-12-30 起這條路收進
+# 流程本身：create-sa.sh 偵測到同名 SA 已存在會在終端機問要不要輪換
+# （y/N，為什麼問的位置在 shell 不在表單也不在這支，見它那裡的說明——
+# 這支跑在 EE 裡、stdin 被 --interactive=false 刻意切斷，問不到人），
+# 答 y 就以 rotate_token=true 進來、由下面「輪換」那兩個 state: absent
+# task 把 SA＋token Secret 刪掉讓既有流程重建（手動 kubectl delete 再
+# 重跑仍然等價可用）。
 #
 # token 會印在 stdout（操作者互動執行的終端）——這是使用者明確要求的
 # 交付方式；參考專案那套 root-only 檔案 + SSH 取件沒有搬。
@@ -161,10 +167,12 @@
   vars_files:
     - /srv/ansible/var/k3s.yaml # k3s_config_dir
 
-  # dev_name/project_name 由 create-sa.sh 用 --extra-vars 帶進來
-  # （sa-form 表單＋create-sa.sh 都各驗過一輪，這裡的 assert 是「擋直接
-  # ansible-playbook 呼叫」的第三道，跟 debian.yml 對
-  # wireguard_cluster_cidr 的待遇一致）。
+  # dev_name/project_name/rotate_token 由 create-sa.sh 用 --extra-vars
+  # 帶進來（名稱由 sa-form 表單＋create-sa.sh 各驗過一輪；rotate_token
+  # 是 create-sa.sh 自己問來的 y/N，不經表單。這裡的 assert 是「擋直接
+  # ansible-playbook 呼叫」的最後一道，跟 debian.yml 對
+  # wireguard_cluster_cidr 的待遇一致）。rotate_token 容許未定義（預設
+  # 沿用）——它是後加的欄位，直接呼叫的舊習慣不該因為少帶它而被擋。
 
   tasks:
     - name: '檢查 dev_name/project_name 格式（RFC 1123 label 片段：小寫英數+連字號、頭尾英數——會組成 namespace/SA 名稱；合計 ≤ 54 讓 {dev}-{project}-service 塞得進 namespace 的 63 字元上限）'
@@ -175,7 +183,8 @@
           - project_name is defined
           - project_name is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')
           - (dev_name | length) + (project_name | length) <= 54
-        fail_msg: 'dev_name/project_name 未定義、格式不合法或合計超長——這支 playbook 要透過 ~/k3s/day2/apply-sa.sh 跑，不要直接呼叫'
+          - (rotate_token | default('false')) | string | lower in ['true', 'false']
+        fail_msg: 'dev_name/project_name 未定義、格式不合法、合計超長，或 rotate_token 不是 true/false——這支 playbook 要透過 ~/k3s/day2/apply-sa.sh 跑，不要直接呼叫'
 
     # 三段式命名公式的唯一出處——下面所有 per-namespace 的迴圈都吃這個
     # list，不在各 task 各自拼一次字面值。
@@ -507,6 +516,48 @@
               project: "{{ project_name }}"
               dev-name: "{{ dev_name }}"
       loop: "{{ day2_agent_namespaces }}"
+      delegate_to: ansible_runner_host
+      become: true
+
+    # ────────────────────────── 輪換（rotate_token=true 才動） ──────────────────────────
+    #
+    # rotate_token 是 create-sa.sh 偵測到同名 SA 已存在時在終端機問來的
+    # y/N（預設 N=沿用；詢問為什麼落在 shell 不在這支 playbook，見
+    # create-sa.sh 的說明——這支跑在 EE 容器內，stdin 被
+    # ansible-navigator.yml 的 --interactive=false 刻意切斷，問不到人）。
+    # 答 y＝把 SA 跟長效 token Secret 都刪掉，讓下面原封不動的建立流程
+    # 重建兩者——token controller 對新建的 Secret 會回填一把全新的
+    # token，舊的在刪除當下立刻失效（apiserver 驗這種 legacy token 會查
+    # 對應 Secret 還在不在）。放在 SA 存在性檢查**之前**：刪完再查，
+    # 下面整段就自然走「新建」的路，RoleBinding/OpenBao 身份模板都按
+    # 名字引用 SA，不用重綁。state: absent 天生冪等（繞過 create-sa.sh
+    # 手餵 rotate_token=true 而東西不存在就是 no-op）；「到底有沒有作廢
+    # 一把舊 token」看 token Secret 這刀的 changed，收尾訊息引用它回報。
+    # 預設 false，「重跑印同一把」的既有語意完全不變。
+    - name: '輪換：刪掉既有的長效 token Secret（舊 token 立刻失效，後面的 token 段會重發一把全新的）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: absent
+        api_version: v1
+        kind: Secret
+        name: "agent-{{ dev_name }}-token"
+        namespace: default
+        wait: true
+      when: rotate_token | default('false') | bool
+      register: day2_token_rotate
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '輪換：刪掉既有的 agent-{{ dev_name }} ServiceAccount（下面的建立流程會重建）'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: absent
+        api_version: v1
+        kind: ServiceAccount
+        name: "agent-{{ dev_name }}"
+        namespace: default
+        wait: true
+      when: rotate_token | default('false') | bool
       delegate_to: ansible_runner_host
       become: true
 
@@ -894,7 +945,9 @@
     #
     # 機制說明見檔案開頭「token 直接在這支發」那段。跟 day1.yml 的
     # openbao-token-reviewer 同一個三步：建 Secret → 等 token controller
-    # 回填（非同步，until/retries）→ 讀出來。
+    # 回填（非同步，until/retries）→ 讀出來。輪換（rotate_token=true）
+    # 的刪除動作不在這裡——在上面 SA 檢查之前的「輪換」段，刪完整段
+    # 自然重走新建的路。
     - name: '幫 agent-{{ dev_name }} 建長效 token Secret（k8s 1.24+ 不再自動生成，要自己建 type=kubernetes.io/service-account-token）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
@@ -1001,5 +1054,5 @@
           - "⬇️⬇️ agent 的 kubeconfig（CA/token/apiserver 都已經組好）⬇️⬇️"
           - "{{ day2_agent_kubeconfig }}"
           - "⬆️⬆️ 把上面這一整段存起來，拿到 agent 那台機器，到 agent 專案目錄跑 sudo ./join.sh，整段貼上後按 Ctrl-D——它會存成那台機器自己的 /etc/rancher/k3s/agent-kubeconfig-{{ dev_name }}.yaml，不用自己拆欄位抄、也不用另外找 CA。"
-          - "這把 token 不會過期；遺失就重跑這支（會印出**同一把**，kubeconfig 內容也會是同一份，不會生新的）；要撤銷就 kubectl -n default delete secret agent-{{ dev_name }}-token（立刻失效）再重跑發新的。"
+          - "這把 token 不會過期{{ '；⚠️ 本次已輪換——舊 token 已失效，agent 那台要拿上面這份新 kubeconfig 重跑 join.sh' if day2_token_rotate.changed | default(false) else '' }}；遺失就重跑這支、輪換問題答 N（會印出**同一把**，kubeconfig 內容也會是同一份，不會生新的）；要輪換/撤銷：重跑 apply-sa.sh——偵測到 SA 已存在會問要不要輪換，答 y（手動 kubectl -n default delete secret agent-{{ dev_name }}-token 再重跑，效果等價）。"
           - "驗證狀態：-ci/-cd helm 帳本機制、ci-crd-probe、ci-pipeline 的跨 namespace diff 已由 lg-laravel 側真機跑通（2026-12-28）；cd-application-deployer（同日稍晚補）跟 enforce-agent-ci/cd-cr-ownership 的 label/DELETE 路徑還沒被真的 agent-side apply 跑過。"

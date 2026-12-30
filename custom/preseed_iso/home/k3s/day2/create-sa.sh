@@ -50,12 +50,44 @@ if ! kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml get nodes --request-timeout=
   exit 1
 fi
 
+# token 輪換（2026-12-30 使用者定案）：同名 SA 已存在（＝這個 dev 之前
+# 發過長效 token）才問要不要輪換，答「輪換」＝playbook 把 SA 跟 token
+# Secret 都刪掉重建（舊 token 立刻失效）——原本的輪換路徑是操作者自己
+# 手打 kubectl delete secret 再重跑，是整個 day2 流程裡唯一掉出腳本外
+# 的手動步驟，收進流程本身。
+#
+# 偵測跟詢問落在這支 shell、不在兩端的任一邊，都是淘汰過別的選項的：
+# ① 不在 sa-form——表單只收答案、不碰叢集（kubeconfig 是 root 專屬，
+# 使用者否決過一版表單 exec kubectl 的設計）；② 不在 create-sa.yml——
+# 它跑在 EE 容器內，ansible-navigator.yml 的 --interactive=false 刻意
+# 切斷了容器 stdin（修過真 bug，見該檔案的說明），vars_prompt/pause
+# 在那裡拿不到操作者輸入；repo 裡會互動的 playbook 全是非 EE 直跑的
+# 那幾支。這支本來就是 root、上面就在用同一份 kubeconfig 做前提檢查，
+# 偵測是同款再一行。真正的刪除/重建仍全在 playbook 用 kubernetes.core
+# 做，這裡只產生 rotate_token 這個答案。
+#
+# read 走 /dev/tty：這支的 stdin 是 sa-form 餵答案 JSON 的 pipe（上面
+# 已讀完），不是終端機。沒有 TTY（例如被背景呼叫）會直接失敗——跟
+# task ssh:join 那幾支「no TTY → fails, expected」同一個立場。
+ROTATE_TOKEN=false
+if kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml get serviceaccount "agent-${DEV_NAME}" -n default --request-timeout=3s >/dev/null 2>&1; then
+  printf 'agent-%s 的 SA 已存在（長效 token 之前發過）。要輪換嗎？\n  沿用（預設）：重跑只會重印出同一把 token（遺失重印的正常路徑）。\n  輪換：SA 與 token Secret 刪掉重建，舊 token 立刻失效，agent 那台要拿新 kubeconfig 重跑 join.sh。\n輪換？ [y/N] ' > /dev/tty
+  read -r rotate_answer < /dev/tty
+  case "$rotate_answer" in
+    [Yy]|[Yy][Ee][Ss]) ROTATE_TOKEN=true ;;
+  esac
+fi
+
 if [ ! -f "$K3S_DAY2_CREATE_SA_PLAYBOOK" ]; then
   echo "錯誤：找不到 $K3S_DAY2_CREATE_SA_PLAYBOOK" >&2
   exit 1
 fi
 
-echo "==> 建立/補齊 agent-${DEV_NAME} 的 SA/namespace（${DEV_NAME}-${PROJECT_NAME}-web/-service/-pulse/-ci/-cd）/RBAC/憑證配套（ansible-navigator run create-sa.yml）..." >&2
+ROTATE_MSG=""
+if [ "$ROTATE_TOKEN" = "true" ]; then
+  ROTATE_MSG="＋輪換 token（舊的會立刻失效）"
+fi
+echo "==> 建立/補齊 agent-${DEV_NAME} 的 SA/namespace（${DEV_NAME}-${PROJECT_NAME}-web/-service/-pulse/-ci/-cd）/RBAC/憑證配套${ROTATE_MSG}（ansible-navigator run create-sa.yml）..." >&2
 # --senv ANSIBLE_CALLBACK_RESULT_FORMAT=yaml：create-sa.yml 最後用 debug
 # 印整份多行 kubeconfig 給操作者抄走，而 ansible-core 內建的 default
 # stdout callback 預設把多行字串當 JSON dump、換行印成字面上的 "\n"——
@@ -71,4 +103,5 @@ echo "==> 建立/補齊 agent-${DEV_NAME} 的 SA/namespace（${DEV_NAME}-${PROJE
 run_navigator "$K3S_DAY2_CREATE_SA_PLAYBOOK" \
   --senv ANSIBLE_CALLBACK_RESULT_FORMAT=yaml \
   --extra-vars "dev_name=${DEV_NAME}" \
-  --extra-vars "project_name=${PROJECT_NAME}"
+  --extra-vars "project_name=${PROJECT_NAME}" \
+  --extra-vars "rotate_token=${ROTATE_TOKEN}"

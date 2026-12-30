@@ -14,6 +14,9 @@ set -euo pipefail
 # 存在就不重建；SA 存在但某個 namespace 不存在（同一個 dev 接第二個
 # project 的正常情境）就補建缺的 namespace + 它的 RBAC/憑證配套——
 # 所以「同 dev 新 project」跟「全新 dev」跑的都是同一支，不用分流程。
+# 例外是長效 token 的輪換：create-sa.sh 偵測到同名 SA 已存在會在終端機
+# 多問一題要不要輪換（y/N，預設沿用＝重跑印同一把），答 y 才會刪掉
+# SA＋token Secret 重建、舊 token 立刻失效。
 #
 # 位置刻意不在 ~/bootstrap/ 底下（2026-12-18 從 ~/bootstrap/k3s/day2/
 # 搬到 ~/k3s/day2/，debian.yml 對應從 bootstrap/k3s/ 那個複製改成新的

@@ -238,9 +238,12 @@
 
     # ────────────────── 共用 ClusterRole（跟 dev 數量無關的單例） ──────────────────
     #
-    # rules 原封不動照抄參考專案 deploy/k8s/rbac/server-agent-deploy.yaml /
+    # rules 照抄參考專案 deploy/k8s/rbac/server-agent-deploy.yaml /
     # server-agent-view.yaml（跟 day0/1.yml 移植 ValidatingPolicy 同一個
-    # 「照抄、不為本專案現狀調整語意」的慣例）——清單裡每一種資源的
+    # 「照抄、不為本專案現狀調整語意」的慣例）——唯一的例外是 deploy 那
+    # 顆尾端標了「不在參考專案原始檔案裡」的三條（2026-12-30，lg-laravel
+    # day0 sa-auth 真機 403 的修正：serviceaccounts、roles/rolebindings、
+    # cnpg backups create，見各自行內註解）。清單裡每一種資源的
     # operator 這個叢集都有：cilium（CNI）、dapr/cnpg/plugin-barman-cloud
     # （basic/day1 層裝的），沒有一條是裝飾品。參考檔案自己的註解解釋了
     # 幾個不直觀的點，一樣適用：core secrets 的 CRUD 是給
@@ -294,6 +297,24 @@
             - apiGroups: ["barmancloud.cnpg.io"]
               resources: ["objectstores"]
               verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            # ── 以下三條不在參考專案的原始檔案裡（2026-12-30 補，lg-laravel
+            # day0 sa-auth 步驟在真機吃 403 的修正）──
+            # day0 sa-auth：agent 自助建立 app 專用 SA（go-excel-producer/
+            # archive-migration/dusk-runner，kubectl apply 需要 get+create+patch）
+            - apiGroups: [""]
+              resources: ["serviceaccounts"]
+              verbs: ["get", "create", "update", "patch"]
+            # archive-migration 附帶的 Role/RoleBinding
+            - apiGroups: ["rbac.authorization.k8s.io"]
+              resources: ["roles", "rolebindings"]
+              verbs: ["get", "create", "update", "patch"]
+            # K8s escalation 防護：建 Role/RoleBinding 的身份必須自己持有要
+            # 授出的權限，所以 archive-migration Role 裡的這條也要給 agent
+            # （cnpg 那條既有規則只列了 clusters/scheduledbackups/...，
+            # 沒有 backups——這裡只補 create，跟被授出的內容一致）
+            - apiGroups: ["postgresql.cnpg.io"]
+              resources: ["backups"]
+              verbs: ["create"]
       delegate_to: ansible_runner_host
       become: true
 

@@ -155,7 +155,7 @@ fi
 # 這組憑證後要拿 409 而不是 403）。create/attach 無條件每次跑。
 policy_file=$(mktemp)
 trap 'rm -f "$policy_file"' EXIT
-cat > "$policy_file" <<POLICY
+cat >"$policy_file" <<POLICY
 {
   "Version": "2012-10-17",
   "Statement": [

@@ -265,6 +265,10 @@ apt.postgresql.org
 # 套件庫（repos.citusdata.com）——同廠商兩個子網域，照 docker.io/
 # docker.com、.packagist.org 的先例開整個頂層網域。
 .citusdata.com
+# npm 官方 registry（registry.npmjs.org，npm ci / npm install 的套件
+# metadata 跟 tarball 都從它來）——CI build 的前端建置步驟要用
+# （2026-12-28）。
+.npmjs.org
 # citus 套件實際下載時 302 轉到的 CloudFront distribution（2026-12-28
 # 真機 access.log 的 TCP_DENIED 抄來的，不是猜的）——**刻意只開這一個
 # 精確主機名，絕不開 .cloudfront.net**：CloudFront 上任何人都能掛任意

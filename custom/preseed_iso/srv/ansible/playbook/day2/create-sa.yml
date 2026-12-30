@@ -135,6 +135,19 @@
 #     跟著模型一起改成 per-namespace 各一份（pulse 也拿一份——統一
 #     迴圈不特判；對同一個 dev 這不增加任何新的暴露面，deploy
 #     RoleBinding 本來就給它自己每個 namespace 的 secrets 讀取）
+#   - RustFS bucket「ryan」（＝dev 名稱，2026-12-30 收進來——SA 一建好
+#     操作上本來就要跑一次 task rustfs:append，乾脆在這裡無條件做完；
+#     經 append-bucket.sh 的非互動參數模式，已存在就跳過）＋同一支
+#     腳本連帶的 per-bucket IAM：RustFS user「agent-ryan」、只及自己
+#     bucket 的 policy、OpenBao 的 secret/agent-ryan/rustfs
+#     （accessKeyId/secretAccessKey——lg-laravel 側用自己的 ES 讀）
+#
+# 退場（agent-removal）：~/k3s/day2/agent-removal.sh 用
+# managed-by=create-sa 的 label 列出 SA 給操作者選，跑
+# playbook/day2/delete-sa.yml 刪 SA＋token Secret＋OpenBao 的
+# secret/agent-{dev}/* 子樹（使用者定案的範圍——namespace/RBAC/bucket
+# 刻意不動：namespace 裡是 workload 資料，bucket 是備份資料，毀滅性
+# 操作各自有自己的入口，bucket 走 task rustfs:remove）。
 #
 # **token 直接在這支發、印在最後的輸出裡**（2026-12-18 使用者定案：
 # 操作者自己把它存起來、拿去 agent 側的設定輸入）。形式不是參考專案的
@@ -578,7 +591,12 @@
       delegate_to: ansible_runner_host
       become: true
 
-    - name: '建立 agent-{{ dev_name }} ServiceAccount（已存在就跳過；住 default——SA 的住所跟權限範圍是兩件事，理由見檔案開頭；day1.yml 的 OpenBao agent-writer role 綁的就是 default namespace，這個 SA 一建好就能登入 OpenBao 寫 secret/agent-{{ dev_name }}/*）'
+    # 2026-12-30 起不再掛 when 跳過：labels（managed-by/dev-name——
+    # agent-removal.sh 用 managed-by=create-sa 的 label selector 列出
+    # 可退場的 SA，dev-name 提供顯示名）要能 self-heal 補到 label 時代
+    # 之前建的既有 SA 上，state: present 對已存在的 SA 本來就是冪等
+    # patch。上面的 sa_check 留著，純粹給收尾輸出講「沿用/新建」用。
+    - name: '建立/校正 agent-{{ dev_name }} ServiceAccount（住 default——SA 的住所跟權限範圍是兩件事，理由見檔案開頭；day1.yml 的 OpenBao agent-writer role 綁的就是 default namespace，這個 SA 一建好就能登入 OpenBao 寫 secret/agent-{{ dev_name }}/*）'
       kubernetes.core.k8s:
         kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
         state: present
@@ -588,9 +606,11 @@
           metadata:
             name: "agent-{{ dev_name }}"
             namespace: default
+            labels:
+              managed-by: create-sa
+              dev-name: "{{ dev_name }}"
       delegate_to: ansible_runner_host
       become: true
-      when: day2_agent_sa_check.resources | length == 0
 
     # RoleBinding 是 namespace-scoped：就算引用的是 ClusterRole，效力也
     # 鎖死在它自己的 namespace 內——agent-alice 的綁定只存在 alice-web/
@@ -941,6 +961,36 @@
       delegate_to: ansible_runner_host
       become: true
 
+    # agent 的 RustFS bucket（名稱＝dev 名稱——lg-laravel deploy-day0.yml
+    # 的既有慣例：「RustFS bucket（{devName}）」、production 慣例 main、
+    # bucket 內第一層是 {project}）。agent 側 deploy-day0.yml 本來就會對
+    # S3 API 發冪等的 CreateBucket（200/409 都算成功），但操作流程上 SA
+    # 一建好本來就要跑一次 task rustfs:append 補 bucket——2026-12-30
+    # 使用者定案：乾脆在這裡做完。直接重用 append-bucket.sh 的非互動
+    # 參數模式；它自己的「目錄已存在就 exit 0」讓這個 task 可以無條件
+    # 每次跑（在這個專案的布局裡 bucket 就是 /var/lib/rustfs 第一層
+    # 資料夾，S3 CreateBucket 跟 mkdir 殊途同歸，誰先建都收斂到同一個
+    # 目錄）。delegate 到宿主機跑——bucket 目錄在 VM 本機磁碟上，EE
+    # 容器看不到，也刻意不為它加 EE mount。注意 dev 名稱短於 3 字元會
+    # 被它的 S3 命名檢查擋下——bucket＝devName 是跨 repo 慣例，取 dev
+    # 名稱時就該 ≥3 字元。
+    #
+    # 2026-12-30（同日稍晚，使用者定案）append-bucket.sh 連帶建立
+    # per-bucket IAM：RustFS user「agent-{{ dev_name }}」＋只及自己
+    # bucket 的 policy，憑證進 OpenBao 的 secret/agent-{{ dev_name }}/
+    # rustfs（accessKeyId＋secretAccessKey——**跨 repo 契約**：lg-laravel
+    # 側用自己的 ExternalSecret 讀這個路徑暴露給 workload，欄位名是它
+    # 定的；路徑落在 deny-agent-external-secrets 的 allowedPrefix 內，
+    # agent 自己的 ES 讀得到）。整段在腳本裡無條件 self-heal，所以這個
+    # task 每次跑都會把缺的部分補齊。changed_when 的「已建立」字串涵蓋
+    # bucket 目錄跟 IAM user 兩種新建訊息——沿用分支的措辭刻意避開它。
+    - name: '建立 agent 的 RustFS bucket＋IAM 憑證（bucket 名稱＝{{ dev_name }}；append-bucket.sh 自己冪等，已存在就沿用）'
+      ansible.builtin.command: /srv/scripts/day2/rustfs/append-bucket.sh {{ dev_name | quote }}
+      register: day2_bucket_append
+      changed_when: "'已建立' in day2_bucket_append.stdout"
+      delegate_to: ansible_runner_host
+      become: true
+
     # ────────────────── agent 的 apiserver token（長效，印給操作者保存） ──────────────────
     #
     # 機制說明見檔案開頭「token 直接在這支發」那段。跟 day1.yml 的
@@ -1047,7 +1097,7 @@
     - name: '印出結果'
       ansible.builtin.debug:
         msg:
-          - "agent-{{ dev_name }} 已就緒（SA 這次{{ '沿用既有的，跳過建立' if day2_agent_sa_check.resources | length > 0 else '新建' }}）：SA（default/agent-{{ dev_name }}）、namespace {{ day2_agent_namespaces | join(' / ') }}（label project={{ project_name }}、dev-name={{ dev_name }}）、各自的 deploy/view RoleBinding、create-namespace ClusterRoleBinding、node get/delete（只能碰名字叫 {{ dev_name }} 的 node——它的 k3s agent node 必須用這個名字加入）、argo-workflow namespace 的 ci-user RoleBinding（workflows 的 create/get/list/watch，workflowtemplates 這顆唯讀）、ci-pipeline 部署權（workflowtemplates CRUD 鎖 argo-workflow、sensors CRUD 鎖 argo-events——所有權由 Kyverno 的 enforce-agent-ci-cr-ownership 管：CR 要帶自己的 dev-name label、禁碰 ci-build-push）、三個具名 CRD 的 get（deploy.sh 冷啟動 probe）、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套。權限清單跟參考專案 token:create-agent-token 發的一致+ci-user/ci-*-deployer/ci-crd-probe（參考專案沒有，這個專案自己加的，見檔案開頭；唯一沒搬的是 gateway domain-ca）。"
+          - "agent-{{ dev_name }} 已就緒（SA 這次{{ '沿用既有的，跳過建立' if day2_agent_sa_check.resources | length > 0 else '新建' }}）：SA（default/agent-{{ dev_name }}）、namespace {{ day2_agent_namespaces | join(' / ') }}（label project={{ project_name }}、dev-name={{ dev_name }}）、各自的 deploy/view RoleBinding、create-namespace ClusterRoleBinding、node get/delete（只能碰名字叫 {{ dev_name }} 的 node——它的 k3s agent node 必須用這個名字加入）、argo-workflow namespace 的 ci-user RoleBinding（workflows 的 create/get/list/watch，workflowtemplates 這顆唯讀）、ci-pipeline 部署權（workflowtemplates CRUD 鎖 argo-workflow、sensors CRUD 鎖 argo-events——所有權由 Kyverno 的 enforce-agent-ci-cr-ownership 管：CR 要帶自己的 dev-name label、禁碰 ci-build-push）、三個具名 CRD 的 get（deploy.sh 冷啟動 probe）、rustfs-secret/rustfs-endpoint/openbao-endpoint 配套、RustFS bucket「{{ dev_name }}」＋專屬 IAM 憑證 secret/agent-{{ dev_name }}/rustfs（{{ '本次有新建項' if day2_bucket_append.changed else '全部沿用既有' }}——lg-laravel 側用自己的 ExternalSecret 讀這個路徑，欄位 accessKeyId/secretAccessKey）。權限清單跟參考專案 token:create-agent-token 發的一致+ci-user/ci-*-deployer/ci-crd-probe（參考專案沒有，這個專案自己加的，見檔案開頭；唯一沒搬的是 gateway domain-ca）。"
           - "-ci/-cd 兩個 namespace 是 agent 的 ci-pipeline / argocd-apps 兩個 helm release record 的家（lg-laravel 側 helmfile 的 release namespace 要指到這裡）——CR 本體仍落 argo-workflow/argo-events/argocd，不住這兩個 namespace。argocd 的部署權（applications + imageupdaters CRUD + agent-{{ dev_name }} AppProject）這次{{ '已綁' if day2_argocd_ns_check.resources | length > 0 else '跳過——argocd namespace 不存在（stage 不裝 ArgoCD），之後裝了重跑 apply-sa.sh 補上' }}；所有權由 Kyverno（enforce-agent-cd-cr-ownership）管：CR 要帶自己的 dev-name label，且 Application 的 spec.project 必須是 agent-{{ dev_name }}（AppProject 把 destination 鎖在 {{ dev_name }}-*、禁 cluster-scoped 資源——不鎖的話 applications CRUD 等於借 ArgoCD 的手當 cluster-admin）。"
           - "同一個 dev 之後接新 project：直接再跑一次 apply-sa.sh 填新的 project 名稱——SA/token 沿用、只補建新 project 的五個 namespace 跟它們的 RBAC/憑證配套。"
           - "OpenBao 側不用做任何事——day1.yml 建的 agent-writer role 開放 default namespace 的所有 SA 登入，這個 SA 現在就能拿自己的 token 換 OpenBao token、寫 secret/agent-{{ dev_name }}/*（身份模板強制，寫不進別人的）。"

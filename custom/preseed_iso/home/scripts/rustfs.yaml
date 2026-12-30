@@ -4,9 +4,13 @@ version: '3'
 # task rustfs:append/rustfs:backup——跟 wireguard.yaml 同一個慣例，裝在
 # VM 上給 charlie 互動操作用。
 #
-# append：動態新增一個 RustFS bucket，呼叫 day2/rustfs/append-bucket.sh
-# 互動問一個 bucket 名稱——不需要回頭改 var/rustfs.yaml、不需要重跑整個
-# VM 建置，見該腳本開頭的完整說明。
+# append：動態新增一個 RustFS bucket（＋per-bucket IAM user 與 OpenBao
+# 憑證，2026-12-30 起），呼叫 day2/rustfs/append-bucket.sh 互動問一個
+# bucket 名稱——不需要回頭改 var/rustfs.yaml、不需要重跑整個 VM 建置，
+# 見該腳本開頭的完整說明。
+#
+# remove：append 的逆向——撤 IAM user/policy、刪 OpenBao 憑證、刪 bucket
+# 目錄連同資料（不可逆，腳本要求把名稱原樣重打一遍才動手）。
 #
 # backup：手動立刻觸發一次完整備份（不用等 rclone-backup.timer 排程
 # 時間到），直接依序跑跟 forgejo-volume-sync.service/rclone-backup.service
@@ -25,6 +29,14 @@ tasks:
     deps: [":require-sudo"]
     cmds:
       - sudo bash /srv/scripts/day2/rustfs/append-bucket.sh
+
+  remove:
+    desc: "🗑️ 移除一個 RustFS bucket（連同 IAM user/OpenBao 憑證與資料——互動確認，不可逆）"
+    silent: true
+    interactive: true
+    deps: [":require-sudo"]
+    cmds:
+      - sudo bash /srv/scripts/day2/rustfs/remove-bucket.sh
 
   backup:
     desc: "💾 立刻手動觸發一次 RustFS 完整備份（不用等排程時間到）"

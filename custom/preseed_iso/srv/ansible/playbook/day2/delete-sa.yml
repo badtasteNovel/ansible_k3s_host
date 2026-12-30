@@ -1,0 +1,104 @@
+# day2：一個 agent（dev）退場——create-sa.yml 的逆向，但**刻意只刪
+# 身份層**（2026-12-30 使用者定案的範圍）：
+#   ① SA agent-{dev}（default namespace）＋它的長效 token Secret
+#      agent-{dev}-token（SA 一刪 token 就全部失效；Secret 本體照刪，
+#      不賭 token controller 的垃圾回收時序）
+#   ② OpenBao 的 secret/agent-{dev}/* 整棵子樹（經
+#      /srv/scripts/openbao/delete/openbao.sh 遞迴刪——agent 拿
+#      agent-writer policy 寫過什麼事前不可列舉，只能 LIST 著走；
+#      append-bucket 發的 agent-{dev}/rustfs 也在這棵樹裡，一併消失）
+#
+# **刻意不刪**的東西與理由：
+#   - 五個 {dev}-{project}-* namespace（裡面是 workload/PVC——資料，
+#     不是身份；真要清是另一個毀滅性決定，手動 kubectl delete ns）
+#   - 各 namespace 的 RoleBinding / AppProject / per-dev node
+#     ClusterRole：subject 指向已不存在的 SA，無效但無害；同名 dev
+#     重新 create-sa 會原樣接管（RBAC 按名字引用）。留著讓「退場後
+#     反悔」只要重跑 create-sa 就完整復原
+#   - RustFS bucket（備份資料）＋ IAM user agent-{dev}：bucket 歸
+#     task rustfs:remove（remove-bucket.sh，要求重打名稱確認）管——
+#     注意 OpenBao 憑證副本在 ② 已刪，但 **RustFS 側的 IAM user 仍
+#     有效**（S3 身份是靜態 keypair，拿過舊憑證的一方仍能讀寫該
+#     bucket）；要同時撤銷就接著跑 task rustfs:remove
+#
+# 入口：~/k3s/day2/agent-removal.sh（用 managed-by=create-sa 的 label
+# selector 列 SA、gum choose 選一個、重打 dev 名稱確認——互動全在
+# shell：這支跑在 EE 容器內，stdin 被 --interactive=false 切斷，問不
+# 到人，跟 create-sa 的 rotate_token 同一個物理限制）。不自刪——跟
+# create-sa.yml 一樣是反覆跑的維運操作。
+
+- name: 'day2：移除一個 agent（dev）的 SA 身份與 OpenBao 子樹'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - /srv/ansible/var/k3s.yaml # k3s_config_dir
+
+  # dev_name 由 agent-removal.sh 用 --extra-vars 帶進來（它已經驗過
+  # 格式＋重打確認；這裡的 assert 擋直接 ansible-playbook 呼叫，跟
+  # create-sa.yml 同一個待遇）。
+  tasks:
+    - name: '檢查 dev_name 格式'
+      ansible.builtin.assert:
+        that:
+          - dev_name is defined
+          - dev_name is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')
+        fail_msg: 'dev_name 未定義或格式不合法——這支 playbook 要透過 ~/k3s/day2/agent-removal.sh 跑，不要直接呼叫'
+
+    - name: '確認 k3s 在運行（跟 create-sa.yml 同一個 ground truth——直接問 API）'
+      ansible.builtin.command: kubectl --kubeconfig={{ k3s_config_dir }}/k3s.yaml get nodes --request-timeout=5s
+      delegate_to: ansible_runner_host
+      become: true
+      register: day2_del_nodes_check
+      failed_when: false
+      changed_when: false
+
+    - name: 'k3s 沒在運行就擋下來'
+      ansible.builtin.fail:
+        msg: 'k3s 還沒在運行——先跑 ~/bootstrap/k3s/day0/install.sh'
+      when: day2_del_nodes_check.rc != 0
+
+    # token Secret 先刪、SA 後刪——順序其實無所謂（SA 刪掉的當下 token
+    # 就已全數失效），分兩刀是為了各自的 changed 能在收尾輸出裡講清楚
+    # 「本來就不在」跟「這次刪掉」。
+    - name: '刪除長效 token Secret agent-{{ dev_name }}-token'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: absent
+        api_version: v1
+        kind: Secret
+        name: "agent-{{ dev_name }}-token"
+        namespace: default
+        wait: true
+      register: day2_del_token
+      delegate_to: ansible_runner_host
+      become: true
+
+    - name: '刪除 ServiceAccount agent-{{ dev_name }}'
+      kubernetes.core.k8s:
+        kubeconfig: "{{ k3s_config_dir }}/k3s.yaml"
+        state: absent
+        api_version: v1
+        kind: ServiceAccount
+        name: "agent-{{ dev_name }}"
+        namespace: default
+        wait: true
+      register: day2_del_sa
+      delegate_to: ansible_runner_host
+      become: true
+
+    # delete/openbao.sh 自己冪等（子樹不存在＝安靜結束），stdout 逐行
+    # 列出真的刪掉的路徑——原樣轉印到收尾輸出，操作者看得到到底清了
+    # 哪些 key。路徑名稱不是機密（值才是），不用 no_log。
+    - name: '刪除 OpenBao 的 secret/agent-{{ dev_name }}/* 子樹'
+      ansible.builtin.command: sudo -u openbao /srv/scripts/openbao/delete/openbao.sh agent-{{ dev_name }}
+      register: day2_del_openbao
+      changed_when: day2_del_openbao.stdout | length > 0
+      delegate_to: ansible_runner_host
+
+    - name: '印出結果'
+      ansible.builtin.debug:
+        msg:
+          - "agent-{{ dev_name }} 身份已移除：token Secret（{{ '這次刪掉' if day2_del_token.changed else '本來就不在' }}）、SA（{{ '這次刪掉' if day2_del_sa.changed else '本來就不在' }}）、OpenBao 子樹（{{ day2_del_openbao.stdout_lines if day2_del_openbao.stdout | length > 0 else '本來就是空的' }}）。"
+          - "刻意沒動的：五個 {{ dev_name }}-*-{web/service/pulse/ci/cd} namespace（workload/PVC 是資料，要清請手動）、RoleBinding/AppProject/node ClusterRole（指向已不存在的 SA，無害；同名 dev 重跑 create-sa 原樣復原）、RustFS bucket「{{ dev_name }}」與 IAM user agent-{{ dev_name }}（⚠️ IAM 仍有效——拿過舊憑證的一方仍能讀寫該 bucket，要一併撤銷接著跑 task rustfs:remove）。"

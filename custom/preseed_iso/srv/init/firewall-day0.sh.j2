@@ -79,7 +79,24 @@ fi
 # (4) chrony 的 123/udp，只准 WireGuard peer 子網；
 # (5) squid（day-0 的 apt 套件，EE image build 用的正向代理）——兩個
 #     podman network（day-0 的 podman-network.sh 建的）各自的 gateway
-#     只開到 3128 這一個 port，不是整個網段互通。
+#     只開到 3128 這一個 port，不是整個網段互通；
+# (6) k3s apiserver 的 6443/tcp，來源限 WireGuard peer 子網、目的地限
+#     這台 VM 自己的 wg-cluster 位址（wireguard_cluster_vm_address，
+#     單一 IP，不是 any）——跟 playbook/day0/install.yml 那條
+#     「pod network（k3s_pod_cidr）→{{ wireguard_cluster_vm_address }}:
+#     6443」的目的地寫法一致，也呼應同一支 playbook 自己的註解：憑證
+#     的 tls-san 只對 wireguard_cluster_vm_address 跟 127.0.0.1 這兩個
+#     位址合法，apiserver 雖然實際監聽 0.0.0.0，這裡的 ufw 規則刻意收
+#     窄到跟憑證合法範圍一致，不開放到 VM 其他位址（lan_subnet 等）。
+#     這台 VM 自己是 k3s server，agent node 要透過 wg-cluster 加入時，
+#     第一步就是連 6443 抓 server 的 CA cert，這條連線的來源是 agent
+#     那台機器自己的 wg-cluster 位址，根本還沒加入 pod network——
+#     install.yml 那條 pod_cidr 規則只保護這台 VM 本機的 pod（例如
+#     kube-system 元件）回頭連自己的 apiserver，兩個網段互不涵蓋，
+#     沒有這條規則 agent node 連 6443 會被這裡的 default deny incoming
+#     默默 DROP，`k3s agent` 啟動時卡在抓不到 CA cert（real bug）。跟
+#     上面 (2)/(4) 一樣包在 wireguard_cluster_cidr is defined 底下，
+#     理由同上。
 #
 # 這支腳本會被重複執行（Stage 2 覆寫後 restart、而且 unit 每次開機都
 # 跑），而 ufw allow 只會疊加、不會頂掉舊值——所以這裡的不變量是：
@@ -106,6 +123,9 @@ ufw allow from {{ lan_subnet }} to any port {{ vm_ssh_port }} proto tcp
 ufw allow from 10.90.0.0/24 to 10.90.0.1 port {{ vm_ssh_port }} proto tcp
 {% if wireguard_cluster_cidr is defined %}
 ufw allow from {{ wireguard_cluster_peer_subnet }} to any port 123 proto udp
+{% endif %}
+{% if wireguard_cluster_cidr is defined %}
+ufw allow from {{ wireguard_cluster_peer_subnet }} to {{ wireguard_cluster_vm_address }} port 6443 proto tcp
 {% endif %}
 ufw allow from 10.89.0.0/24 to 10.89.0.1 port 3128 proto tcp
 ufw allow from 10.90.0.0/24 to 10.90.0.1 port 3128 proto tcp

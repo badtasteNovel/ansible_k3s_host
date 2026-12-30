@@ -231,6 +231,14 @@ if [ ! -f /etc/squid/allowed_domains.txt ]; then
 # whitelist 的既有立場，跟當年拒絕整個 .amazonaws.com 同一個理由）。
 proxy.golang.org
 sum.golang.org
+# proxy.golang.org 的 module zip 實際下載會 302 轉到 GCS（2026-12-28
+# 真機 access.log：TCP_DENIED CONNECT storage.googleapis.com:443，GET
+# 路徑是 /proxy-golang-org-prod/...）——跟當年 galaxy 轉 S3 同一類
+# 「API 網域過了、檔案 CDN 被擋」的坑。GCS 的 path-style URL 所有
+# bucket 共用這一個主機名，沒有更窄的主機名可以挑（squid 的 dstdomain
+# 也比對不了路徑），開它等於接受「build 容器可以連到任何人放在 GCS 上
+# 的東西」——跟 .amazonaws.com 那條同一種明確接受的取捨，不是沒想清楚。
+storage.googleapis.com
 .files.pythonhosted.org
 .github.com
 .githubusercontent.com

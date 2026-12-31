@@ -14,3 +14,24 @@ tls-san:
 # 完整說明（單一事實來源在那裡）。
 kubelet-arg+:
   - "cluster-dns={{ k3s_node_local_dns_ip }}"
+
+# kubeconfig 權限模型（2026-12-31 翻案 2026-12-15「不給操作者副本、一律
+# sudo」的定案）：k3s 每次啟動本來就會把 /etc/rancher/k3s/k3s.yaml 的權限
+# 重設回預設 0600——與其跟這個行為對抗（檔案 ACL 會被啟動時的 chmod 重設
+# mask 遮掉；目錄 default ACL 會讓之後重渲染的 registries.yaml——帶著
+# mirror-puller 認證——一併繼承讀權），不如用 k3s 自己的開關讓它每次啟動
+# 自我維持成 root:<deployer> 0640：操作者經 group 位唯讀、無寫權，同目錄
+# 其他檔案完全不受影響。deployer = 操作者帳號，install.sh 從 SUDO_USER
+# 現場查、--extra-vars 傳給 day0/install.yml（渲染這份檔案的就是它），
+# 不寫死 charlie；Debian usergroups 慣例保證帳號名=主要 group 名，所以
+# 帳號名可以直接餵給 write-kubeconfig-group。操作者端的入口是
+# ~/.kube/config symlink（day0/install.yml 建的；同一處另有即時套用
+# group/mode 的 self-heal task，讓已在跑的 k3s 不用重啟也立即生效）。
+# v1.37.2+k3s1 原始碼已確認
+# （pkg/cli/cmds/server.go 有 --write-kubeconfig-group 這個 flag；
+# pkg/server/server.go 的 writeKubeConfig 每次 StartServer 都執行：mode
+# 沒設一律重設 0600、group 有設就套用——「每次啟動重設權限」跟「自我
+# 維持」都是原始碼實錘）。unverified 只剩：config.yaml 鍵名→flag 的
+# 映射（k3s 標準機制，write-kubeconfig-mode 同一條路）與真機端到端。
+write-kubeconfig-mode: "0640"
+write-kubeconfig-group: "{{ deployer }}"

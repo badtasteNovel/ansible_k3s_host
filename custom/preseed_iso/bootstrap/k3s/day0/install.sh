@@ -24,6 +24,16 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+# kubeconfig 的 group/~/.kube symlink 要知道「操作者是誰」——不寫死
+# charlie，從 SUDO_USER 現場拿（誰 sudo 進來的就是誰），用 --extra-vars
+# 傳給 playbook（deployer）。直接用 root 登入跑的話 SUDO_USER 是空的，
+# 這裡擋下來：猜不到操作者是誰，寧可要求重跑也不要默默把 kubeconfig
+# 綁到錯的帳號上。
+if [ -z "${SUDO_USER:-}" ]; then
+  echo "錯誤：請從一般操作者帳號用 sudo 執行（SUDO_USER 是空的——直接 root 登入跑這支，playbook 無從得知 kubeconfig 要給哪個操作者用）" >&2
+  exit 1
+fi
+
 if kubectl get nodes --request-timeout=250ms >/dev/null 2>&1; then
   echo "✅ K3s 已經在運行中，跳過安裝程序。"
   exit 0
@@ -45,4 +55,4 @@ echo "==> 開始安裝 k3s（ansible-navigator run day0/install.yml）..." >&2
 # /srv/scripts/openbao/k3s/generate-token.sh 跟 OpenBao 要（第一次
 # 呼叫現場生成、寫進 OpenBao 的 KV；之後重跑一律讀回同一個值），不需要
 # 在建置階段先決定好、也不需要操作者手動 export，見該檔案開頭的說明。
-run_navigator "$K3S_PLAYBOOK"
+run_navigator "$K3S_PLAYBOOK" --extra-vars "deployer=${SUDO_USER}"

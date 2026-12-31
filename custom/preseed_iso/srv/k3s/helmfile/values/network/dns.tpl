@@ -125,7 +125,17 @@ ip6.arpa:53 {
 {{- else }}
     bind 0.0.0.0
 {{- end }}
-    hosts {
+    {{- /* hosts 一定要給明確的空 FILE（/dev/null）：CoreDNS hosts plugin 不帶
+    FILE 參數時預設讀 /etc/hosts，而 node-local-dns 是 hostNetwork pod，讀到的
+    是「節點自己的」/etc/hosts——install_harbor=false 的 VM 上 dns-apply.sh
+    prefer-basic 寫了 harbor.svc.internal → wg-basic 的 .1（給主機端工具用的），
+    會被合併進 DNS 答案變成兩筆 A record 且外部那筆固定排第一，叢集內 client
+    因此繞過本機 caddy 直連外部 Harbor 的 caddy——對面憑證鏈是「同名但不同鑰」
+    的 root 簽的，只信 caddy-local-ca 的 CI pod 直接 TLS 驗證失敗（2026-12-31
+    真機 stage VM 撞過：ci-build-push 的 oauth token POST 噴 x509 ECDSA
+    verification failure）。/dev/null 讓 inline 條目成為叢集端唯一事實來源，
+    主機端/叢集端兩個解析域保持隔離。 */}}
+    hosts /dev/null {
             {{ $.Values.dnsTargetIp }} {{ $host }}
             fallthrough
     }

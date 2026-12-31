@@ -1,0 +1,145 @@
+---
+# 把「這台 Linux（WSL2 控制端）」接上某台 VM 的 WireGuard peer——由 task
+# wireguard:join 呼叫（見 custom/scripts/tasks/go-task/wireguard.yaml）。
+#
+# 2026-12-30 翻案：peer 設定改落地在 Linux 側（/etc/wireguard/），不再裝
+# 進原生 Windows（舊的 playbook/windows/wireguard-join.yml 已刪）。原本
+# 「唯一端點＝原生 Windows、WSL2 經 mirrored networking 共用」的設計撞到
+# 一個真實限制：mirrored networking 鏡射進 WSL2 的只有「介面＋位址」
+# （ip addr 看得到，例如 eth2 10.109.0.2/24），不是 wireguard 裝置本身
+# ——WSL2 裡 wg show 永遠是空的，任何想列舉/操作 wg 的工具（例如
+# lg-laravel 的 join 流程要用 wg show + gum choose 選網段）都看不到這條
+# 隧道。而同一份 peer 設定同時掛 Windows 跟 WSL2 兩邊不是解法：同一組
+# 身分（同 key 同 IP）兩個端點會在 server 端互搶 handshake。使用者定案：
+# Windows 側不再建 WireGuard，隧道直接建在 Linux 側。
+#
+# peer 本身不是在這裡產生的——是操作者先在 VM 上跑 task wireguard:add
+# （選 wg-cluster，等同 sudo /srv/network/cluster/add-peer.sh）產生的，
+# 那支腳本會把新 peer 持久化寫進 VM 自己的 wg-cluster.conf（重開機不會
+# 消失），然後印出一段完整的 [Interface]/[Peer] client 設定。操作者把那
+# 段設定貼進這支 playbook（Ctrl-D 結束），這裡原封不動落地——不渲染、
+# 不改寫。
+#
+# 流程順序（使用者指定）：先貼設定（只進記憶體，不落地）→ 列出
+# /etc/wireguard/ 既有檔案 → 問檔名（≤15 字元：wg-quick 的介面名取自
+# 檔名，Linux IFNAMSIZ 限制；且不能跟既有檔案重複——跟 Windows 版「同名
+# 直接覆蓋」相反，Linux 側覆蓋等於默默換掉一條可能正在跑的隧道）→ 全部
+# 驗過才寫檔 → 印出 sudo systemctl enable --now wg-quick@<檔名>（註冊成
+# systemd 服務，操作者自己執行，playbook 不代跑——第一次起隧道值得親眼
+# 盯著 handshake；用 enable 而非單純 wg-quick up 是因為 WSL 重開機後
+# 隧道本來不會自己回來，systemd enable 讓它開機時自動帶回來——未實測，
+# 前提是這台 WSL2 發行版開了 systemd 支援）。
+#
+# 貼上的設定（含 client 私鑰）從 /dev/tty 直接讀，不經過 argv
+# （/proc/<pid>/cmdline 對同主機所有行程可讀）也不經過環境變數——內容從
+# 操作者的終端機直接進這支 playbook 的行程，中間沒有任何其他載體。檔名
+# 也是 task 裡從 /dev/tty 讀（不用 vars_prompt——vars_prompt 跑在所有
+# task 之前，排不進「先列出既有檔案再問名字」這個順序）。
+#
+# 寫 /etc/wireguard 需要 root：入口 task 掛 deps [':require-sudo'] 預熱
+# sudo 時間戳 + --ask-become-pass（跟 task network:wsl 同一套模式，見
+# custom/scripts/tasks/go-task/network.yaml 的說明）。
+
+- name: '把貼上的 WireGuard client 設定落地到這台 Linux 的 /etc/wireguard/'
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    # ───────────── 1. 貼上設定（只進記憶體，先不落地） ─────────────
+    - name: '提示並讀取貼上的 WireGuard client 設定（從終端機直接讀到 Ctrl-D；內容含私鑰，no_log 蓋住）'
+      ansible.builtin.shell: |
+        printf '\n請先在 VM 上跑 task wireguard:add（~/scripts 底下，選 wg-cluster——它會把新 peer 持久化寫進 VM 的 conf，重開機不會消失），\n把它印出的整段 [Interface]/[Peer] client 設定貼在下面，貼完按 Ctrl-D：\n（本機靶場 VM 注意：Endpoint 不要用自動偵測的位址——請在 VM 上直接跑 sudo /srv/network/cluster/add-peer.sh 127.0.0.1，passt 的對外位址本機連不到）\n' >/dev/tty
+        cat /dev/tty
+      register: wireguard_pasted_conf_result
+      changed_when: false
+      no_log: true
+
+    - name: '把讀到的設定放進 fact'
+      ansible.builtin.set_fact:
+        wireguard_pasted_conf: "{{ wireguard_pasted_conf_result.stdout }}"
+      no_log: true
+
+    - name: '驗證貼上的內容真的是一段完整的 client 設定（assert 失敗只會印出條件式本身，不會把含私鑰的內容印出來）'
+      ansible.builtin.assert:
+        that:
+          - wireguard_pasted_conf | length > 0
+          - "'[Interface]' in wireguard_pasted_conf"
+          - "'[Peer]' in wireguard_pasted_conf"
+          - "'PrivateKey' in wireguard_pasted_conf"
+        fail_msg: "貼上的內容是空的，或不是完整的 WireGuard client 設定（要同時有 [Interface]、[Peer]、PrivateKey）——請貼 VM 上 task wireguard:add（選 wg-cluster）印出的那一整段"
+
+    - name: '從貼上的設定抽出這組 peer 分到的位址（純顯示用，最後印結果給操作者看）'
+      ansible.builtin.set_fact:
+        wireguard_peer_address_display: "{{ wireguard_pasted_conf | regex_search('Address *= *([0-9.]+)', '\\1') | first | default('（解析不出 Address 行）') }}"
+      no_log: true
+
+    # ───────────── 2. 列出既有檔案、問檔名、驗證 ─────────────
+    - name: '列出 /etc/wireguard/ 既有的檔案（目錄是 root-only 所以要 become；目錄不存在＝還沒有任何設定，照常繼續）'
+      ansible.builtin.shell: ls -1 /etc/wireguard 2>/dev/null || true
+      become: true
+      register: wireguard_existing_files
+      changed_when: false
+
+    - name: '顯示既有檔案並問新設定的檔名（單行輸入，從終端機讀——不用 vars_prompt，它排不到這個順序，見檔頭）'
+      ansible.builtin.shell: |
+        {
+          printf '\n/etc/wireguard/ 目前已有的檔案：\n'
+          if [ -n "$EXISTING" ]; then printf '  %s\n' $EXISTING; else printf '  （空的）\n'; fi
+          printf '\n這份設定要存成什麼名字？（就是之後的介面名：≤15 字元、不能跟上面重複，不用加 .conf）：'
+        } >/dev/tty
+        read -r name </dev/tty
+        printf '%s' "$name"
+      args:
+        executable: /bin/bash
+      environment:
+        EXISTING: "{{ wireguard_existing_files.stdout }}"
+      register: wireguard_conf_name_result
+      changed_when: false
+
+    - name: '把檔名放進 fact'
+      ansible.builtin.set_fact:
+        wireguard_conf_name: "{{ wireguard_conf_name_result.stdout | trim }}"
+
+    - name: '檔名必須 ≤15 字元、字元合法（wg-quick 的介面名取自檔名，Linux 介面名上限 15 字元、字元集 [a-zA-Z0-9_=+.-]——這是 wg-quick 自己的檢查規則，這裡先擋，不要等 wg-quick up 才爆）'
+      ansible.builtin.assert:
+        that:
+          - wireguard_conf_name | length > 0
+          - wireguard_conf_name | length <= 15
+          - wireguard_conf_name is match('^[a-zA-Z0-9_=+.-]+$')
+        fail_msg: "檔名「{{ wireguard_conf_name }}」不合法——1~15 個字元，只能用英數字跟 _ = + . -（它就是之後的介面名）"
+
+    - name: '檔名不能跟 /etc/wireguard/ 既有檔案重複（Linux 側覆蓋等於默默換掉一條可能正在跑的隧道，跟 Windows 版「同名直接覆蓋」的考量不同——真要換，先自己清掉舊檔）'
+      ansible.builtin.assert:
+        that:
+          - (wireguard_conf_name ~ '.conf') not in wireguard_existing_files.stdout_lines
+        fail_msg: "/etc/wireguard/{{ wireguard_conf_name }}.conf 已經存在——換個名字，或先確認舊的那條隧道還要不要（sudo wg-quick down {{ wireguard_conf_name }} 再手動刪檔）"
+
+    # ───────────── 3. 全部驗過，落地 ─────────────
+    - name: '確保 /etc/wireguard 存在（全新機器可能連目錄都沒有）'
+      ansible.builtin.file:
+        path: /etc/wireguard
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      become: true
+
+    - name: '把貼上的 client 設定原封不動寫進 /etc/wireguard/<檔名>.conf（含私鑰，root 0600）'
+      ansible.builtin.copy:
+        content: "{{ wireguard_pasted_conf }}"
+        dest: "/etc/wireguard/{{ wireguard_conf_name }}.conf"
+        owner: root
+        group: root
+        mode: "0600"
+      become: true
+      no_log: true
+
+    - name: '印出接下來要做的事'
+      ansible.builtin.debug:
+        msg:
+          - "這組 peer 的位址是 {{ wireguard_peer_address_display }}（VM 端已經持久化寫進它的 wg-cluster.conf，重開機不會消失）。"
+          - "設定已寫入 /etc/wireguard/{{ wireguard_conf_name }}.conf，註冊成 systemd 服務（enable 讓 WSL 重開後自動帶回來，--now 立刻起隧道）："
+          - "  sudo systemctl enable --now wg-quick@{{ wireguard_conf_name }}"
+          - "（未實測：wg-quick@.service 這個 template unit 來自 wireguard-tools 套件，前提是這台 WSL2 發行版有開 systemd 支援——/etc/wsl.conf 的 [boot] systemd=true）"
+          - "注意：同一組 peer 設定如果還掛在 Windows 的 WireGuard 裡，先在那邊 Deactivate/移除——同一組身分兩個端點會互搶 handshake。"

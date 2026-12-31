@@ -81,10 +81,11 @@ tasks:
         # @cert-authority 行（VM 的 host key 都是 build 時用那把 CA 簽過
         # 的），不指定 UserKnownHostsFile、用 ssh 預設檔案即可；沒跑過
         # create-ca 的話會跳一般的 TOFU 提示，這裡本來就是互動終端機，
-        # 讓操作者自己決定。隧道本身：Windows 的 WireGuard client 接上
-        # 之後（task wireguard:join 裝的那條），mirrored networking 會把
-        # 介面鏡射進 WSL2，這裡直接就能連——WSL2 不再有自己的 WireGuard
-        # 端點（2026-12-22，task ssh:connect/playbook/wsl/connect.yml 已刪）。
+        # 讓操作者自己決定。隧道本身：task wireguard:join 落地在
+        # /etc/wireguard/ 的那條（2026-12-30 起隧道建在 Linux 側，見
+        # playbook/wsl/wireguard-join.yml 檔頭——舊的「Windows 端點 +
+        # mirrored networking 鏡射」撞到 wg show 在 WSL2 永遠是空的這個
+        # 限制），sudo wg-quick up 之後這裡直接就能連。
         exec ssh \
           -p 52222 \
           -i "$identity" \

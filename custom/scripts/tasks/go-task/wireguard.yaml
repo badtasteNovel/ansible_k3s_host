@@ -1,15 +1,20 @@
 # yaml-language-server: $schema=https://taskfile.dev/schema.json
 version: '3'
 
-# 控制端的 WireGuard 相關 task，目前只有一個：join，把原生 Windows 接上
-# 某台 VM 的 wg-cluster peer——2026-12-21 從原本合在 task ssh:join 裡的
-# 同一支 playbook 拆出來（見 custom/scripts/tasks/go-task/ssh.yaml 自己的
-# 說明）：SSH 身分（私鑰、known_hosts）跟 WireGuard peer（貼上的 client
-# 設定）是兩件獨立的事，各自的輸入都不一樣，不該綁在同一個 task/同一支
-# playbook 裡。入口只有一行 ansible-playbook，互動輸入（VM 名字、貼上
-# 設定）由 playbook/windows/wireguard-join.yml 自己問（vars_prompt +
-# /dev/tty）——Taskfile 是 playbook 的入口，上面只該有跑 ansible-playbook
-# 的語法，不放任何業務邏輯。
+# 控制端的 WireGuard 相關 task，目前只有一個：join，把「這台 Linux
+# （WSL2 控制端）」接上某台 VM 的 wg-cluster peer——2026-12-30 翻案改成
+# 落地 Linux 側的 /etc/wireguard/，不再裝進原生 Windows（完整理由見
+# playbook/wsl/wireguard-join.yml 檔頭：mirrored networking 鏡射的只有
+# 介面＋位址，WSL2 裡 wg show 永遠是空的，擋住所有要列舉 wg 的工具；
+# 舊的 playbook/windows/wireguard-join.yml 已刪）。入口只有一行
+# ansible-playbook，互動輸入（貼上設定、檔名）由 playbook 自己問
+# （/dev/tty）——Taskfile 是 playbook 的入口，上面只該有跑
+# ansible-playbook 的語法，不放任何業務邏輯。
+#
+# deps require-sudo + --ask-become-pass 是跟 task network:wsl 同一套既有
+# 模式（寫 /etc/wireguard 要 root；沒預熱 sudo 時間戳的話，過期時 sudo
+# 的一次性 lecture 提示會混進 --ask-become-pass 的密碼提示、讓 Ansible
+# 解析卡住不動，見 network.yaml 裡的說明）。
 #
 # 這個檔名跟 VM 端 ~/scripts/wireguard.yaml（custom/preseed_iso/home/
 # scripts/wireguard.yaml）同名的 task（那邊的 task wireguard:join 是把
@@ -19,8 +24,9 @@ version: '3'
 
 tasks:
   join:
-    desc: "把原生 Windows 接上某台 VM 的 WireGuard peer——VM 名字跟貼上的設定都由 playbook 自己互動問，存成 Windows 那邊的 <VM 名字>.conf"
+    desc: "把這台 Linux（WSL2）接上某台 VM 的 WireGuard peer——貼上設定、列出既有檔案、取檔名（≤15 字元且不重複），落地 /etc/wireguard/<名字>.conf 後印出 wg-quick up 指令"
     silent: true
     interactive: true
+    deps: [':require-sudo']
     cmds:
-      - ansible-playbook playbook/windows/wireguard-join.yml -i inventory/windows.ini
+      - ansible-playbook playbook/wsl/wireguard-join.yml --ask-become-pass

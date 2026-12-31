@@ -276,3 +276,8 @@ sudo ./1.sh
 cd ~/bootstrap/k3s/day1
 sudo ./apply.sh
 ```
+## 申請新的agent(主程式部署)
+```bash
+cd ~/k3s/day2
+sudo ./apply-sa.sh
+```

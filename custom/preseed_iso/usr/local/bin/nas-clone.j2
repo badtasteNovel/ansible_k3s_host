@@ -36,10 +36,13 @@ set -euo pipefail
 # trigger-rustfs-backup.sh 手動觸發）就會自動套用新值。
 #
 # 用法：
-#   nas-clone copy <source-path> <dest-path-on-share>
-#   nas-clone prune <dest-path-on-share> <keep-count>
-# 呼叫端（rustfs 的 trigger-rustfs-backup.sh，見該檔案的說明）把這支
-# 腳本當成 rclone 本身的直接替代品呼叫。
+#   nas-clone copy <source-path> <dest-path>
+#   nas-clone prune <dest-path> <keep-count>
+# <dest-path> 是相對路徑（實務上就是 bucket 名稱），相對於 OpenBao
+# secret/nas/rclone 的 path 欄位（表單 nas_path）指到的那個資料夾——前綴
+# 由這支腳本自己補，呼叫端（rustfs 的 trigger-rustfs-backup.sh，見該檔案
+# 的說明）不需要知道 NAS 的資料夾佈局，把這支腳本當成 rclone 本身的直接
+# 替代品呼叫。
 #
 # copy（原本叫 sync，改名+換內部實作）：故意用 rclone copy，不是
 # rclone sync——sync 的語意是把目的地「鏡像」成跟來源一模一樣，來源
@@ -75,8 +78,8 @@ set -euo pipefail
 source /srv/scripts/openbao/config.sh
 
 if [ "$#" -ne 3 ]; then
-  echo "用法：$0 copy <source-path> <dest-path-on-share>" >&2
-  echo "      $0 prune <dest-path-on-share> <keep-count>" >&2
+  echo "用法：$0 copy <source-path> <dest-path>" >&2
+  echo "      $0 prune <dest-path> <keep-count>" >&2
   exit 1
 fi
 action="$1"
@@ -86,6 +89,19 @@ nas_secret=$(curl -fsS -H "X-Vault-Token: ${root_token}" "${BAO_ADDR}/v1/secret/
 nas_host=$(jq -r '.host' <<<"$nas_secret")
 nas_username=$(jq -r '.username' <<<"$nas_secret")
 nas_password=$(jq -r '.password' <<<"$nas_secret")
+# path＝NAS 上的目的地資料夾（表單 nas_path，openbao-install.yml 寫進來的，
+# 結尾保證是 /，build time 已驗證過存在且為空）——呼叫端只傳相對路徑
+# （bucket 名稱），這裡統一補上這個前綴，NAS 的資料夾佈局只有這一個地方
+# 知道。2026-12-31 之前這個欄位不存在，dest 直接接在 share root 上
+# （等於把 bucket 名當 share 名），是個從沒在真機跑到過的斷鏈 bug。
+# jq 的 '// empty' 讓「欄位不存在」跟「空字串」都落進同一個空值分支——
+# 舊 VM 的 secret 沒有 path 欄位時，與其默默寫去 "null/<bucket>" 這種
+# 鬼地方，不如直接報錯退出，叫人補值。
+nas_path=$(jq -r '.path // empty' <<<"$nas_secret")
+if [ -z "$nas_path" ]; then
+  echo "錯誤：OpenBao secret/nas/rclone 沒有 path 欄位（或值是空的）——這是 NAS 上的目的地資料夾（結尾要有 /），正常由 openbao-install.yml 寫入；舊 VM 請直接對 OpenBao 的這個 KV 路徑補上 path 欄位再重跑" >&2
+  exit 1
+fi
 
 # connection string 裡的密碼欄位跟寫進 rclone.conf 一樣要先過 obscure——
 # 查過 rclone 原始碼（fs/config/configmap、backend 的 IsPassword 欄位
@@ -101,7 +117,7 @@ case "$action" in
   copy)
     source_path="$2"
     dest_path="$3"
-    exec /usr/bin/rclone copy "$source_path" "${nas_remote}${dest_path}"
+    exec /usr/bin/rclone copy "$source_path" "${nas_remote}${nas_path}${dest_path}"
     ;;
   prune)
     dest_path="$2"
@@ -109,14 +125,14 @@ case "$action" in
     # rclone lsf --dirs-only 列出來的子資料夾名稱本身就是日期
     # （trigger-rustfs-backup.sh 用 date +%Y-%m-%d 當資料夾名），字串排序
     # 跟時間先後順序一致，不需要額外解析日期。
-    rclone lsf --dirs-only "${nas_remote}${dest_path}" | sort -r | tail -n "+$((keep_count + 1))" | while IFS= read -r old_dir; do
-      echo "刪掉 NAS 上過舊的備份：${dest_path}/${old_dir%/}" >&2
-      rclone purge "${nas_remote}${dest_path}/${old_dir%/}"
+    rclone lsf --dirs-only "${nas_remote}${nas_path}${dest_path}" | sort -r | tail -n "+$((keep_count + 1))" | while IFS= read -r old_dir; do
+      echo "刪掉 NAS 上過舊的備份：${nas_path}${dest_path}/${old_dir%/}" >&2
+      rclone purge "${nas_remote}${nas_path}${dest_path}/${old_dir%/}"
     done
     ;;
   *)
-    echo "用法：$0 copy <source-path> <dest-path-on-share>" >&2
-    echo "      $0 prune <dest-path-on-share> <keep-count>" >&2
+    echo "用法：$0 copy <source-path> <dest-path>" >&2
+    echo "      $0 prune <dest-path> <keep-count>" >&2
     exit 1
     ;;
 esac

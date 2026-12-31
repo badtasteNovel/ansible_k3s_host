@@ -264,7 +264,7 @@
           就不用自己管這個
       when: deploy_environment != 'range'
 
-    - name: 'use_nas=true 時，build time 先用 rclone 真的連一次 NAS，驗證 nas_path 的 share 名稱／連線資訊是對的'
+    - name: 'use_nas=true 時，build time 先用 rclone 真的連一次 NAS，驗證 nas_path 這個資料夾「存在而且是空的」（使用者 2026-12-31 定的規則：備份目的地必須是全新的空資料夾，兩個條件任一不滿足都直接擋下 build，見下面兩個 fail task）'
       when: use_nas | bool
       no_log: true
       block:
@@ -290,8 +290,14 @@
               user = {{ nas_username }}
               pass = {{ nas_probe_obscured_password.stdout }}
 
-        - name: '真的連一次 NAS，確認 nas_path 開頭那段 share 存在、連線資訊正確'
-          ansible.builtin.command: rclone lsd backup:{{ nas_path }} --config {{ nas_probe_config.path }}
+        # lsf 不是 lsd——lsd 只列子目錄，資料夾裡只有檔案時會誤判成空；
+        # lsf 檔案/目錄都列，一行一個，空資料夾輸出就是空字串。「不存在」
+        # 的判斷依賴 rclone 的 SMB backend 對列不存在的目錄回非 0（SMB 是
+        # 真目錄語意，不是 S3 那種「空=不存在」的 bucket 語意）——這點還沒
+        # 拿真實 NAS 驗證過（unverified），如果實測發現不存在的路徑 lsf
+        # 回 rc 0 空輸出，要回來補一個 lsjson --stat 的存在性探測。
+        - name: '真的連一次 NAS，列出 nas_path 的內容——rc 非 0＝資料夾不存在（或連線資訊錯），rc 0 但有輸出＝資料夾不是空的'
+          ansible.builtin.command: rclone lsf backup:{{ nas_path }} --config {{ nas_probe_config.path }}
           register: nas_probe_result
           changed_when: false
           failed_when: false
@@ -302,12 +308,26 @@
             state: absent
           when: nas_probe_config is defined and nas_probe_config.path is defined
 
-    - name: '依照上面 rclone 探測的結果決定要不要擋下這次 build'
+    - name: 'nas_path 不存在（或連線資訊錯）就擋下這次 build'
       ansible.builtin.fail:
         msg: >-
-          nas_path（目前填的是 "{{ nas_path }}"）或 NAS（{{ nas_host }}）的
-          連線資訊看起來不對：{{ nas_probe_result.stderr | default('(沒有 stderr 輸出)') }}
+          nas_path（目前填的是 "{{ nas_path }}"）在 NAS（{{ nas_host }}）上
+          不存在，或連線資訊不對：{{ nas_probe_result.stderr | default('(沒有 stderr 輸出)') }}
+          ——請先在 NAS 上建好這個資料夾再 build，這裡不會代建
       when: use_nas | bool and nas_probe_result is defined and nas_probe_result.rc != 0
+
+    # 存在但不是空的也擋——備份目的地必須是全新的空資料夾（使用者
+    # 2026-12-31 決定），不覆寫、不混用任何既有內容。副作用是「同一台 VM
+    # 砍掉重建、想沿用原本的備份資料夾」也會被這裡擋下：這是刻意的，舊備份
+    # 要嘛搬走、要嘛換一個新資料夾，不讓新 VM 的備份默默疊在舊 VM 的歷史上。
+    - name: 'nas_path 存在但不是空的也擋下這次 build'
+      ansible.builtin.fail:
+        msg: >-
+          nas_path（"{{ nas_path }}"）存在但不是空的，裡面已經有
+          {{ nas_probe_result.stdout_lines | length }} 個項目（前幾個：
+          {{ nas_probe_result.stdout_lines[:5] | join(', ') }}）——備份目的地
+          必須是空資料夾，請清空它或換一個路徑再 build
+      when: use_nas | bool and nas_probe_result is defined and nas_probe_result.rc == 0 and (nas_probe_result.stdout | trim | length > 0)
 
     - name: '先清掉上一次留下的 Stage 2 建置暫存（如果有），確保這次是全新建置，不會混進舊內容——跟 day0.yml 開頭同一個理由：day0 工作副本/day1.deb/Packer 輸出目錄全部都是「每次建置都該反映當下內容」的衍生物，上一輪如果中途失敗、沒跑到最後清暫存那一步，會留下舊檔案——不只是內容舊的問題（day0_work_qcow2_path 的 creates: 已經拿掉），Packer 的 qemu builder 本身還會要求 output_directory 事先不存在，撞到的話整個 packer build 直接失敗，連建置都起不來'
       ansible.builtin.file:
@@ -720,13 +740,21 @@
           NAS_USERNAME={{ nas_username | quote }}
           NAS_PASSWORD={{ nas_password | quote }}
 
-    - name: '寫 config.yaml（use_nas）'
+    # nas_path 跟 use_nas 同一個待遇：不是機密（單純一個資料夾路徑），走這份
+    # 誰都讀得到的 config.yaml 進 VM，不塞進 runtime.env/nas_auth podman
+    # secret 那套給真正帳密用的機制。VM 端消費者是 openbao-install.yml——
+    # 它把這個值寫進 secret/nas/rclone 的 path 欄位，之後 nas-clone 每次
+    # 備份都從 OpenBao 讀出來當目的地前綴（見那兩份檔案的說明）。use_nas=
+    # false 的 build 這個值是空字串，沒人會去讀。to_json 把值包成帶引號的
+    # 合法 YAML 字串，路徑裡就算有特殊字元也不會弄壞這份檔案的解析。
+    - name: '寫 config.yaml（use_nas/nas_path）'
       ansible.builtin.copy:
         dest: "{{ day1_payload_dir }}/srv/ansible/var/config.yaml"
         mode: "0644"
         content: |
           ---
           use_nas: {{ (use_nas | bool) | lower }}
+          nas_path: {{ nas_path | default('') | to_json }}
 
     - name: '渲染 ci-daemon.caddy/openbao.caddy/catch-all.caddy/rustfs-s3.caddy——catch-all.caddy 2026-12-11 新加（原本是純靜態檔案，改成轉給 k3s 的 Traefik 之後需要 k3s_traefik_web_node_port 這個值，見該檔案開頭的說明），rustfs-s3.caddy 2026-12-17 新加（agent-node 要經 caddy 連 RustFS 的 S3 API 動態建備份 bucket，見 var/caddy-proxy.yaml 的 caddy_proxy_rustfs_s3_port 說明），全部同一個待遇：build time 就已經確定的值，不留給 VM runtime 渲染'
       ansible.builtin.template:

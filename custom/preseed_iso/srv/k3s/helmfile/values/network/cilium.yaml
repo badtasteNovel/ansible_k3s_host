@@ -92,10 +92,16 @@ tunnelProtocol: "vxlan"
 # 預設值不保證是 false，這裡明確釘住，不留給上游 chart 的預設值決定。
 autoDirectNodeRoutes: false
 
-# 這台 VM 自己就是 k3s server（single control-panel node），
-# apiserver 就在本機，不是另一台要透過 LAN/wg 才連得到的節點。
+# 這兩個值會被 chart 原封不動 render 成 cilium DaemonSet 的
+# KUBERNETES_SERVICE_HOST/PORT env——DaemonSet 全叢集一份 pod template，
+# 所以必須是「每個節點本機都成立」的位址。6444 是 k3s 內建的
+# supervisor/apiserver load-balancer，server 和 agent 節點的 127.0.0.1
+# 都有在聽（server 也內嵌 agent），kubelet 自己就走它。舊值 6443 只在
+# server 節點本機存在，agent node 一加入 cilium 的 config init container
+# 就 dial timeout 卡 Init:CrashLoopBackOff（真機 agent node 實撞；
+# 本 repo 的 wg 位址是機器專屬值，不進 values，所以不用 wg .1）。
 k8sServiceHost: "127.0.0.1"
-k8sServicePort: "6443"
+k8sServicePort: "6444"
 
 ipam:
   mode: "cluster-pool"

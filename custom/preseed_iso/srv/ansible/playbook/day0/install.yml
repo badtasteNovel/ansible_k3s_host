@@ -212,6 +212,14 @@
     # init.json 同一個慣例，零新授權；刻意不改檔案權限成 0644——
     # harbor-install.yml 成功後自刪、救不了已建好的 VM，且 apply.sh
     # 重跑時遞迴 chown 會再把權限收回去。
+    #
+    # install_harbor=false 的 VM 沒有上面那個遞迴 chown（harbor-install.yml
+    # 整支不跑，檔案停在 dpkg 落地的 root:root 0700，這個 slurp 一樣
+    # Permission denied——2026-12-30 真機 stage VM 撞過）：harbor.sh 的
+    # harbor_install() 共用段（if/else 之外）現在每次 apply.sh 都無條件把
+    # 這一個檔案壓成 harbor:harbor 0750（true 分支遞迴 chown 之後的同一個
+    # 值，兩分支共同的穩定不動點；self-heal，見該處說明），這裡的
+    # become_user: harbor 因此對兩個分支都成立。
     - name: '讀 Harbor proxy-cache 的上游對應表（harbor.sh 建 proxy project 用的同一份 proxy_map.json）'
       ansible.builtin.slurp:
         src: /srv/harbor/proxy_map.json

@@ -190,6 +190,18 @@ harbor_install() {
     harbor_username="$HARBOR_USERNAME"
     harbor_password="$HARBOR_PASSWORD"
 
+    # harbor.caddy（false 分支）reverse_proxy 的撥號目標——wg-basic 子網
+    # 的 .1（Harbor 所在），跟 apply.sh 外部 Harbor 區塊／dns-apply.sh 的
+    # prefer-basic 同一套推導（apply.sh 的 wg-basic 介面硬檢查已經在這支
+    # 函式被呼叫之前擋過了，這裡查介面保證查得到）。一定要算成裸 IP 傳給
+    # 樣板、不能讓樣板直接寫 harbor_registry 這個名字：caddy-proxy 是
+    # rootless 容器，看不到主機的 /etc/hosts，名字在容器內解析不到→這個
+    # site 永遠 502（2026-12-30 真機 stage VM 撞過，caddy-reload.yml 的
+    # 端到端檢查抓出來的）。名字只保留在 TLS 層（harbor.caddy.j2 的
+    # tls_server_name，見該樣板的完整說明）。
+    harbor_upstream_address=$(ip -4 -o addr show dev wg-basic | grep -oP 'inet \K[0-9.]+')
+    harbor_upstream_address="${harbor_upstream_address%.*}.1"
+
     # CA 信任 + /etc/hosts 解析這兩步都搬到 apply.sh 最上方了（排在這支
     # 腳本被呼叫、甚至 squid.sh 都還沒跑之前——見該檔案「外部 Harbor 的
     # CA 信任」那段的完整說明：這裡原本抓的 Harbor 官方 API
@@ -214,6 +226,23 @@ harbor_install() {
   chown root:root "$HARBOR_REGISTRY_LOCATION_PATH"
   chmod 644 "$HARBOR_REGISTRY_LOCATION_PATH"
 
+  # proxy_map.json 的權限也在這裡無條件壓成 harbor:harbor 0750（2026-12-30
+  # 真機 stage VM 撞過的 bug）：day1.deb 落地時整棵 /srv 是 root:root 0700
+  # （debian.yml 整批複製為了保腳本執行位元統一壓的），而 day0/install.yml
+  # 讀這個檔案只能用 become_user: harbor 的 slurp（delegated 的
+  # ansible-runner sudoers 只能變身 %podman-svc、變不了 root）——true 分支
+  # 本來靠 harbor-install.yml 的 rootless_podman_user_setup 遞迴 chown 才
+  # 讀得到，false 分支永遠不跑那支，檔案停在 root:root 0700，slurp 直接
+  # Permission denied。這個檔案不是機密（公開上游 registry 的對照表，repo
+  # 裡本來就 0644 入庫、使用者確認過），乾脆兩個分支都在這裡壓到同一個
+  # 最終狀態：harbor:harbor 0750 正是 true 分支遞迴 chown 之後的值，是
+  # 兩個分支共同的穩定不動點（刻意不是 0644——apply.sh 重跑時 true 分支
+  # 的 chmod -R 0750 會把 o+r 收回去，又回到每次重跑狀態漂移的老路）。
+  # 無條件每次 apply.sh 都跑＝self-heal，已建好的 VM 重跑即癒，跟
+  # metrics-reader policy 同一個模式。
+  chown harbor:harbor /srv/harbor/proxy_map.json
+  chmod 750 /srv/harbor/proxy_map.json
+
   # 渲染 harbor.caddy——不管上面走哪個分支都要做，所以放在 if/else 外面、
   # 兩邊共用，不是各自分支裡各寫一次。原本只有 install_harbor=true 這條
   # 路徑會做（藏在 harbor-install.yml 自己的 task 裡，裝機前本來渲染不到，
@@ -226,8 +255,9 @@ harbor_install() {
   # 故意在 harbor_install() 裡呼叫、不是放到 harbor_finalize()：這時候
   # caddy.sh 還沒跑，caddy-proxy 根本還沒啟動，Caddy 第一次啟動時會自己
   # import sites.d 裡所有 *.caddy，兩個分支都不需要之後再手動重啟
-  # caddy-proxy——harbor_registry 在上面兩個分支都已經算好了，這裡呼叫
-  # 不需要等到 harbor_finalize() 才有值可用。
+  # caddy-proxy——樣板要的值（false 分支的 harbor_upstream_address）在
+  # 上面分支裡已經算好了，這裡呼叫不需要等到 harbor_finalize() 才有值
+  # 可用。
   #
   # 用 harbor.caddy.j2 還存不存在判斷要不要再呼叫一次——跟 $HARBOR_PLAYBOOK
   # 同一個等冪性模式：這支 playbook 自己渲染完會把 .j2 刪掉，不存在代表
@@ -237,7 +267,7 @@ harbor_install() {
     if [ "$INSTALL_HARBOR" = "true" ]; then
       run_navigator /srv/ansible/playbook/harbor-reverse-proxy.yml --extra-vars "install_harbor=true harbor_hostname=$HARBOR_HOSTNAME"
     else
-      run_navigator /srv/ansible/playbook/harbor-reverse-proxy.yml --extra-vars "install_harbor=false harbor_hostname=$HARBOR_HOSTNAME harbor_registry=$harbor_registry"
+      run_navigator /srv/ansible/playbook/harbor-reverse-proxy.yml --extra-vars "install_harbor=false harbor_hostname=$HARBOR_HOSTNAME harbor_upstream_address=$harbor_upstream_address"
     fi
   else
     echo "==> harbor.caddy.j2 已經不存在（上次已經成功渲染過 harbor.caddy），跳過重渲染..."

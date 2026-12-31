@@ -16,8 +16,26 @@
 {% if install_harbor %}
 	reverse_proxy 127.0.0.1:{{ harbor_internal_http_port }}
 {% else %}
-	reverse_proxy https://{{ harbor_registry }} {
+	# 撥號目標一定是裸 IP（wg-basic 子網的 .1，harbor.sh 的 false 分支算好
+	# 傳進來），不能寫 harbor_service_alias 這個名字（2026-12-30，真機
+	# stage VM 撞過）：那個名字只存在**主機的** /etc/hosts 裡（dns-apply.sh
+	# prefer-basic 寫的），而 caddy-proxy 是 rootless 容器（pasta），看不到
+	# 主機的 /etc/hosts，DNS 又是經 pasta 轉給主機真正的上游 DNS——
+	# .internal 名字在容器內解析必定 NXDOMAIN，這個 site 回 502。
+	# charlie 在 VM shell 上 curl 同一個名字會通（走主機 /etc/hosts 直達
+	# 外部 Harbor），騙人；caddy-reload.yml 的端到端檢查打的才是這條
+	# 「本機 caddy → 外部 Harbor」的真路徑——k3s pod 經 node-local-dns
+	# 解析到本機 wg-cluster 位址之後走的就是它。
+	#
+	# tls_server_name 補回名字：對面（外部 Harbor 那台）的 caddy 是 tls
+	# internal，沒有 catch-all 憑證，SNI 填 IP 會直接在 ClientHello 階段
+	# 斷線（本專案實機撞過的行為，見 caddy-reload.yml 的 SNI 教訓）；憑證
+	# 驗證也靠這個名字對上 tls_trust_pool 的 CA。Host header 不用動——
+	# reverse_proxy 預設原樣傳遞進來的 Host，對面 caddy 靠它路由到
+	# harbor site（別名本來就是那個 site 的第二位址）。
+	reverse_proxy https://{{ harbor_upstream_address }} {
 		transport http {
+			tls_server_name {{ harbor_service_alias }}
 			tls_trust_pool file /etc/caddy/harbor-external-ca.crt
 		}
 	}

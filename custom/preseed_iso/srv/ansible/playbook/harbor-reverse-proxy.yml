@@ -7,7 +7,10 @@
 # playbook」可以把它含進去執行。所以改成一支完全獨立的 playbook，由
 # harbor.sh 的 harbor_install() 兩個分支各自直接 run_navigator 呼叫，用
 # --extra-vars 傳 install_harbor/harbor_hostname（+ false 分支多一個
-# harbor_registry）。
+# harbor_upstream_address——wg-basic 子網的 .1，reverse_proxy 的撥號目標
+# 必須是裸 IP，名字在 caddy-proxy 容器內解析不到，見 harbor.caddy.j2
+# false 分支的完整說明；SNI 用的 harbor_service_alias 這支自己從
+# vars_files 拿，不用傳）。
 #
 # 兩個分支都在 harbor_install() 裡呼叫這支——caddy.sh 這時候還沒跑，
 # caddy-proxy 根本還沒啟動，Caddy 第一次啟動時會自己 import sites.d 裡
@@ -22,7 +25,7 @@
 # 另外傳一個旗標，見該檔案自己的說明），這支只要在 Caddyfile 裡引用這個
 # 固定路徑就好，不需要知道/不需要自己複製任何憑證檔案。
 
-- name: '渲染 harbor.caddy（install_harbor/harbor_hostname 由 harbor.sh 用 --extra-vars 傳進來，裝機前渲染不到；false 分支還需要 harbor_registry）'
+- name: '渲染 harbor.caddy（install_harbor/harbor_hostname 由 harbor.sh 用 --extra-vars 傳進來，裝機前渲染不到；false 分支還需要 harbor_upstream_address）'
   hosts: localhost
   connection: local
   gather_facts: false

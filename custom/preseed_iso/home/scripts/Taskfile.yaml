@@ -19,6 +19,7 @@ includes:
   openbao: ./openbao.yaml
   ssh: ./ssh.yaml
   caddy: ./caddy.yaml
+  install: ./install.yaml
 
 tasks:
   # 2026-12-21：charlie 從一開始就有真正的密碼（vm-form 現場問的，build

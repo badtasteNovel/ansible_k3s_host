@@ -1,0 +1,57 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: '3'
+
+# task install:*——裝在 VM 上給 charlie 補裝「day0 工具清單之外、操作者
+# 自己想用才裝」的 CLI 工具。跟 srv/init/software-install.sh（day0 首次
+# 開機自動裝 task/gum/yq/helm/helmfile 那批基礎設施工具）是兩回事：這裡
+# 的工具沒有任何 playbook/服務依賴它，不裝也不影響建置，所以不進 day0
+# 套件清單、不用重 build day0——誰要用誰在 VM 上跑一次即可。
+#
+# 安裝模式照抄 software-install.sh 的慣例：版本號/checksum 寫死釘住
+# （撰寫當下查官方 release 的最新穩定版、實際下載驗證過 checksum），
+# 不動態抓「最新版」——可重現、不會因上游發新版而悄悄改變行為。下載/
+# 驗證/解壓以 charlie 自己的身份在 mktemp 暫存目錄做，只有最後放進
+# /usr/local/bin 那一步用 sudo（跟 software-install.sh 的 rootless
+# staging → root mv 兩段式同一個道理）。
+
+tasks:
+  k9s:
+    desc: "📺 安裝 k9s（v0.60.0，Kubernetes TUI）到 /usr/local/bin"
+    silent: true
+    deps: [":require-sudo"]
+    cmds:
+      - |
+        set -euo pipefail
+        if command -v k9s >/dev/null 2>&1; then
+          echo "k9s 已安裝（$(command -v k9s)），跳過下載。"
+        else
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          echo "==> 下載 k9s v0.60.0 ..."
+          curl -fsSL -o "$stage/k9s_Linux_amd64.tar.gz" \
+            https://github.com/derailed/k9s/releases/download/v0.60.0/k9s_Linux_amd64.tar.gz
+          # 對照官方 release 的 checksums.sha256（2026-12-31 實際下載驗證）
+          echo "5a85507b091a02d5891c90c2265d94f3ceb87b37bd9104f463fb919e7d71c53d  $stage/k9s_Linux_amd64.tar.gz" | sha256sum -c -
+          tar -xzf "$stage/k9s_Linux_amd64.tar.gz" -C "$stage" k9s
+          sudo install -m 0755 "$stage/k9s" /usr/local/bin/k9s
+          echo "✅ k9s v0.60.0 已安裝到 /usr/local/bin/k9s"
+        fi
+        # k9 捷徑 function——這台 VM 的 kubeconfig 是 root 專屬的
+        # /etc/rancher/k3s/k3s.yaml（跟 home/k3s/day2 那幾支腳本用的同一份），
+        # 每次手打 sudo + --kubeconfig 太長，append 進 ~/.bashrc 一次搞定。
+        # 放在安裝 guard 之外、自己用 grep 做冪等判斷：k9s 裝過但 function
+        # 不在（或被手動刪掉）時，重跑這個 task 就會補回來，不會重複 append。
+        # （不用 heredoc：它的內容行必須頂到第 0 欄，會把這整段所在的 YAML
+        # block scalar 的縮排弄壞——task 直接 parse 失敗，踩過。）
+        if ! grep -q '^k9()' ~/.bashrc 2>/dev/null; then
+          {
+            echo ''
+            echo '# k9s 捷徑（task install:k9s 加的）：kubeconfig 是 root 專屬的 k3s 預設路徑'
+            echo 'k9() {'
+            echo '  sudo k9s --kubeconfig /etc/rancher/k3s/k3s.yaml "$@"'
+            echo '}'
+          } >> ~/.bashrc
+          echo "✅ 已把 k9 function 加進 ~/.bashrc——重新登入或 source ~/.bashrc 後直接打 k9 即可"
+        else
+          echo "k9 function 已在 ~/.bashrc，跳過。"
+        fi

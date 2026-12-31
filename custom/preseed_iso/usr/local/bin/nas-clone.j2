@@ -110,24 +110,69 @@ fi
 # 「來自連線字串」，一樣預期是 obscure 過的值——這點沒有拿這台機器上真正
 # 的 rclone 二進位驗證過，如果之後實機測試發現 connection string 其實
 # 吃明文，要回來改掉這一行。
-nas_pass_obscured=$(rclone obscure "$nas_password")
+# 所有 rclone 呼叫一律帶 --config /dev/null——這個專案刻意不存在任何
+# rclone.conf（見開頭的說明），rclone 找不到預設設定檔時每次都印一行
+# "Config file not found - using defaults" 的 NOTICE 噪音（一次備份跑
+# 下來每個 bucket 印三次）；指到 /dev/null 這個「存在的空檔案」就不印
+# 了，順便把「絕不讀任何真實 rclone.conf」從慣例變成強制——就算哪天
+# 有人在 /root 底下真的建了一份，這支腳本也讀不到它。
+nas_pass_obscured=$(rclone --config /dev/null obscure "$nas_password")
 nas_remote=":smb,host=${nas_host},user=${nas_username},pass=${nas_pass_obscured}:"
 
 case "$action" in
   copy)
     source_path="$2"
     dest_path="$3"
-    exec /usr/bin/rclone copy "$source_path" "${nas_remote}${nas_path}${dest_path}"
+    # 先確保目的地資料夾存在（rclone mkdir 冪等，已存在就是 no-op）——
+    # rclone copy 對空來源什麼都不建，目的地從不會誕生，後面 prune 列
+    # 不存在的目錄就 directory not found。使用者 2026-12-31 定調：與其
+    # 讓每個讀端容忍「可能不存在」，不如寫端保證存在（空資料夾沒人在乎
+    # 內容）。放這裡、不放 bucket 的誕生點：bucket 有三個誕生管道
+    # （format-extra-disks.sh、day2 的 append-bucket.sh、agent 經 caddy
+    # 8446 用 S3 自建），第三個管道只有 S3 權限、碰不到 NAS，而這裡是
+    # 所有 bucket 備份的必經之路，一個地方涵蓋全部。本機分支
+    # （trigger-rustfs-backup.sh 的 mkdir -p）本來就是同一個語意。
+    rclone --config /dev/null mkdir "${nas_remote}${nas_path}${dest_path}"
+    exec /usr/bin/rclone --config /dev/null copy "$source_path" "${nas_remote}${nas_path}${dest_path}"
     ;;
   prune)
     dest_path="$2"
     keep_count="$3"
-    # rclone lsf --dirs-only 列出來的子資料夾名稱本身就是日期
-    # （trigger-rustfs-backup.sh 用 date +%Y-%m-%d 當資料夾名），字串排序
-    # 跟時間先後順序一致，不需要額外解析日期。
-    rclone lsf --dirs-only "${nas_remote}${nas_path}${dest_path}" | sort -r | tail -n "+$((keep_count + 1))" | while IFS= read -r old_dir; do
+    # lsf 單獨跑、自己接管退出碼，不直接接進管線——rclone 退出碼 3 是
+    # 「目的地目錄不存在」。正常流程下這不會發生（copy 分支開頭的
+    # rclone mkdir 保證目的地一定存在，見上面），這個分支是純防禦：
+    # prune 被單獨手動呼叫、或目的地資料夾被人從 NAS 側刪掉的情況，
+    # 當「沒東西可清」安靜返回，不讓 set -e + pipefail 把整條備份鏈
+    # 殺掉（2026-12-31 stage 真機實撞過的教訓，當時 copy 還沒有 mkdir，
+    # lost+found 觸發）。其他非 0 退出碼（認證錯、連線斷）照舊是真失敗，
+    # 原樣退出。
+    set +e
+    listing=$(rclone --config /dev/null lsf --dirs-only "${nas_remote}${nas_path}${dest_path}")
+    lsf_rc=$?
+    set -e
+    if [ "$lsf_rc" -eq 3 ]; then
+      echo "備份目的地 ${nas_path}${dest_path} 不存在，沒東西可清（正常備份流程 copy 會先建好它，這通常代表 prune 被單獨呼叫）" >&2
+      exit 0
+    elif [ "$lsf_rc" -ne 0 ]; then
+      exit "$lsf_rc"
+    fi
+    # retention 只對「第一層是 YYYY-MM-DD 日期資料夾」的佈局動手
+    # （forgejo-volume-sync.sh 的產物，日期名的字串排序跟時間先後一致，
+    # 不需要額外解析）。先用 grep 把非日期名的第一層目錄全部濾掉——
+    # CNPG barman 推進 dev-name bucket 的第一層是 cluster 名，對這種
+    # 結構套「保留最新 keep_count 個」會把最舊的 cluster 整個 purge 掉，
+    # 那可能是來源端早已清掉、備份端唯一剩下的副本（2026-12-31 另一個
+    # session 的分析，確認成立；trigger-rustfs-backup.sh 的本機分支同一
+    # 個修法，完整理由見那邊的註解）。濾掉之後這類 bucket 在 NAS 上
+    # 只長不縮——接受的安全預設。grep 無匹配 rc=1，|| true 吸掉，不然
+    # set -e 把「這個 bucket 沒有日期目錄」當成失敗。空行跳過——
+    # date_dirs 是空字串時 <<< 仍會餵進一個空行，不擋的話 keep_count
+    # 邏輯可能把它讀進來、對著 "${dest_path}/" 本身跑 purge。
+    date_dirs=$(grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}/$' <<<"$listing" || true)
+    sort -r <<<"$date_dirs" | tail -n "+$((keep_count + 1))" | while IFS= read -r old_dir; do
+      [ -n "$old_dir" ] || continue
       echo "刪掉 NAS 上過舊的備份：${nas_path}${dest_path}/${old_dir%/}" >&2
-      rclone purge "${nas_remote}${nas_path}${dest_path}/${old_dir%/}"
+      rclone --config /dev/null purge "${nas_remote}${nas_path}${dest_path}/${old_dir%/}"
     done
     ;;
   *)

@@ -59,14 +59,40 @@ fi
 for bucket_path in "${STORAGE_ROOT}"/*/; do
   bucket_name=$(basename "$bucket_path")
 
+  # lost+found 不是 bucket——它是 ext4 在分割區根目錄固定長出的 fsck
+  # 收容所（root:root 0700），「掃實際存在的子目錄」的代價就是會掃到它。
+  # 不排除的話：NAS 分支 copy 一個空目錄在遠端不會建出任何東西，接著
+  # prune 去列那個從沒存在過的目的地直接 directory not found，set -e 把
+  # 整條備份鏈炸掉（2026-12-31 stage 真機實撞）；本機分支則是白白多
+  # rsync 一個垃圾目錄。RustFS 自己的 .rustfs.sys 後設資料目錄靠點開頭
+  # 天然不進這個 glob，不用特別處理。
+  if [ "$bucket_name" = "lost+found" ]; then
+    continue
+  fi
+
   if [ "$use_nas" = false ]; then
     dest_bucket_dir="${LOCAL_ENDPOINT}/${bucket_name}"
     mkdir -p "$dest_bucket_dir"
     rsync -a "${bucket_path}" "${dest_bucket_dir}/"
 
-    ls -1dt "${dest_bucket_dir}"/*/ 2>/dev/null | tail -n "+$((RETENTION + 1))" | while IFS= read -r old_dir; do
-      echo "刪掉 ${bucket_name} 在本機過舊的備份：${old_dir}" >&2
-      rm -rf "$old_dir"
+    # retention 只對「第一層是 YYYY-MM-DD 日期資料夾」的佈局動手（
+    # forgejo-volume-sync.sh 的產物）——這是 prune 邏輯唯一認得的結構。
+    # 其他佈局的 bucket（例如 CNPG barman 推進 dev-name bucket 的
+    # <cluster 名>/base|wals/ 結構，或操作者自建的任意 bucket）一律
+    # 不刪任何東西：對不認得的結構套「保留最新 5 個第一層目錄」等於
+    # 把最舊的 cluster 整個刪掉——那可能是來源端早已清掉、備份端唯一
+    # 剩下的副本，正好毀掉「備份端保留比來源更長歷史」要保護的東西
+    # （2026-12-31 另一個 session 的分析，確認成立）。代價是這類 bucket
+    # 在備份端只長不縮（copy 本來就從不刪除）——接受的安全預設，要上限
+    # 得另外做 barman 結構感知的清理，不在這支腳本的智商範圍內。
+    # 用 ls+grep 不用 glob：日期 pattern 的 glob 在一個都沒匹配時會原樣
+    # 傳給 ls、非零退出，set -e + pipefail 下直接把整條備份鏈炸掉（跟
+    # NAS 分支 prune 撞過的 rclone exit 3 同一類地雷）；grep 無匹配的
+    # rc=1 用 || true 吸掉，空輸出讓後面的迴圈自然零次。
+    ls -1t "$dest_bucket_dir" | { grep -Ex '[0-9]{4}-[0-9]{2}-[0-9]{2}' || true; } | tail -n "+$((RETENTION + 1))" | while IFS= read -r old_dir; do
+      [ -n "$old_dir" ] || continue
+      echo "刪掉 ${bucket_name} 在本機過舊的備份：${dest_bucket_dir}/${old_dir}" >&2
+      rm -rf "${dest_bucket_dir:?}/${old_dir}"
     done
   else
     sudo /usr/local/bin/nas-clone copy "${bucket_path}" "${bucket_name}"

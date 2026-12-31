@@ -232,20 +232,47 @@ task ssh:join（Ctrl-D 結束）存起來，就能用 task ssh 正常 SSH 進去
 ```bash
 task day0:build
 ```
-## 靶場建置
+
+## 靶場建置(記憶體有限只能測試到~/bootstrap-services)
 ```bash
 task range:build
-task range:deploy
+task range:up
 ```
-### 查詢靶場 ip
-```powershell
-Get-VM debian-range | Get-VMNetworkAdapter
+
+## 映像檔案建置
+```bash 
+task build
 ```
-### 連結靶場
+
+## 在遠端建立ssh 金鑰
+```bash
+cd ~/scripts
+task ssh:add
 ```
-task ssh:range
+
+## 在本地建立 ssh 連線
+```bash
+task ssh:join
 ```
-### 靶場重開機
+
+## 建立 podman 服務
+```bash
+cd ~/bootstrap
+sudo ./bootstrap-services
 ```
-task range:deploy
+
+## 安裝 k3s 
+```bash
+cd ~/bootstrap/k3s/day0
+sudo ./install.sh
+```
+## k3s day0
+```bash
+cd ~/bootstrap/k3s/day0
+sudo ./1.sh
+```
+## k3s day1
+```bash
+cd ~/bootstrap/k3s/day1
+sudo ./apply.sh
 ```

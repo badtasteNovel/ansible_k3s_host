@@ -96,7 +96,21 @@ fi
 #     沒有這條規則 agent node 連 6443 會被這裡的 default deny incoming
 #     默默 DROP，`k3s agent` 啟動時卡在抓不到 CA cert（real bug）。跟
 #     上面 (2)/(4) 一樣包在 wireguard_cluster_cidr is defined 底下，
-#     理由同上。
+#     理由同上；
+# (7) cilium 的 VXLAN overlay（8472/udp）——跨節點的 pod-to-pod 流量
+#     全部封裝在 VXLAN 裡、走 wg-cluster 隧道進來，來源是 agent node
+#     的 wg-cluster 位址、目的地是這台 VM 自己的 wg-cluster 位址，跟
+#     (6) 的 6443 同一個模子。沒有這條規則，跨節點 pod 網路整個黑洞
+#     （real bug，stage 真機撞到）：agent node 上的 node-local-dns 連
+#     不到這台 VM 上的 coredns upstream → agent 上所有 pod 的 cluster
+#     DNS 全滅，表象是 pod 各種 `lookup ...: i/o timeout` crashloop。
+#     特別陰險的兩點：① cilium 自己對 8472 下了 notrack，封包永遠不會
+#     有 conntrack 狀態，連「established 回包放行」都救不了它，一定要
+#     明確放行；② 封包死在 filter INPUT（ufw 的地盤），兩端的
+#     cilium monitor 都抓不到 drop，排查時只有 dmesg 的 [UFW BLOCK]
+#     看得到。cilium-health 的 4240/tcp 不用加——health 探測走 tunnel
+#     內部，真機 log 零 block。
+
 #
 # 這支腳本會被重複執行（Stage 2 覆寫後 restart、而且 unit 每次開機都
 # 跑），而 ufw allow 只會疊加、不會頂掉舊值——所以這裡的不變量是：
@@ -126,6 +140,7 @@ ufw allow from {{ wireguard_cluster_peer_subnet }} to any port 123 proto udp
 {% endif %}
 {% if wireguard_cluster_cidr is defined %}
 ufw allow from {{ wireguard_cluster_peer_subnet }} to {{ wireguard_cluster_vm_address }} port 6443 proto tcp
+ufw allow from {{ wireguard_cluster_peer_subnet }} to {{ wireguard_cluster_vm_address }} port 8472 proto udp comment 'cilium vxlan from agents'
 {% endif %}
 ufw allow from 10.89.0.0/24 to 10.89.0.1 port 3128 proto tcp
 ufw allow from 10.90.0.0/24 to 10.90.0.1 port 3128 proto tcp

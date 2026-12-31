@@ -30,8 +30,11 @@ Service，這個 helmfile 套件目前也沒有裝任何 ingress/gateway chart�
 答覆成 dnsTargetIp 這個固定位址（這台 VM 自己的 wg-cluster 位址），不透過 forward/rewrite，
 因為目標從頭到尾都是同一個 IP，不是另一個要再查一次的 DNS 名字。
 
-目前只有 dex.<tld> 這一個名字（argo-workflows pod 要用它跟 Dex 做 OIDC discovery/驗證
-token），見 day0/install.yml 自己怎麼把 dexHostname 這個值帶進來的說明；之後其他層
+目前的清單＝7 個 *.svc.internal 固定別名（service-aliases.yaml 來的，機器消費者用）
+＋ dexHostname（操作者填的 Dex hostname，唯一的非別名項目——argo-workflows pod 拿
+OIDC issuer 做 discovery/驗 token 要解析它，issuer 為什麼不能用固定別名見
+node-local-dns.yaml.gotmpl 開頭 2026-12-31「部分翻案」那段），值全部由
+day0/install.yml 以 --state-values-set 帶進來；之後其他層
 （basic/monitor/day1）如果也有 pod 需要用 hostname 連回這台 VM 既有的 podman 服務，
 照同一個模式加進 customDomains 即可，不需要碰這份 dns.tpl。
 */ -}}

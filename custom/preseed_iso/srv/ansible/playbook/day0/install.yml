@@ -528,6 +528,21 @@
     # /srv/dex/hostname 現場查的），後來發現 Dex 的 hostname 不該是 k3s
     # 側識別「這是 Dex」的依據，改成靠 5 個固定別名。
     #
+    # 2026-12-31 dexHostname 回來了，但理由跟被廢掉那版不同：Dex 的
+    # issuer 改回 dex_hostname（固定別名當 issuer 在「同一台 Windows
+    # 操作多台 server」下是 hosts 全域撞名，瀏覽器被導去別台的 dex——
+    # real bug，完整理由見 dex-install.yml「渲染 config.yaml」那段），
+    # argo-server pod 拿 issuer 做 OIDC discovery 時 cluster DNS 必須
+    # 認得這個名字，所以 customDomains 要多這一筆。來源也跟被廢掉那版
+    # 不同：不再有 /srv/dex/hostname 落地檔，直接讀 dex 自己的
+    # config.yaml 的 issuer 欄位（dex-install.yml 寫的、day1.yml 續寫
+    # staticClients 也原封不動保留的那個欄位）——單一事實來源就是 Dex
+    # 本人生效中的設定，不會有第二份要同步的值。slurp 帶
+    # delegate_to 讀的是 VM 真實檔案系統（EE 的 volume-mounts 清單沒有
+    # /srv/dex，也不需要有）。操作者若重跑 apply.sh 換了 dex_hostname，
+    # 重跑這支（或 day1/apply.sh）之後 DNS/issuer 才會跟上——跟其他
+    # hostname 類設定同一個「重跑收斂」慣例。
+    #
     # 2026-12-11 使用者再糾正一次：那 5 個別名改成固定值之後，
     # node-local-dns.yaml.gotmpl 一度直接把字面值複製貼上，理由是「兩個
     # 檔案格式不同，沒有自動橋接機制」——這個理由是錯的：這支 playbook
@@ -542,10 +557,22 @@
     # on_demand 簽出吻合的憑證，裸 IP 連線沒有 SNI 這條路。vars_files
     # 已經掛了 service-aliases.yaml，這兩個值自然也在裡面，不需要額外
     # 再掛檔案。
+    - name: '讀回 Dex 生效中的 config.yaml（只為取 issuer——dexHostname 的單一事實來源，理由見上面 2026-12-31 那段）'
+      ansible.builtin.slurp:
+        src: /srv/dex/config.yaml
+      delegate_to: ansible_runner_host
+      become: true
+      register: k3s_network_dex_config_raw
+      no_log: true # 檔案含 staticPasswords 的 bcrypt hash 跟 client secret，不進 log
+
+    - name: '從 issuer 解析出 dexHostname（去掉 https:// 前綴的裸 hostname，給 node-local-dns 的 customDomains 用）'
+      ansible.builtin.set_fact:
+        k3s_network_dex_hostname: "{{ (k3s_network_dex_config_raw.content | b64decode | from_yaml).issuer | regex_replace('^https://', '') }}"
+
     - name: '部署 network 層（helmfile -f /srv/k3s/helmfile/network.yaml.gotmpl -e <stage|production> apply，冪等——沒有變動時 helm-diff 判斷沒有要做的事，直接跳過）'
       ansible.builtin.command: >-
         helmfile -f /srv/k3s/helmfile/network.yaml.gotmpl -e {{ k3s_helmfile_environment }}
-        --state-values-set wgClusterVmAddress={{ wireguard_cluster_vm_address }},harborServiceAlias={{ harbor_service_alias }},forgejoServiceAlias={{ forgejo_service_alias }},rustfsServiceAlias={{ rustfs_service_alias }},persesServiceAlias={{ perses_service_alias }},dexServiceAlias={{ dex_service_alias }},openbaoServiceAlias={{ openbao_service_alias }},ciDaemonServiceAlias={{ ci_daemon_service_alias }},nodeLocalDnsIp={{ k3s_node_local_dns_ip }}
+        --state-values-set wgClusterVmAddress={{ wireguard_cluster_vm_address }},harborServiceAlias={{ harbor_service_alias }},forgejoServiceAlias={{ forgejo_service_alias }},rustfsServiceAlias={{ rustfs_service_alias }},persesServiceAlias={{ perses_service_alias }},dexServiceAlias={{ dex_service_alias }},openbaoServiceAlias={{ openbao_service_alias }},ciDaemonServiceAlias={{ ci_daemon_service_alias }},nodeLocalDnsIp={{ k3s_node_local_dns_ip }},dexHostname={{ k3s_network_dex_hostname }}
         apply
       environment:
         KUBECONFIG: "{{ k3s_config_dir }}/k3s.yaml"

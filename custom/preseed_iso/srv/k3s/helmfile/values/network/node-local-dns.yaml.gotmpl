@@ -34,6 +34,18 @@
 # --state-values-set 帶進來的，只是來源變成 service-aliases.yaml，不是
 # 寫死在這份檔案裡，見下面的說明。
 #
+# **2026-12-31 部分翻案**：dexHostname 這個值回到 customDomains——但只
+# 為了 OIDC issuer 這一個用途，不是回到「拿操作者 hostname 識別服務」
+# 的舊設計（5 個別名照舊，機器消費者仍然只用別名）。理由：issuer 是
+# OIDC 流程裡唯一「瀏覽器跟 pod 必須拿同一個字串」的 URL，固定別名在
+# 「同一台 Windows 操作多台 server」下 hosts 全域撞名（同名多筆先到
+# 先贏，瀏覽器被導去別台 server 的 dex，Unregistered redirect_uri——
+# 真機 real bug），issuer 因此改回 per-VM 的 dex_hostname，pod 側就
+# 需要 cluster DNS 認得這個名字。值的來源也跟舊設計不同：
+# day0/install.yml 現場 slurp /srv/dex/config.yaml 的 issuer 欄位解析
+# 出來（Dex 生效中設定＝單一事實來源，沒有獨立落地檔），完整理由見
+# dex-install.yml「渲染 config.yaml」那段。
+#
 # **注意**：這份檔案本身跟 network.yaml/var/k3s.yaml 一樣，是 Helmfile
 # 自己的 Go template 的輸入（整份原始文字，連這幾行註解都不例外，會先
 # 被當 Go template 渲染過一次才當 YAML 解析）——上面這段故意不把真正的
@@ -127,6 +139,9 @@ customDomains:
   - "{{ .Values.dexServiceAlias }}"
   - "{{ .Values.openbaoServiceAlias }}"
   - "{{ .Values.ciDaemonServiceAlias }}"
+  # 唯一一個非別名的項目——Dex 的 OIDC issuer（per-VM 操作者 hostname），
+  # 2026-12-31 加回，理由見本檔開頭「部分翻案」那段。
+  - "{{ .Values.dexHostname }}"
 
 # dns.tpl 裡每一個 customDomains 項目的 hosts plugin 都解析成同一個位址
 # ——這台 VM 自己的 wg-cluster 位址,是 day0/install.yml 用

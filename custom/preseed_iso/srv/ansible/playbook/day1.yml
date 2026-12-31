@@ -93,7 +93,10 @@
     #     firewall-day1.sh.j2，原本「故意直連 8443 迴避 NAT 規則不認
     #     pod 封包」的理由不存在了——DNAT 改寫完目的埠還是 8443，這條
     #     ufw 放行規則仍然是必要的，不是只服務直連 8443 的舊寫法）；
-    #   - argo-workflows 的 SSO 打 https://dex.svc.internal（沒寫埠號，
+    #   - argo-workflows 的 SSO 打 Dex 的 issuer（2026-12-31 起是操作者
+    #     填的 dex_hostname，之前是 dex.svc.internal 別名——兩個名字都
+    #     解析到同一個 wg 位址，這段 NAT/ufw 機制比對的是位址跟埠號，
+    #     跟名字無關，原封不動適用。沒寫埠號，
     #     預設 443）——2026-12-23 真機撞到的 real bug：當時以為「沒寫
     #     埠號預設 443 會自動變成同一個 8443」，這個假設是錯的，443→8443
     #     的 NAT REDIRECT 當時根本不認 pod 封包，封包被 ufw 默默 drop。
@@ -530,6 +533,29 @@
     # 第二份）。wrapper 的 dependency 由 helmfile 自動 helm dependency
     # build（Chart.lock 已入 repo）——Unverified：這個自動 dep build、
     # 認養後的 upgrade 接管、整組 wrapper 的真機 apply 都還沒跑過。
+    #
+    # dexIssuer（2026-12-31 新增）：argo-workflows 的 server.sso.issuer
+    # 跟 ArgoCD oidc.config 的 issuer，從固定別名 dex.svc.internal 改成
+    # 操作者填的 dex_hostname（固定別名當 issuer 的多 server hosts 撞名
+    # real bug，見 dex-install.yml「渲染 config.yaml」那段）。單一事實
+    # 來源是 Dex 生效中的 config.yaml 的 issuer 欄位（dex-install.yml
+    # 寫的、下面 staticClients 合併那段也原封不動保留的欄位）——直接取
+    # 原值帶進去，OIDC spec 的「client 的 issuer 跟 IdP 回報的 issuer
+    # 逐字相同」由同源保證，不在這裡重新拼字串。下面 staticClients 那段
+    # 反正也要 slurp 同一份檔案，但那段排在這個 helmfile apply 之後，
+    # 這裡先讀一次（讀兩次無害，檔案在兩個時間點之間沒人動）。
+    - name: '讀回 Dex 生效中的 config.yaml（只為取 issuer——dexIssuer 的單一事實來源，理由見上面）'
+      ansible.builtin.slurp:
+        src: "{{ dex_home }}/config.yaml"
+      delegate_to: ansible_runner_host
+      become: true
+      register: k3s_day1_dex_issuer_config_raw
+      no_log: true # 檔案含 staticPasswords 的 bcrypt hash 跟 client secret，不進 log
+
+    - name: '取出 issuer 原值（給下面 helmfile 的 dexIssuer）'
+      ansible.builtin.set_fact:
+        k3s_day1_dex_issuer: "{{ (k3s_day1_dex_issuer_config_raw.content | b64decode | from_yaml).issuer }}"
+
     - name: '部署 day1 層（helmfile -f /srv/k3s/helmfile/day1.yaml.gotmpl -e <stage|production> --concurrency 1 apply，冪等——沒有變動時 helm-diff 判斷沒有要做的事，直接跳過）'
       ansible.builtin.command: >-
         helmfile -f /srv/k3s/helmfile/day1.yaml.gotmpl -e {{ k3s_helmfile_environment }}
@@ -542,6 +568,7 @@
         --state-values-set uiNginxImage={{ argo_workflow_ui_nginx_image }}
         --state-values-set nodeLocalDnsIp={{ k3s_node_local_dns_ip }}
         --state-values-set deployEnvironment={{ deploy_environment }}
+        --state-values-set dexIssuer={{ k3s_day1_dex_issuer }}
         --concurrency 1
         apply
       environment:

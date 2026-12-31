@@ -242,8 +242,13 @@ releases:
       # OpenBao、兩個 image pin 來自 var/images.yaml、nodeLocalDnsIp 來自
       # var/k3s.yaml——全部由 day1.yml 的 --state-values-set 餵進來（單一
       # 事實來源維持在原處，不在 wrapper 的 values.yaml 抄第二份）。
-      # redirectUrl 是子 chart 的值，巢狀在依賴名稱底下深層合併進
-      # wrapper values.yaml 的同一個 sso 區塊。
+      # redirectUrl/issuer 是子 chart 的值，巢狀在依賴名稱底下深層合併進
+      # wrapper values.yaml 的同一個 sso 區塊。issuer（dexIssuer）
+      # 2026-12-31 從 wrapper values.yaml 的固定別名字面值搬進來——改用
+      # 操作者填的 dex_hostname 組的執行期值（day1.yml 讀 Dex 生效中
+      # config.yaml 的 issuer 原值帶進來，保證 OIDC spec 的逐字相同；
+      # 為什麼不能用固定別名見 dex-install.yml「渲染 config.yaml」那段
+      # 的 hosts 撞名 real bug）。
       - argoWorkflowHostname: "{{ .Values.argoWorkflowHostname }}"
         harborLocalProject: "{{ .Values.harborLocalProject }}"
         ciDaemonImage: "{{ .Values.ciDaemonImage }}"
@@ -253,6 +258,7 @@ releases:
           server:
             sso:
               redirectUrl: "https://{{ .Values.argoWorkflowHostname }}/oauth2/callback"
+              issuer: "{{ .Values.dexIssuer }}"
 
   # ── argo-events（hook with forgejo）：EventBus/EventSource 只搭
   #    最小骨架——參考專案的 argo-ci（EventBus/EventSource/Sensor/
@@ -683,15 +689,37 @@ releases:
     wait: true
     timeout: 300
     values:
-      # 只剩執行期值（k3s-form 表單答案）：wrapper 模板的 Ingress host 用
-      # 頂層的 argocdHostname，子 chart 的 configs.cm.url 巢狀在依賴名稱
-      # 底下深層合併進 wrapper values.yaml 的 configs.cm（oidc.config/
-      # server.insecure 那組靜態值住在那邊）。
+      # 只剩執行期值：wrapper 模板的 Ingress host 用頂層的
+      # argocdHostname（k3s-form 表單答案），子 chart 的 configs.cm.url
+      # 跟 oidc.config 巢狀在依賴名稱底下深層合併進 wrapper values.yaml
+      # 的 configs.cm（server.insecure 那個靜態值住在那邊）。
+      #
+      # oidc.config 2026-12-31 從 wrapper 的 values.yaml 搬回來——它的
+      # issuer 從 dex.svc.internal 固定別名改成執行期的 dexIssuer
+      # （day1.yml 讀 Dex 生效中 config.yaml 的 issuer 原值；固定別名當
+      # issuer 的多 server hosts 撞名 real bug 見 dex-install.yml
+      # 「渲染 config.yaml」那段），靜態 values.yaml 放不了執行期值。
+      # 原本的結構說明原樣搬過來：直接用 ArgoCD 原生的通用 OIDC 設定接
+      # 外部 Dex（不是啟用 chart 內建的 dex-server 元件，那是給「沒有
+      # 現成 OIDC IdP」的情境用的）。clientSecret 用 ArgoCD 自己的
+      # 「錢字號 Secret 名稱冒號 key」語法指到 templates/ 的
+      # argo-server-sso Secret，不把密文寫進 ConfigMap；clientID 是固定
+      # 字面值（跟 var/dex.yaml 的 dex_client_id 同一個值），不是機密；
+      # 不寫 :8443 的理由跟 argo-workflows wrapper 的 sso.issuer 完全
+      # 相同。
+      # Unverified：oidc.config 的 YAML 結構、Secret 引用語法對 key
+      # 名稱（client-secret，連字號）的比對，都沒在真實叢集上測過。
       - argocdHostname: "{{ .Values.argocdHostname }}"
         argo-cd:
           configs:
             cm:
               url: "https://{{ .Values.argocdHostname }}"
+              oidc.config: |
+                name: Dex
+                issuer: {{ .Values.dexIssuer }}
+                clientID: argo-workflows
+                clientSecret: $argo-server-sso:client-secret
+                requestedScopes: ["openid", "profile", "email", "groups"]
 
   - name: argocd-image-updater
     namespace: argocd

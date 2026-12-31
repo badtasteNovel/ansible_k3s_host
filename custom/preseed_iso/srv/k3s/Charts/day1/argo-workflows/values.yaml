@@ -93,14 +93,16 @@ argo-workflows:
       # argo-server 收到 --auth-mode=sso 之後讀不到設定直接 panic
       # "issuer empty"、crash-loop。
       enabled: true
-      # 固定別名 dex.svc.internal，不是用 tld 拼出來猜的 Dex hostname
-      # ——操作者填的 dex_hostname 不能拿來當識別依據（2026-12-11 使用者
-      # 定案）。故意不寫 :8443——pod 打裸 443 由 firewall-day1.sh.j2 的
-      # pod CIDR → 443 REDIRECT 轉到 8443（2026-12-23 真機驗證過），跟
-      # dex-install.yml 的 config.yaml issuer 逐字相同（OIDC spec 要求）。
-      issuer: "https://dex.svc.internal"
-      # redirectUrl 不在這裡——執行期 hostname，由 helmfile 的 release
-      # values 合併進來（day1.yaml.gotmpl），缺值會讓該處的模板求值炸錯。
+      # issuer 不在這裡——2026-12-31 從固定別名 dex.svc.internal 改成
+      # 操作者填的 dex_hostname（執行期 per-VM 值，固定別名當 issuer 會
+      # 在多台 server 共用一台 Windows 時 hosts 撞名、瀏覽器被導去別台
+      # 的 dex——real bug，完整理由見 dex-install.yml「渲染 config.yaml」
+      # 那段），跟 redirectUrl 一樣由 helmfile 的 release values 合併
+      # 進來（day1.yaml.gotmpl），缺值會讓該處的模板求值炸錯。
+      # 「故意不寫 :8443」（pod 打裸 443 由 firewall-day1.sh.j2 的
+      # pod CIDR → 443 REDIRECT 轉到 8443，2026-12-23 真機驗證過）跟
+      # 「跟 dex config.yaml 的 issuer 逐字相同（OIDC spec 要求）」兩個
+      # 約束照舊，由 day1.yml 讀 Dex 生效中設定的 issuer 原值保證。
       clientId:
         name: dex-argo-workflow-client
         key: client_id

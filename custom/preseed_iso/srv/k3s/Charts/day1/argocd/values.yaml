@@ -21,22 +21,14 @@ argo-cd:
       # url（https://<argocdHostname>）由 helmfile 的 release values
       # 合併進來——執行期表單值，不在這裡。
       #
-      # oidc.config——直接用 ArgoCD 原生的通用 OIDC 設定接外部 Dex
-      # （不是啟用 chart 內建的 dex-server 元件，那是給「沒有現成 OIDC
-      # IdP」的情境用的）。clientSecret 用 ArgoCD 自己的「錢字號
-      # Secret 名稱冒號 key」語法指到 templates/ 的 argo-server-sso
-      # Secret，不把密文寫進 ConfigMap；clientID 是固定字面值（跟
-      # var/dex.yaml 的 dex_client_id 同一個值），不是機密；issuer 用
-      # dex.svc.internal 固定別名、不寫 :8443，理由跟 argo-workflows
-      # wrapper 的 sso.issuer 完全相同。
-      # Unverified：oidc.config 的 YAML 結構、Secret 引用語法對 key
-      # 名稱（client-secret，連字號）的比對，都沒在真實叢集上測過。
-      "oidc.config": |
-        name: Dex
-        issuer: https://dex.svc.internal
-        clientID: argo-workflows
-        clientSecret: $argo-server-sso:client-secret
-        requestedScopes: ["openid", "profile", "email", "groups"]
+      # oidc.config 也不在這裡——2026-12-31 整段搬回 day1.yaml.gotmpl 的
+      # release values：它的 issuer 從 dex.svc.internal 固定別名改成
+      # 操作者填的 dex_hostname（執行期 per-VM 值，固定別名當 issuer 的
+      # 多 server hosts 撞名 real bug 見 dex-install.yml「渲染
+      # config.yaml」那段），而這份 values.yaml 是靜態檔案放不了執行期
+      # 值，跟 url 同一個理由。原本寫在這裡的結構說明（原生通用 OIDC
+      # 接外部 Dex、錢字號 Secret 引用語法、clientID 固定字面值）連同
+      # Unverified 註記一起搬過去了。
 
   # ── repo-server 信任 caddy local CA（2026-12-29，隨 argocd-forgejo-repo
   # repo-creds 一起加）──

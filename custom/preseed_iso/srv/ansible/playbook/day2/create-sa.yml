@@ -283,7 +283,7 @@
               resources: ["cronjobs"]
               verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
             - apiGroups: ["networking.k8s.io"]
-              resources: ["networkpolicies"]
+              resources: ["networkpolicies", "ingresses"]
               verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
             - apiGroups: ["cilium.io"]
               resources: ["ciliumnetworkpolicies"]
